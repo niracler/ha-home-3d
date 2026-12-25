@@ -25,6 +25,8 @@ import {
 export interface FurnitureBuildOptions {
   /** Skip generic built-in double pillows when custom pillows/plushies rest on top of the bed */
   hasCustomBedding?: boolean;
+  /** Invoked when an asynchronous custom image texture (poster/dakimakura) finishes loading */
+  onAssetLoad?: () => void;
 }
 
 /**
@@ -1138,7 +1140,7 @@ export function buildFurniture(
 
     case 'dakimakura': {
       // Single sculpted plump body pillow with direct top-down UV mapping (zero floating overlay!)
-      const dakiTex = getDakimakuraTexture(item.image_url);
+      const dakiTex = getDakimakuraTexture(item.image_url, options?.onAssetLoad);
       const printMat = new THREE.MeshStandardMaterial({
         map: dakiTex,
         roughness: 0.88,
@@ -1543,7 +1545,12 @@ export function buildFurniture(
 
     case 'wall_poster': {
       const rodMat = makeMat('#eceae4', 0.5);
-      const artTex = getPosterTexture(item.image_url, baseColor ?? '#d8cde8', accent ?? '#59487a');
+      const artTex = getPosterTexture(
+        item.image_url,
+        baseColor ?? '#d8cde8',
+        accent ?? '#59487a',
+        options?.onAssetLoad,
+      );
       const artMat = new THREE.MeshStandardMaterial({ map: artTex, roughness: 0.72, metalness: 0.02 });
       addCyl(g, 0.01, 0.01, w + 0.06, 10, 0, h / 2, 0.015, rodMat, false, false).rotation.z = Math.PI / 2;
       addCyl(g, 0.01, 0.01, w + 0.06, 10, 0, -h / 2, 0.015, rodMat, false, false).rotation.z = Math.PI / 2;

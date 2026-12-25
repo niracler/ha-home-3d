@@ -293,6 +293,14 @@ function collectHome3DCardsInView(
 
   const rec = node as Record<string, unknown>;
   if (Array.isArray(rec.cards)) collectHome3DCardsInView(rec.cards, viewIndex, viewPath, out);
+  if (rec.card && typeof rec.card === 'object' && !Array.isArray(rec.card)) {
+    const inner = rec.card as Record<string, unknown>;
+    if (inner.type === 'custom:home-3d-card') {
+      out.push({ container: rec, key: 'card', card: inner, viewIndex, viewPath });
+    } else {
+      collectHome3DCardsInView(inner, viewIndex, viewPath, out);
+    }
+  }
   if (Array.isArray(rec.sections)) {
     for (const sec of rec.sections) {
       if (sec && typeof sec === 'object') {
@@ -422,6 +430,7 @@ export class Home3DCard extends HTMLElement {
   private snapshotStaleTimer: number | null = null;
   private snapshotAbort: AbortController | null = null;
   private editMode = false;
+  private pendingConflictingDraft: DraftEnvelope | null = null;
   private activePopover: { ref: InteractiveRef; x: number; y: number } | null = null;
   private readonly inFlightEntities = new Set<string>();
 
@@ -555,12 +564,13 @@ export class Home3DCard extends HTMLElement {
     }
 
     this.rebuildWatchedEntitySets(this.workingConfig);
+    this.pendingConflictingDraft = conflictingDraft;
 
     if (this.engine && this.hud && this.editor) {
       this.applyWorkingConfig(false);
       this.syncDraftUi(appliedDraft);
       this.syncHistoryUi();
-      this.presentDraftConflictIfAny(conflictingDraft);
+      this.presentDraftConflictIfAny(this.pendingConflictingDraft);
       this.syncReadOnlyStatesIfNeeded();
       this.configureSnapshotPolling();
     }
@@ -680,12 +690,14 @@ export class Home3DCard extends HTMLElement {
 
   private presentDraftConflictIfAny(draft: DraftEnvelope | null): void {
     if (!draft || !this.hud || this.isReadOnly()) {
+      this.pendingConflictingDraft = null;
       this.hud?.setDraftConflict(null);
       return;
     }
     this.hud.setDraftConflict(
       '检测到本机有基于旧版 HA 布局的未同步草稿，当前已优先显示 HA 最新配置。',
       () => {
+        this.pendingConflictingDraft = null;
         this.workingConfig = cloneConfig(draft.config);
         this.editRevision++;
         this.applyWorkingConfig(true);
@@ -693,6 +705,7 @@ export class Home3DCard extends HTMLElement {
         this.hud?.showToast('已恢复本机草稿，确认后请点击「保存到 HA 仪表盘」');
       },
       () => {
+        this.pendingConflictingDraft = null;
         this.clearDraft();
         this.syncDraftUi(false);
         this.hud?.showToast('已丢弃过期草稿，继续使用 HA 最新布局');
@@ -991,6 +1004,7 @@ export class Home3DCard extends HTMLElement {
       const hasUnsynced =
         !this.isReadOnly() && configFingerprint(this.workingConfig) !== this.baseFingerprint;
       this.syncDraftUi(hasUnsynced);
+      this.presentDraftConflictIfAny(this.pendingConflictingDraft);
     }
     if (this._hass) {
       this.rebuildWatchedEntitySets(this.workingConfig);

@@ -286,6 +286,9 @@ export class Home3DViewerElement extends HTMLElement {
     if (this.configAbort) {
       this.configAbort.abort();
       this.configAbort = null;
+      if (!this.activeConfig) {
+        this.initialized = false;
+      }
     }
   }
 
@@ -440,6 +443,10 @@ export class Home3DViewerElement extends HTMLElement {
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       this.showError('网络请求失败，无法读取 3D 户型配置文件。', configUrl);
+    } finally {
+      if (this.configAbort === controller) {
+        this.configAbort = null;
+      }
     }
   }
 

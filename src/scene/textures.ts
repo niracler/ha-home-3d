@@ -549,9 +549,20 @@ export function getBlahajTexture(dorsalHex = '#5e7f9c', bellyHex = '#f2efe7'): T
 }
 
 /** Stylized 1:1 Le Malin (恶毒) anime dakimakura print texture (silver-white/lavender hair, gothic navy/pink ribbon palette) */
-export function getDakimakuraTexture(customUrl?: string): THREE.Texture {
+const customImageLoader = new THREE.TextureLoader();
+
+export function getDakimakuraTexture(customUrl?: string, onLoad?: () => void): THREE.Texture {
   if (customUrl && customUrl.trim().length > 0) {
-    const tex = new THREE.TextureLoader().load(customUrl);
+    const tex = customImageLoader.load(
+      customUrl.trim(),
+      () => {
+        onLoad?.();
+      },
+      undefined,
+      () => {
+        tex.dispose();
+      },
+    );
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.userData = { disposable: true };
     return tex;
@@ -717,9 +728,23 @@ export function getMonitorTextures(): { main: THREE.CanvasTexture; side: THREE.C
 }
 
 /** Stylized anime wall scroll texture */
-export function getPosterTexture(customUrl?: string, primary = '#d8cde8', accent = '#59487a'): THREE.Texture {
+export function getPosterTexture(
+  customUrl?: string,
+  primary = '#d8cde8',
+  accent = '#59487a',
+  onLoad?: () => void,
+): THREE.Texture {
   if (customUrl && customUrl.trim().length > 0) {
-    const tex = new THREE.TextureLoader().load(customUrl);
+    const tex = customImageLoader.load(
+      customUrl.trim(),
+      () => {
+        onLoad?.();
+      },
+      undefined,
+      () => {
+        tex.dispose();
+      },
+    );
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.userData = { disposable: true };
     return tex;

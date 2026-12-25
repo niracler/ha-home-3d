@@ -862,7 +862,9 @@ export class DollhouseEngine {
       this.scene.remove(this.handles.root);
       disposeObject3D(this.handles.root);
     }
-    this.handles = buildDollhouseScene(config);
+    this.handles = buildDollhouseScene(config, () => {
+      if (!this.disposed) this.requestRender();
+    });
     this.scene.add(this.handles.root);
     this.solidWallMeshes = this.collectSolidWallMeshes(this.handles.root);
 

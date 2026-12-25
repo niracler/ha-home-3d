@@ -276,6 +276,7 @@ const textureLoader = new THREE.TextureLoader();
 export function getPixelSpriteTexture(
   preset: PixelSpritePreset = 'cat_sleep',
   imageUrl?: string,
+  onLoad?: () => void,
 ): THREE.Texture {
   if (imageUrl && (preset === 'custom' || imageUrl.trim().length > 0)) {
     // Load custom image URLs as disposable textures (not permanently pinned in global cache)
@@ -283,7 +284,9 @@ export function getPixelSpriteTexture(
     const url = imageUrl.trim();
     const tex = textureLoader.load(
       url,
-      undefined,
+      () => {
+        onLoad?.();
+      },
       undefined,
       () => {
         tex.dispose();

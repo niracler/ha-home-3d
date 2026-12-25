@@ -950,10 +950,14 @@ function attachWallMountedObjects(
   }
 }
 
-function buildPixelSprite(item: PixelSpriteConfig, parent: THREE.Group): THREE.Group {
+function buildPixelSprite(
+  item: PixelSpriteConfig,
+  parent: THREE.Group,
+  onAssetLoad?: () => void,
+): THREE.Group {
   const g = new THREE.Group();
   g.name = `sprite:${item.id}`;
-  const tex = getPixelSpriteTexture(item.preset ?? 'cat_sleep', item.image_url);
+  const tex = getPixelSpriteTexture(item.preset ?? 'cat_sleep', item.image_url, onAssetLoad);
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
@@ -972,7 +976,10 @@ function buildPixelSprite(item: PixelSpriteConfig, parent: THREE.Group): THREE.G
   return g;
 }
 
-export function buildDollhouseScene(config: Home3DCardConfig): BuiltSceneHandles {
+export function buildDollhouseScene(
+  config: Home3DCardConfig,
+  onAssetLoad?: () => void,
+): BuiltSceneHandles {
   const root = new THREE.Group();
   root.name = 'dollhouse-root';
 
@@ -1016,13 +1023,13 @@ export function buildDollhouseScene(config: Home3DCardConfig): BuiltSceneHandles
         return Math.abs(lx) <= hw && Math.abs(lz) <= hd;
       });
     }
-    const mesh = buildFurniture(item, root, { hasCustomBedding });
+    const mesh = buildFurniture(item, root, { hasCustomBedding, onAssetLoad });
     furnitureMeshes.set(item.id, mesh);
     interactiveObjects.push(mesh);
   }
 
   for (const sprite of config.sprites ?? []) {
-    const mesh = buildPixelSprite(sprite, root);
+    const mesh = buildPixelSprite(sprite, root, onAssetLoad);
     spriteMeshes.set(sprite.id, mesh);
     interactiveObjects.push(mesh);
   }
