@@ -1,0 +1,108 @@
+import type { Home3DCardConfig } from './types';
+
+/**
+ * Clean open-source demo layout used as default fallback when no custom rooms are configured.
+ */
+export const DEMO_CONFIG: Home3DCardConfig = {
+  layout_id: 'demo-home',
+  title: 'Home 3D',
+  subtitle: '1LDK · Demo Dollhouse',
+  default_mode: '3d',
+  theme_mode: 'auto',
+  weather_entity: 'weather.demo_home',
+  sun_entity: 'sun.sun',
+  person_entity: 'person.demo',
+  rooms: [
+    {
+      id: 'living',
+      name: 'Living Room',
+      area_sqm: 18.5,
+      bounds: { x: 0, z: 0, width: 4.2, depth: 4.4 },
+      floor: 'oak',
+      temperature_entity: 'sensor.demo_living_temp',
+      humidity_entity: 'sensor.demo_living_humidity',
+    },
+    {
+      id: 'bedroom',
+      name: 'Bedroom',
+      area_sqm: 12.6,
+      bounds: { x: 4.2, z: 0, width: 3.5, depth: 3.6 },
+      floor: 'oak',
+      temperature_entity: 'sensor.demo_bedroom_temp',
+      humidity_entity: 'sensor.demo_bedroom_humidity',
+    },
+    {
+      id: 'balcony',
+      name: 'Balcony',
+      area_sqm: 4.2,
+      bounds: { x: 4.2, z: 3.6, width: 3.5, depth: 1.2 },
+      floor: 'balcony_tile',
+    },
+  ],
+  walls: [
+    {
+      id: 'north',
+      x1: 0,
+      z1: 0,
+      x2: 7.7,
+      z2: 0,
+      openings: [
+        { type: 'window', offset: 2.0, width: 1.6 },
+        { type: 'window', offset: 5.9, width: 1.5 },
+      ],
+    },
+    {
+      id: 'west',
+      x1: 0,
+      z1: 0,
+      x2: 0,
+      z2: 4.4,
+      openings: [{ type: 'door', offset: 3.6, width: 0.9, swing: 'in-left', entity: 'binary_sensor.demo_front_door' }],
+    },
+    { id: 'south_living', x1: 0, z1: 4.4, x2: 4.2, z2: 4.4 },
+    {
+      id: 'divider',
+      x1: 4.2,
+      z1: 0,
+      x2: 4.2,
+      z2: 4.4,
+      openings: [{ type: 'door', offset: 2.9, width: 0.85, swing: 'in-right' }],
+    },
+    { id: 'east_bedroom', x1: 7.7, z1: 0, x2: 7.7, z2: 3.6 },
+    {
+      id: 'balcony_door',
+      x1: 4.2,
+      z1: 3.6,
+      x2: 7.7,
+      z2: 3.6,
+      openings: [{ type: 'sliding_door', offset: 1.75, width: 2.2 }],
+    },
+    { id: 'balcony_south', x1: 4.2, z1: 4.8, x2: 7.7, z2: 4.8, style: 'railing' },
+    { id: 'balcony_east', x1: 7.7, z1: 3.6, x2: 7.7, z2: 4.8, style: 'railing' },
+  ],
+  furniture: [
+    { id: 'rug_1', kind: 'rug', name: '客厅地毯', x: 2.1, z: 2.1, width: 2.3, depth: 1.6, height: 0.02, color: '#e6dfd3' },
+    { id: 'sofa_1', kind: 'sofa', name: '沙发', x: 2.1, z: 1.1, width: 2.1, depth: 0.88, height: 0.78, color: '#6b6f6a' },
+    { id: 'pillow_1', kind: 'pillow', name: '暖橙抱枕', x: 1.45, z: 1.08, y: 0.44, width: 0.42, depth: 0.36, height: 0.16, rotation: 18, color: '#d88863' },
+    { id: 'pillow_2', kind: 'pillow', name: '米白抱枕', x: 2.75, z: 1.06, y: 0.44, width: 0.4, depth: 0.36, height: 0.15, rotation: -15, color: '#ebe4d8' },
+    { id: 'table_1', kind: 'coffee_table', name: '茶几', x: 2.1, z: 2.2, width: 1.05, depth: 0.56, height: 0.4, color: '#d6c2a5' },
+    { id: 'tv_console_1', kind: 'tv_console', name: '电视柜', x: 2.1, z: 4.05, width: 1.7, depth: 0.42, height: 0.45, rotation: 180 },
+    { id: 'desk_1', kind: 'desk', name: '书桌', x: 3.45, z: 2.6, width: 1.35, depth: 0.68, height: 0.75, rotation: -90, note: '工作与开发桌面' },
+    { id: 'chair_1', kind: 'chair', name: '浅蓝工学椅', x: 2.85, z: 2.6, width: 0.54, depth: 0.54, height: 0.9, rotation: 90, color: '#95bddc' },
+    { id: 'bed_1', kind: 'bed', name: '双人床', x: 5.95, z: 1.25, width: 1.8, depth: 2.05, height: 0.52, accent_color: '#9cae9d' },
+    { id: 'blahaj_1', kind: 'blahaj', name: '宜家大鲨鱼 BLÅHAJ', x: 6.28, z: 1.38, y: 0.52, width: 0.42, depth: 1.0, height: 0.24, rotation: -14, color: '#5e7f9c', note: '100cm 摸鱼搭档' },
+    { id: 'nightstand_1', kind: 'nightstand', name: '床头柜', x: 4.72, z: 0.55, width: 0.46, depth: 0.42, height: 0.52 },
+    { id: 'plant_1', kind: 'plant', name: '阳台绿植', x: 7.1, z: 4.2, width: 0.48, depth: 0.48, height: 0.96 },
+  ],
+  sprites: [
+    { id: 'sp_coffee', name: '手冲咖啡', preset: 'coffee_mug', x: 2.05, z: 2.2, y: 0.42, scale: 0.36, note: '午后美式续命中' },
+  ],
+  devices: [
+    { id: 'dev_donut', entity: 'light.demo_bedside_lamp', name: '床头甜甜圈灯', kind: 'donut_lamp', x: 4.72, z: 0.55, y: 0.52, color: '#ff8c3a', note: 'IKEA VARMBLIXT 琥珀玻璃灯' },
+    { id: 'dev_bar', entity: 'light.demo_desk_lamp', name: '屏幕挂灯', kind: 'monitor_bar', x: 3.45, z: 2.6, y: 1.28, rotation: -90 },
+    { id: 'dev_pc', entity: 'switch.demo_pc', name: '桌面电脑', kind: 'pc', x: 3.45, z: 2.6, y: 0.75, rotation: -90, note: '双屏开发工作站' },
+    { id: 'dev_tv', entity: 'media_player.demo_tv', name: '客厅电视', kind: 'tv', x: 2.1, z: 4.05, y: 0.45, rotation: 180 },
+    { id: 'dev_ac', entity: 'climate.demo_bedroom_ac', name: '卧室空调', kind: 'ac', x: 7.52, z: 1.6, y: 1.56, rotation: -90 },
+    { id: 'dev_purifier', entity: 'fan.demo_purifier', name: '空气净化器', kind: 'air_purifier', x: 4.75, z: 1.65, y: 0 },
+  ],
+};

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-embed/
+.DS_Store
+*.log
+*.local.ts
+*.local.json
+public/local-assets/
+.env
+.env.local
