@@ -1,0 +1,33 @@
+{
+  "name": "ha-home-3d",
+  "version": "0.10.0",
+  "description": "An interactive 3D/2D dollhouse floorplan card for Home Assistant inspired by Heyanpo, built with Three.js and a built-in visual layout editor.",
+  "type": "module",
+  "main": "dist/ha-home-3d-card.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build --mode lib",
+    "build:embed": "vite build --mode embed",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "threejs",
+    "floorplan",
+    "3d",
+    "hacs"
+  ],
+  "author": "niracler",
+  "license": "MIT",
+  "packageManager": "pnpm@12.30.1",
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
