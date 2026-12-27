@@ -647,9 +647,15 @@ export function getBlahajTexture(dorsalHex = '#5e7f9c', bellyHex = '#f2efe7'): T
   return tex;
 }
 
-/** Pixel-art Le Malin (恶毒) 1:1 dakimakura print texture (48×144 crisp NearestFilter pixel art) */
-const posterUrlCache = new Map<string, THREE.CanvasTexture>();
-const dakiUrlCache = new Map<string, THREE.CanvasTexture>();
+interface AsyncImageTextureEntry {
+  texture: THREE.CanvasTexture;
+  loaded: boolean;
+  pendingCallbacks: Array<() => void>;
+}
+
+/** Pixel-art Le Malin (恶毒) 1:1 dakimakura & wall-poster URL texture caches */
+const posterUrlCache = new Map<string, AsyncImageTextureEntry>();
+const dakiUrlCache = new Map<string, AsyncImageTextureEntry>();
 
 /** Downsamples an Image into a crisp warm-paper harmonized pixel-art canvas WITHOUT mutating target dimensions (WebGL2 safe!) */
 function pixelateImageIntoCanvas(
@@ -718,8 +724,12 @@ export function getDakimakuraTexture(customUrl?: string, onLoad?: () => void): T
   if (trimmed) {
     const cached = dakiUrlCache.get(trimmed);
     if (cached) {
-      onLoad?.();
-      return cached;
+      if (cached.loaded) {
+        onLoad?.();
+      } else if (onLoad) {
+        cached.pendingCallbacks.push(onLoad);
+      }
+      return cached.texture;
     }
     const canvas = document.createElement('canvas');
     canvas.width = 48;
@@ -729,14 +739,24 @@ export function getDakimakuraTexture(customUrl?: string, onLoad?: () => void): T
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
     tex.generateMipmaps = false;
-    dakiUrlCache.set(trimmed, tex);
+    const entry: AsyncImageTextureEntry = {
+      texture: tex,
+      loaded: false,
+      pendingCallbacks: onLoad ? [onLoad] : [],
+    };
+    dakiUrlCache.set(trimmed, entry);
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       pixelateImageIntoCanvas(img, canvas, 48);
       tex.needsUpdate = true;
-      onLoad?.();
+      entry.loaded = true;
+      const cbs = entry.pendingCallbacks.splice(0);
+      for (const cb of cbs) cb();
+    };
+    img.onerror = () => {
+      entry.pendingCallbacks.length = 0;
     };
     img.src = trimmed;
     return tex;
@@ -1267,8 +1287,12 @@ export function getPosterTexture(
   if (trimmed) {
     const cached = posterUrlCache.get(trimmed);
     if (cached) {
-      onLoad?.();
-      return cached;
+      if (cached.loaded) {
+        onLoad?.();
+      } else if (onLoad) {
+        cached.pendingCallbacks.push(onLoad);
+      }
+      return cached.texture;
     }
 
     const canvas = document.createElement('canvas');
@@ -1285,14 +1309,24 @@ export function getPosterTexture(
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
     tex.generateMipmaps = false;
-    posterUrlCache.set(trimmed, tex);
+    const entry: AsyncImageTextureEntry = {
+      texture: tex,
+      loaded: false,
+      pendingCallbacks: onLoad ? [onLoad] : [],
+    };
+    posterUrlCache.set(trimmed, entry);
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       pixelateImageIntoCanvas(img, canvas, 42);
       tex.needsUpdate = true;
-      onLoad?.();
+      entry.loaded = true;
+      const cbs = entry.pendingCallbacks.splice(0);
+      for (const cb of cbs) cb();
+    };
+    img.onerror = () => {
+      entry.pendingCallbacks.length = 0;
     };
     img.src = trimmed;
     return tex;

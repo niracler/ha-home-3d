@@ -1095,6 +1095,7 @@ export class DollhouseEngine {
         }
       }
 
+      const prevOpen = wall.currentOpen;
       if (instant) {
         wall.currentOpen = targetOpen;
       } else {
@@ -1108,6 +1109,8 @@ export class DollhouseEngine {
       }
 
       const open = wall.currentOpen;
+      const openChanged = Math.abs(open - prevOpen) > 1e-4;
+      const prevDetailVisible = wall.detailGroup.visible;
       wall.upperGroup.scale.y = Math.max(0.001, open);
       wall.upperGroup.visible = open > 0.03;
       wall.detailGroup.visible = open > 0.72;
@@ -1121,15 +1124,22 @@ export class DollhouseEngine {
       }
 
       const shouldCastShadow = open > 0.5;
+      const casters = this.wallShadowCasters.get(wall.id);
       if (this.wallShadowOn.get(wall.id) !== shouldCastShadow) {
         this.wallShadowOn.set(wall.id, shouldCastShadow);
-        const casters = this.wallShadowCasters.get(wall.id);
         if (casters && casters.length > 0) {
           for (const mesh of casters) {
             mesh.castShadow = shouldCastShadow;
           }
           shadowDirty = true;
         }
+      } else if (
+        shouldCastShadow &&
+        casters &&
+        casters.length > 0 &&
+        (openChanged || wall.detailGroup.visible !== prevDetailVisible)
+      ) {
+        shadowDirty = true;
       }
     }
 
@@ -2505,21 +2515,50 @@ export class DollhouseEngine {
     }
   };
 
-  private getItemFootprint(ref: SelectedItemRef): { halfX: number; halfZ: number; wallMounted: boolean } {
-    if (!this.config) return { halfX: 0.16, halfZ: 0.16, wallMounted: false };
+  private getItemFootprint(ref: SelectedItemRef): {
+    halfX: number;
+    halfZ: number;
+    localHalfX: number;
+    localHalfZ: number;
+    rotRad: number;
+    wallMounted: boolean;
+  } {
+    if (!this.config) {
+      return { halfX: 0.16, halfZ: 0.16, localHalfX: 0.16, localHalfZ: 0.16, rotRad: 0, wallMounted: false };
+    }
     if (ref.category === 'furniture') {
       const f = this.config.furniture.find((i) => i.id === ref.id);
-      if (!f) return { halfX: 0.2, halfZ: 0.2, wallMounted: false };
+      if (!f) {
+        return { halfX: 0.2, halfZ: 0.2, localHalfX: 0.2, localHalfZ: 0.2, rotRad: 0, wallMounted: false };
+      }
       const wallMounted = f.kind === 'wall_poster' || f.kind === 'curtain' || f.kind === 'towel_rack';
       const rad = ((f.rotation ?? 0) * Math.PI) / 180;
       const c = Math.abs(Math.cos(rad));
       const s = Math.abs(Math.sin(rad));
+      const localHalfX = Math.max(0.1, f.width / 2);
+      const localHalfZ = Math.max(0.1, f.depth / 2);
       const hx = (f.width * c + f.depth * s) / 2;
       const hz = (f.width * s + f.depth * c) / 2;
       if (wallMounted) {
-        return { halfX: Math.min(hx, 0.04), halfZ: Math.min(hz, 0.04), wallMounted: true };
+        const thinX = Math.min(hx, 0.04);
+        const thinZ = Math.min(hz, 0.04);
+        return {
+          halfX: thinX,
+          halfZ: thinZ,
+          localHalfX: thinX,
+          localHalfZ: thinZ,
+          rotRad: rad,
+          wallMounted: true,
+        };
       }
-      return { halfX: Math.max(0.1, hx), halfZ: Math.max(0.1, hz), wallMounted: false };
+      return {
+        halfX: Math.max(0.1, hx),
+        halfZ: Math.max(0.1, hz),
+        localHalfX,
+        localHalfZ,
+        rotRad: rad,
+        wallMounted: false,
+      };
     }
     if (ref.category === 'device') {
       const d = this.config.devices.find((i) => i.id === ref.id);
@@ -2527,24 +2566,31 @@ export class DollhouseEngine {
         d?.kind === 'ac' ||
         d?.kind === 'door_sensor' ||
         (d?.kind === 'donut_lamp' && (d.y ?? 0) >= 0.8);
-      if (wallMounted) return { halfX: 0.04, halfZ: 0.04, wallMounted: true };
+      if (wallMounted) {
+        return { halfX: 0.04, halfZ: 0.04, localHalfX: 0.04, localHalfZ: 0.04, rotRad: 0, wallMounted: true };
+      }
 
       const obj = this.findObjectForRef(ref);
       if (obj) {
         this.computeVisibleBox(obj, this.tmpBox);
         if (!this.tmpBox.isEmpty()) {
           this.tmpBox.getSize(this.tmpBoxSize);
+          const hx = Math.max(0.12, this.tmpBoxSize.x / 2);
+          const hz = Math.max(0.12, this.tmpBoxSize.z / 2);
           return {
-            halfX: Math.max(0.12, this.tmpBoxSize.x / 2),
-            halfZ: Math.max(0.12, this.tmpBoxSize.z / 2),
+            halfX: hx,
+            halfZ: hz,
+            localHalfX: hx,
+            localHalfZ: hz,
+            rotRad: 0,
             wallMounted: false,
           };
         }
       }
       const r = d?.kind === 'pc' ? 0.72 : d?.kind === 'tv' ? 0.36 : 0.16;
-      return { halfX: r, halfZ: r, wallMounted: false };
+      return { halfX: r, halfZ: r, localHalfX: r, localHalfZ: r, rotRad: 0, wallMounted: false };
     }
-    return { halfX: 0.15, halfZ: 0.15, wallMounted: false };
+    return { halfX: 0.15, halfZ: 0.15, localHalfX: 0.15, localHalfZ: 0.15, rotRad: 0, wallMounted: false };
   }
 
   clampPosition(
@@ -2582,7 +2628,11 @@ export class DollhouseEngine {
 
   private resolveWallCollision(ref: SelectedItemRef, rawX: number, rawZ: number): { x: number; z: number } {
     if (!this.config) return { x: rawX, z: rawZ };
-    const { halfX, halfZ, wallMounted } = this.getItemFootprint(ref);
+    const { halfX, halfZ, localHalfX, localHalfZ, rotRad, wallMounted } = this.getItemFootprint(ref);
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    const projectFootprint = (ax: number, az: number): number =>
+      localHalfX * Math.abs(ax * cosR - az * sinR) + localHalfZ * Math.abs(ax * sinR + az * cosR);
 
     let x = rawX;
     let z = rawZ;
@@ -2607,10 +2657,12 @@ export class DollhouseEngine {
         const t = THREE.MathUtils.clamp(((x - wall.x1) * dx + (z - wall.z1) * dz) / lenSq, 0, 1);
         const along = t * len;
 
-        const isVertical = Math.abs(dx) < 0.05;
-        const isHorizontal = Math.abs(dz) < 0.05;
-        const itemPerpHalf = isVertical ? halfX : isHorizontal ? halfZ : Math.min(halfX, halfZ);
-        const itemAlongHalf = isVertical ? halfZ : isHorizontal ? halfX : Math.max(halfX, halfZ);
+        const ux = dx / len;
+        const uz = dz / len;
+        const wnx = -uz;
+        const wnz = ux;
+        const itemPerpHalf = projectFootprint(wnx, wnz);
+        const itemAlongHalf = projectFootprint(ux, uz);
 
         const fitsThroughOpening =
           !wallMounted &&

@@ -365,6 +365,18 @@ interface PatrolWaypoint {
   z: number;
 }
 
+interface VacuumRuntimeState {
+  configRef: Home3DCardConfig | null;
+  dockX: number;
+  dockZ: number;
+  route: PatrolWaypoint[];
+  routeTotalLen: number;
+  patrolDist: number;
+  lastTrailX: number;
+  lastTrailZ: number;
+  hasTrailPos: boolean;
+}
+
 export class SceneLighting {
   readonly hemiLight: THREE.HemisphereLight;
   readonly sunLight: THREE.DirectionalLight;
@@ -381,14 +393,8 @@ export class SceneLighting {
   /** Preserves last known door open state when a door binary_sensor goes offline/unknown */
   private readonly lastKnownDoorOpen = new Map<string, boolean>();
 
-  /** Cached vacuum patrol route & wet-mop drop state */
-  private vacuumRouteConfigRef: Home3DCardConfig | null = null;
-  private vacuumRoute: PatrolWaypoint[] = [];
-  private vacuumRouteTotalLen = 0;
-  private vacuumPatrolDist = 0;
-  private vacuumLastTrailX = 0;
-  private vacuumLastTrailZ = 0;
-  private vacuumHasTrailPos = false;
+  /** Per-device vacuum patrol route & wet-mop drop state keyed by device ID */
+  private readonly vacuumStates = new Map<string, VacuumRuntimeState>();
   private vacuumTrailCursor = 0;
 
   constructor(scene: THREE.Scene) {
@@ -678,9 +684,55 @@ export class SceneLighting {
       }
     }
 
+    let anyVacuumActive = false;
     for (const handle of handles.deviceHandles.values()) {
-      if (this.syncOneDevice(handle, handles, states, atmo.nightFactor, elapsedSec, stepDt, config ?? null)) {
+      const devAnimating = this.syncOneDevice(
+        handle,
+        handles,
+        states,
+        atmo.nightFactor,
+        elapsedSec,
+        stepDt,
+        config ?? null,
+      );
+      if (devAnimating) {
         animating = true;
+        if (handle.config.kind === 'vacuum') {
+          anyVacuumActive = true;
+        }
+      }
+    }
+
+    // Age or hide shared wet-mop floor trail ovals once per pass so multiple vacuums never interfere
+    const trailSegs = handles.vacuumTrail.segments;
+    if (trailSegs.length > 0) {
+      if (anyVacuumActive) {
+        for (const seg of trailSegs) {
+          if (!seg.mesh.visible) continue;
+          seg.age += stepDt * 0.14;
+          if (seg.age >= 1) {
+            seg.mesh.visible = false;
+            seg.mat.opacity = 0;
+          } else {
+            seg.mat.opacity = (1 - seg.age) * 0.42;
+          }
+        }
+      } else {
+        for (const seg of trailSegs) {
+          if (seg.mesh.visible) {
+            seg.mesh.visible = false;
+            seg.mat.opacity = 0;
+            seg.age = 1;
+          }
+        }
+      }
+    }
+
+    if (this.vacuumStates.size > 0) {
+      for (const devId of this.vacuumStates.keys()) {
+        if (!handles.deviceHandles.has(devId)) {
+          this.vacuumStates.delete(devId);
+        }
       }
     }
 
@@ -692,9 +744,42 @@ export class SceneLighting {
     return { animating, doorsMoved };
   }
 
-  private ensureVacuumRoute(config: Home3DCardConfig | null, dockX: number, dockZ: number): void {
-    if (this.vacuumRouteConfigRef === config && this.vacuumRoute.length >= 2) return;
-    this.vacuumRouteConfigRef = config;
+  private getVacuumState(devId: string): VacuumRuntimeState {
+    let state = this.vacuumStates.get(devId);
+    if (!state) {
+      state = {
+        configRef: null,
+        dockX: NaN,
+        dockZ: NaN,
+        route: [],
+        routeTotalLen: 0,
+        patrolDist: 0,
+        lastTrailX: 0,
+        lastTrailZ: 0,
+        hasTrailPos: false,
+      };
+      this.vacuumStates.set(devId, state);
+    }
+    return state;
+  }
+
+  private ensureVacuumRoute(
+    vState: VacuumRuntimeState,
+    config: Home3DCardConfig | null,
+    dockX: number,
+    dockZ: number,
+  ): void {
+    if (
+      vState.configRef === config &&
+      vState.dockX === dockX &&
+      vState.dockZ === dockZ &&
+      vState.route.length >= 2
+    ) {
+      return;
+    }
+    vState.configRef = config;
+    vState.dockX = dockX;
+    vState.dockZ = dockZ;
     const pts: PatrolWaypoint[] = [{ x: dockX, z: dockZ }];
 
     if (config) {
@@ -787,18 +872,21 @@ export class SceneLighting {
     }
     pts.push({ x: dockX, z: dockZ });
 
-    this.vacuumRoute = pts;
+    vState.route = pts;
     let total = 0;
     for (let i = 0; i < pts.length - 1; i++) {
       total += Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
     }
-    this.vacuumRouteTotalLen = Math.max(0.1, total);
-    this.vacuumPatrolDist = 0;
+    vState.routeTotalLen = Math.max(0.1, total);
+    vState.patrolDist = 0;
   }
 
-  private sampleVacuumRoute(distAlong: number): { x: number; z: number; angle: number } {
-    const pts = this.vacuumRoute;
-    let rem = ((distAlong % this.vacuumRouteTotalLen) + this.vacuumRouteTotalLen) % this.vacuumRouteTotalLen;
+  private sampleVacuumRoute(
+    vState: VacuumRuntimeState,
+    distAlong: number,
+  ): { x: number; z: number; angle: number } {
+    const pts = vState.route;
+    let rem = ((distAlong % vState.routeTotalLen) + vState.routeTotalLen) % vState.routeTotalLen;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
@@ -1152,22 +1240,23 @@ export class SceneLighting {
 
       const dockX = dev.dock_x ?? dev.x;
       const dockZ = dev.dock_z ?? dev.z;
+      const vState = this.getVacuumState(dev.id);
 
       if (active) {
-        this.ensureVacuumRoute(config, dockX, dockZ);
+        this.ensureVacuumRoute(vState, config, dockX, dockZ);
         // Kick off immediately away from exact dock coordinate on first active step
-        if (this.vacuumPatrolDist < 0.12) {
-          this.vacuumPatrolDist = 0.25;
+        if (vState.patrolDist < 0.12) {
+          vState.patrolDist = 0.25;
         }
-        this.vacuumPatrolDist += 0.42 * dt;
-        const pose = this.sampleVacuumRoute(this.vacuumPatrolDist);
+        vState.patrolDist += 0.42 * dt;
+        const pose = this.sampleVacuumRoute(vState, vState.patrolDist);
         handle.root.position.set(pose.x, dev.y ?? 0, pose.z);
         handle.root.rotation.y = pose.angle;
 
         const segs = handles.vacuumTrail.segments;
         if (segs.length > 0) {
-          const movedSinceDrop = this.vacuumHasTrailPos
-            ? Math.hypot(pose.x - this.vacuumLastTrailX, pose.z - this.vacuumLastTrailZ)
+          const movedSinceDrop = vState.hasTrailPos
+            ? Math.hypot(pose.x - vState.lastTrailX, pose.z - vState.lastTrailZ)
             : Infinity;
           if (movedSinceDrop >= 0.24) {
             const seg = segs[this.vacuumTrailCursor % segs.length];
@@ -1177,34 +1266,17 @@ export class SceneLighting {
             seg.age = 0;
             seg.mesh.visible = true;
             seg.mat.opacity = 0.42;
-            this.vacuumLastTrailX = pose.x;
-            this.vacuumLastTrailZ = pose.z;
-            this.vacuumHasTrailPos = true;
-          }
-          for (const seg of segs) {
-            if (!seg.mesh.visible) continue;
-            seg.age += dt * 0.14;
-            if (seg.age >= 1) {
-              seg.mesh.visible = false;
-              seg.mat.opacity = 0;
-            } else {
-              seg.mat.opacity = (1 - seg.age) * 0.42;
-            }
+            vState.lastTrailX = pose.x;
+            vState.lastTrailZ = pose.z;
+            vState.hasTrailPos = true;
           }
         }
       } else {
-        // Park neatly at dock and hide all wet-mop ovals (0 draw calls at rest)
+        // Park this vacuum neatly at its dock without disturbing any other patrolling vacuum
         handle.root.position.set(dockX, dev.y ?? 0, dockZ);
         handle.root.rotation.y = ((dev.rotation ?? 0) * Math.PI) / 180;
-        this.vacuumPatrolDist = 0;
-        this.vacuumHasTrailPos = false;
-        for (const seg of handles.vacuumTrail.segments) {
-          if (seg.mesh.visible) {
-            seg.mesh.visible = false;
-            seg.mat.opacity = 0;
-            seg.age = 1;
-          }
-        }
+        vState.patrolDist = 0;
+        vState.hasTrailPos = false;
       }
       return active;
     }
