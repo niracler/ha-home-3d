@@ -119,6 +119,7 @@ export class Home3DViewerElement extends HTMLElement {
   private activeConfig: Home3DCardConfig | null = null;
   private staticStates: unknown = null;
   private configAbort: AbortController | null = null;
+  private configLoadSeq = 0;
   private gateActive = false;
 
   constructor() {
@@ -347,7 +348,16 @@ export class Home3DViewerElement extends HTMLElement {
     }
   }
 
+  private cancelPendingConfigLoad(): void {
+    this.configLoadSeq++;
+    if (this.configAbort) {
+      this.configAbort.abort();
+      this.configAbort = null;
+    }
+  }
+
   setConfig(config: Home3DCardConfig, states?: RawEmbedStates | Record<string, unknown>): void {
+    this.cancelPendingConfigLoad();
     this.hideError();
     this.activeConfig = config;
     if (states) {
@@ -408,10 +418,8 @@ export class Home3DViewerElement extends HTMLElement {
   }
 
   private async loadFromConfigUrl(configUrl: string | null): Promise<void> {
-    if (this.configAbort) {
-      this.configAbort.abort();
-      this.configAbort = null;
-    }
+    this.cancelPendingConfigLoad();
+    const loadSeq = this.configLoadSeq;
     if (!configUrl) return;
     if (!isSafeUrl(configUrl)) {
       this.showError('配置文件地址协议不受支持，仅允许相对路径或 HTTP(S) 链接。');
@@ -428,11 +436,13 @@ export class Home3DViewerElement extends HTMLElement {
         credentials: 'omit',
         signal: controller.signal,
       });
+      if (loadSeq !== this.configLoadSeq) return;
       if (!res.ok) {
         this.showError(`无法加载户型配置（HTTP ${res.status}），请检查网络或配置路径。`, configUrl);
         return;
       }
       const parsed = (await res.json()) as Record<string, unknown>;
+      if (loadSeq !== this.configLoadSeq) return;
       const cfg =
         parsed.config && typeof parsed.config === 'object'
           ? (parsed.config as Home3DCardConfig)
@@ -443,6 +453,7 @@ export class Home3DViewerElement extends HTMLElement {
       }
       this.applyParsedBundle(parsed);
     } catch (err) {
+      if (loadSeq !== this.configLoadSeq) return;
       if ((err as { name?: string })?.name === 'AbortError') return;
       this.showError('网络请求失败，无法读取 3D 户型配置文件。', configUrl);
     } finally {
@@ -477,10 +488,11 @@ export class Home3DViewerElement extends HTMLElement {
       return;
     }
 
-    this.activeConfig = DEMO_CONFIG;
+    const defaultConfig: Home3DCardConfig = { ...DEMO_CONFIG, show_time_scrubber: true };
+    this.activeConfig = defaultConfig;
     const initialStates = this.staticStates ?? DEMO_EMBED_STATES;
     this.staticStates = initialStates;
-    this.applyReadOnlyConfig({ ...DEMO_CONFIG, show_time_scrubber: true });
+    this.applyReadOnlyConfig(defaultConfig);
     this.card.setStaticStates(initialStates);
   }
 
