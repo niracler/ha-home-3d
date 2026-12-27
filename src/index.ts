@@ -799,6 +799,7 @@ export class Home3DCard extends HTMLElement {
   private staticStates: Record<string, HassEntity> = {};
   private snapshotStates: Record<string, HassEntity> = {};
   private lastSnapshotSuccessAt = 0;
+  private snapshotPollingStartedAt = 0;
   private snapshotTimer: number | null = null;
   private snapshotStaleTimer: number | null = null;
   private snapshotAbort: AbortController | null = null;
@@ -1660,6 +1661,7 @@ export class Home3DCard extends HTMLElement {
     const url = this.workingConfig?.snapshot_url;
     if (!url || !isSafeUrl(url) || this.liveHaConnected) return;
 
+    this.snapshotPollingStartedAt = Date.now();
     void this.fetchSnapshotOnce();
     const interval = Math.max(5_000, this.workingConfig?.poll_interval_ms ?? 60_000);
     this.snapshotTimer = window.setInterval(() => {
@@ -1680,12 +1682,14 @@ export class Home3DCard extends HTMLElement {
     }
     const interval = Math.max(5_000, this.workingConfig.poll_interval_ms ?? 60_000);
     const staleThreshold = Math.max(180_000, interval * 3);
-    const isStale =
-      this.lastSnapshotSuccessAt > 0 && Date.now() - this.lastSnapshotSuccessAt > staleThreshold;
+    const referenceTs =
+      this.lastSnapshotSuccessAt > 0 ? this.lastSnapshotSuccessAt : this.snapshotPollingStartedAt;
+    const isStale = referenceTs > 0 && Date.now() - referenceTs > staleThreshold;
     this.hud?.setSnapshotStale(isStale);
   }
 
   private stopSnapshotPolling(): void {
+    this.snapshotPollingStartedAt = 0;
     if (this.snapshotTimer !== null) {
       clearInterval(this.snapshotTimer);
       this.snapshotTimer = null;
@@ -2237,8 +2241,9 @@ export class Home3DCard extends HTMLElement {
       this.syncDraftUi(false);
       return;
     }
-    const ok = this.saveDraftEnvelope();
-    this.syncDraftUi(ok);
+    this.saveDraftEnvelope();
+    // Keep unsaved indicator strictly tied to dirty config state even if localStorage persistence is unavailable
+    this.syncDraftUi(true);
   }
 
   private setEditMode(enabled: boolean): void {
@@ -2714,15 +2719,25 @@ export class Home3DCard extends HTMLElement {
       if (service === 'turn_off') {
         return { state: 'off', targetState: 'off', attributes: { hvac_action: 'off' } };
       }
-      if (service === 'turn_on' || service === 'set_hvac_mode') {
+      if (service === 'set_hvac_mode') {
         const mode =
-          typeof serviceData?.hvac_mode === 'string' && serviceData.hvac_mode
-            ? serviceData.hvac_mode
-            : 'cool';
+          typeof serviceData?.hvac_mode === 'string' && serviceData.hvac_mode.trim()
+            ? serviceData.hvac_mode.trim().toLowerCase()
+            : null;
+        if (!mode) return null;
         const hvacAction =
-          mode === 'off' ? 'off' : mode === 'heat' ? 'heating' : mode === 'dry' ? 'drying' : 'cooling';
+          mode === 'off'
+            ? 'off'
+            : mode === 'heat'
+              ? 'heating'
+              : mode === 'dry'
+                ? 'drying'
+                : mode === 'fan_only'
+                  ? 'fan'
+                  : 'cooling';
         return { state: mode, targetState: mode, attributes: { hvac_action: hvacAction } };
       }
+      return null;
     }
     if (domain === 'media_player') {
       if (service === 'media_play') return { state: 'playing', targetState: 'playing' };
