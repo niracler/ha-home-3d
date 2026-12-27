@@ -120,6 +120,8 @@ export class Home3DViewerElement extends HTMLElement {
   private staticStates: unknown = null;
   private configAbort: AbortController | null = null;
   private configLoadSeq = 0;
+  private pendingConfigUrl: string | null = null;
+  private interruptedConfigUrl: string | null = null;
   private gateActive = false;
 
   constructor() {
@@ -279,7 +281,14 @@ export class Home3DViewerElement extends HTMLElement {
   }
 
   connectedCallback(): void {
-    if (this.initialized) return;
+    if (this.initialized) {
+      if (this.interruptedConfigUrl) {
+        const resumeUrl = this.interruptedConfigUrl;
+        this.interruptedConfigUrl = null;
+        void this.loadFromConfigUrl(resumeUrl);
+      }
+      return;
+    }
     this.initialized = true;
     this.syncInteractionGate();
     void this.bootstrap();
@@ -287,8 +296,10 @@ export class Home3DViewerElement extends HTMLElement {
 
   disconnectedCallback(): void {
     if (this.configAbort) {
-      this.configAbort.abort();
-      this.configAbort = null;
+      if (this.pendingConfigUrl) {
+        this.interruptedConfigUrl = this.pendingConfigUrl;
+      }
+      this.cancelPendingConfigLoad();
       if (!this.activeConfig) {
         this.initialized = false;
       }
@@ -298,6 +309,12 @@ export class Home3DViewerElement extends HTMLElement {
   attributeChangedCallback(name: string, oldVal: string | null, newVal: string | null): void {
     if (!this.initialized || oldVal === newVal) return;
     if (name === 'config-url') {
+      if (!this.isConnected) {
+        this.cancelPendingConfigLoad();
+        this.interruptedConfigUrl = newVal;
+        return;
+      }
+      this.interruptedConfigUrl = null;
       void this.loadFromConfigUrl(newVal);
       return;
     }
@@ -350,6 +367,7 @@ export class Home3DViewerElement extends HTMLElement {
 
   private cancelPendingConfigLoad(): void {
     this.configLoadSeq++;
+    this.pendingConfigUrl = null;
     if (this.configAbort) {
       this.configAbort.abort();
       this.configAbort = null;
@@ -357,6 +375,7 @@ export class Home3DViewerElement extends HTMLElement {
   }
 
   setConfig(config: Home3DCardConfig, states?: RawEmbedStates | Record<string, unknown>): void {
+    this.interruptedConfigUrl = null;
     this.cancelPendingConfigLoad();
     this.hideError();
     this.activeConfig = config;
@@ -429,6 +448,7 @@ export class Home3DViewerElement extends HTMLElement {
     this.hideError();
     const controller = new AbortController();
     this.configAbort = controller;
+    this.pendingConfigUrl = configUrl;
 
     try {
       const res = await fetch(configUrl, {
@@ -459,6 +479,7 @@ export class Home3DViewerElement extends HTMLElement {
     } finally {
       if (this.configAbort === controller) {
         this.configAbort = null;
+        this.pendingConfigUrl = null;
       }
     }
   }
