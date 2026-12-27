@@ -340,6 +340,7 @@ export class HudController {
   private lastTooltipHtml = '';
   private toastTimer: number | null = null;
   private pendingConfirmResolve: ((accepted: boolean) => void) | null = null;
+  private ignoredConfirmCloses = 0;
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
@@ -855,6 +856,11 @@ export class HudController {
     }
 
     this.elConfirmDialog.addEventListener('close', () => {
+      if (this.ignoredConfirmCloses > 0) {
+        this.ignoredConfirmCloses--;
+        return;
+      }
+      if (this.elConfirmDialog.open) return;
       const rv = this.elConfirmDialog.returnValue;
       this.elConfirmDialog.returnValue = '';
       const resolver = this.pendingConfirmResolve;
@@ -973,10 +979,12 @@ export class HudController {
     }
 
     return new Promise<boolean>((resolve) => {
-      this.pendingConfirmResolve = resolve;
       if (this.elConfirmDialog.open) {
+        this.ignoredConfirmCloses++;
         this.elConfirmDialog.close('cancel');
       }
+      this.elConfirmDialog.returnValue = '';
+      this.pendingConfirmResolve = resolve;
       this.elConfirmDialog.showModal();
       cancelBtn?.focus();
     });

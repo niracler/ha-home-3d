@@ -685,7 +685,7 @@ export function parseLovelaceRoute(pathname: string): { urlPath?: string; viewSl
 export function resolveStrictTargetCard(
   dashboard: Record<string, unknown>,
   pathname: string,
-  baseConfig: Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>,
+  baseConfig: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>>,
 ): { ok: true; holder: LovelaceCardHolder } | { ok: false; reason: string } {
   if (!dashboard || !Array.isArray(dashboard.views) || dashboard.views.length === 0) {
     return { ok: false, reason: '未能读取当前 HA 仪表盘视图结构，请改用「复制 YAML」' };
@@ -760,6 +760,8 @@ interface OptimisticOverride {
   /** Target state of the single currently in-flight command awaiting HA confirmation */
   inFlightTarget: string;
   inFlightServiceSettled: boolean;
+  /** True when the visual optimistic overlay timed out while the command lock remains held */
+  visualExpired: boolean;
   /** Latest desired target state (coalesces rapid clicks while inFlightTarget is awaiting confirmation) */
   desiredTarget: string;
   /** Queued follow-up action dispatched automatically once inFlightTarget confirms if desiredTarget differs */
@@ -786,6 +788,11 @@ export class Home3DCard extends HTMLElement {
 
   private baseConfig: Home3DCardConfig | null = null;
   private baseFingerprint = '';
+  /** Identity and fingerprint of the raw HA-stored card config (preserved even under DEMO_CONFIG fallback) */
+  private storedCardIdentity: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>> = {
+    rooms: [],
+  };
+  private storedBaseFingerprint = '';
   private workingConfig: Home3DCardConfig | null = null;
   private editRevision = 0;
   private undoStack: HistoryEntry[] = [];
@@ -880,6 +887,10 @@ export class Home3DCard extends HTMLElement {
       this.forceReadonly || this.hasAttribute('readonly') || Boolean(config?.readonly);
 
     const hasValidRooms = Boolean(config && Array.isArray(config.rooms) && config.rooms.length > 0);
+    const demoFallback = hasValidRooms ? null : cloneConfig(DEMO_CONFIG);
+    if (demoFallback) {
+      delete demoFallback.layout_id;
+    }
     const merged: Home3DCardConfig = hasValidRooms
       ? {
           title: config.title ?? '我的家',
@@ -892,7 +903,9 @@ export class Home3DCard extends HTMLElement {
           ...(requestedReadOnly ? { readonly: true } : {}),
         }
       : {
-          ...cloneConfig(DEMO_CONFIG),
+          ...demoFallback!,
+          ...(config?.layout_id !== undefined ? { layout_id: config.layout_id } : {}),
+          ...(config?.title !== undefined ? { title: config.title } : {}),
           ...(requestedReadOnly ? { readonly: true } : {}),
           ...(config?.show_drawer !== undefined ? { show_drawer: config.show_drawer } : {}),
           ...(config?.show_time_scrubber !== undefined ? { show_time_scrubber: config.show_time_scrubber } : {}),
@@ -911,6 +924,16 @@ export class Home3DCard extends HTMLElement {
 
     this.baseConfig = cloneConfig(merged);
     this.baseFingerprint = configFingerprint(merged);
+    this.storedCardIdentity = {
+      layout_id:
+        typeof config?.layout_id === 'string' && config.layout_id.trim()
+          ? config.layout_id
+          : undefined,
+      title:
+        typeof config?.title === 'string' && config.title.trim() ? config.title : undefined,
+      rooms: hasValidRooms ? cloneConfig(merged).rooms : [],
+    };
+    this.storedBaseFingerprint = configFingerprint((config ?? {}) as Partial<Home3DCardConfig>);
     this.editRevision = 0;
 
     // P0-3 & P0-8: Never load local drafts in readonly mode; detect stale baseFingerprint mismatch!
@@ -1043,6 +1066,7 @@ export class Home3DCard extends HTMLElement {
       }
     }
     for (const [entityId, ov] of this.optimisticOverrides.entries()) {
+      if (ov.visualExpired) continue;
       const base = states[entityId];
       states[entityId] = {
         entity_id: entityId,
@@ -2498,10 +2522,19 @@ export class Home3DCard extends HTMLElement {
       return false;
     }
 
+    const frozenPathname = window.location.pathname;
     const frozenSnapshot = cloneConfig(this.workingConfig);
     const frozenRevision = this.editRevision;
-    const expectedBaseFp = this.baseFingerprint;
-    const { urlPath } = parseLovelaceRoute(window.location.pathname);
+    const frozenDraftKey = this.draftKeyFor(this.baseConfig);
+    const frozenIdentity: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>> = {
+      layout_id: this.storedCardIdentity.layout_id,
+      title: this.storedCardIdentity.title,
+      rooms: this.storedCardIdentity.rooms
+        ? (JSON.parse(JSON.stringify(this.storedCardIdentity.rooms)) as Home3DCardConfig['rooms'])
+        : [],
+    };
+    const expectedStoredFp = this.storedBaseFingerprint;
+    const { urlPath } = parseLovelaceRoute(frozenPathname);
 
     try {
       const dashboard = await this._hass.callWS<Record<string, unknown>>({
@@ -2510,7 +2543,12 @@ export class Home3DCard extends HTMLElement {
         force: true,
       });
 
-      const resolved = resolveStrictTargetCard(dashboard, window.location.pathname, this.baseConfig);
+      if (window.location.pathname !== frozenPathname) {
+        this.hud?.showToast('视图已切换，已取消保存以防误覆盖，本机草稿已保留');
+        return false;
+      }
+
+      const resolved = resolveStrictTargetCard(dashboard, frozenPathname, frozenIdentity);
       if (!resolved.ok) {
         this.hud?.showToast(resolved.reason);
         return false;
@@ -2518,7 +2556,7 @@ export class Home3DCard extends HTMLElement {
 
       const target = resolved.holder;
       const remoteFp = configFingerprint(target.card);
-      if (remoteFp !== expectedBaseFp && this.hud) {
+      if (remoteFp !== expectedStoredFp && this.hud) {
         const overwrite = await this.hud.confirmAction({
           title: '检测到 HA 端配置已更新',
           message:
@@ -2529,6 +2567,10 @@ export class Home3DCard extends HTMLElement {
         });
         if (!overwrite) {
           this.hud.showToast('已取消保存，本机草稿已保留');
+          return false;
+        }
+        if (window.location.pathname !== frozenPathname) {
+          this.hud.showToast('视图已切换，已取消保存以防误覆盖，本机草稿已保留');
           return false;
         }
       }
@@ -2552,9 +2594,25 @@ export class Home3DCard extends HTMLElement {
         config: dashboard,
       });
 
-      // P0-2: Update baseConfig ONLY to the exact frozen snapshot that was saved!
+      // P0-2: Update baseConfig ONLY if this card instance is still showing the same card!
+      const stillSameCard = Boolean(this.baseConfig && this.draftKeyFor(this.baseConfig) === frozenDraftKey);
+      if (!stillSameCard) {
+        try {
+          localStorage.removeItem(frozenDraftKey);
+        } catch {
+          // Ignore unavailable storage
+        }
+        return true;
+      }
+
       this.baseConfig = cloneConfig(frozenSnapshot);
       this.baseFingerprint = configFingerprint(frozenSnapshot);
+      this.storedCardIdentity = {
+        layout_id: frozenSnapshot.layout_id,
+        title: frozenSnapshot.title,
+        rooms: cloneConfig(frozenSnapshot).rooms,
+      };
+      this.storedBaseFingerprint = configFingerprint(nextCard);
 
       // Only clear draft if no newer edits happened while the save request was in flight!
       if (this.editRevision === frozenRevision) {
@@ -2680,8 +2738,30 @@ export class Home3DCard extends HTMLElement {
     clearTimeout(ov.timer);
     ov.timer = window.setTimeout(() => {
       if (this.optimisticOverrides.get(entityId) !== ov) return;
+      if (ov.inFlightServiceSettled) {
+        if (ov.pendingAction) {
+          this.promoteQueuedFollowUp(entityId, ov);
+          return;
+        }
+        const currentReal = String(this._hass?.states?.[entityId]?.state ?? '').toLowerCase();
+        this.clearOptimisticOverride(entityId);
+        const eff = this.getEffectiveHass();
+        if (eff) {
+          this.engine?.setHass(eff);
+          this.hud?.setHass(eff);
+          this.refreshActivePopover();
+        }
+        if (currentReal !== ov.desiredTarget.toLowerCase()) {
+          this.reportDeviceFeedback(`${ov.pendingDev.name} 未同步成功，已恢复实际状态`, true);
+        }
+        return;
+      }
+
+      // Service call is still unresolved in flight: roll back ONLY the visual prediction while
+      // keeping the per-entity serialization lock and any coalesced follow-up intent intact.
+      ov.visualExpired = true;
+      ov.timer = 0;
       const currentReal = String(this._hass?.states?.[entityId]?.state ?? '').toLowerCase();
-      this.clearOptimisticOverride(entityId);
       const eff = this.getEffectiveHass();
       if (eff) {
         this.engine?.setHass(eff);
@@ -2689,7 +2769,7 @@ export class Home3DCard extends HTMLElement {
         this.refreshActivePopover();
       }
       if (currentReal !== ov.desiredTarget.toLowerCase()) {
-        this.reportDeviceFeedback(`${ov.pendingDev.name} 未同步成功，已恢复实际状态`, true);
+        this.reportDeviceFeedback(`${ov.pendingDev.name} 响应较慢，已暂恢复实际状态`, true);
       }
     }, OPTIMISTIC_TIMEOUT_MS);
   }
@@ -2698,6 +2778,7 @@ export class Home3DCard extends HTMLElement {
     const nextAction = ov.pendingAction;
     if (!nextAction) return;
     ov.pendingAction = null;
+    ov.visualExpired = false;
     ov.inFlightTarget = ov.desiredTarget;
     ov.inFlightServiceSettled = false;
     this.armOptimisticTimeout(entityId, ov);
@@ -2728,20 +2809,33 @@ export class Home3DCard extends HTMLElement {
       const inFlightLower = ov.inFlightTarget.toLowerCase();
       const desiredLower = ov.desiredTarget.toLowerCase();
 
-      if (realLower === inFlightLower) {
-        if (desiredLower === inFlightLower) {
-          this.clearOptimisticOverride(entityId);
-        } else if (ov.pendingAction) {
+      if (ov.pendingAction && desiredLower !== inFlightLower) {
+        if (realLower === inFlightLower || ov.visualExpired) {
           this.promoteQueuedFollowUp(entityId, ov);
           return;
         }
+      } else if (realLower === inFlightLower && desiredLower === inFlightLower) {
+        this.clearOptimisticOverride(entityId);
+      } else if (ov.visualExpired) {
+        if (ov.pendingAction) {
+          this.promoteQueuedFollowUp(entityId, ov);
+          return;
+        }
+        this.clearOptimisticOverride(entityId);
       }
 
-      if (!ov.pendingIsInlineSwitch && desiredLower === inFlightLower) {
+      if (!ov.visualExpired && !ov.pendingIsInlineSwitch && desiredLower === inFlightLower) {
         this.reportDeviceFeedback(`${ov.pendingDev.name} · 已${action.label}`, false);
       }
     } catch (err) {
       if (this.optimisticOverrides.get(entityId) !== ov) return;
+      if (this.latestEntityCmdSeq.get(entityId) !== cmdSeq) return;
+      ov.inFlightServiceSettled = true;
+      if (ov.pendingAction) {
+        this.promoteQueuedFollowUp(entityId, ov);
+        return;
+      }
+      const wasVisualExpired = ov.visualExpired;
       const realLower = String(this._hass.states?.[entityId]?.state ?? '').toLowerCase();
       const desiredLower = ov.desiredTarget.toLowerCase();
       this.clearOptimisticOverride(entityId);
@@ -2752,7 +2846,7 @@ export class Home3DCard extends HTMLElement {
         this.refreshActivePopover();
       }
       // If user already toggled back to the real HA state, no rollback error is needed
-      if (realLower !== desiredLower) {
+      if (!wasVisualExpired && realLower !== desiredLower) {
         const msg =
           err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string'
             ? (err as { message: string }).message
@@ -2807,12 +2901,15 @@ export class Home3DCard extends HTMLElement {
       const existing = this.optimisticOverrides.get(dev.entity);
       if (existing) {
         // Coalesce latest user intent WITHOUT launching a concurrent competing command!
+        const wasVisualExpired = existing.visualExpired;
         existing.state = prediction.state;
         existing.attributes = prediction.attributes;
         existing.desiredTarget = prediction.targetState;
         existing.pendingDev = dev;
         existing.pendingIsInlineSwitch = isInlineSwitch;
+        existing.visualExpired = false;
         existing.pendingAction =
+          !wasVisualExpired &&
           prediction.targetState.toLowerCase() === existing.inFlightTarget.toLowerCase()
             ? null
             : action;
@@ -2832,6 +2929,7 @@ export class Home3DCard extends HTMLElement {
         attributes: prediction.attributes,
         inFlightTarget: prediction.targetState,
         inFlightServiceSettled: false,
+        visualExpired: false,
         desiredTarget: prediction.targetState,
         pendingAction: null,
         pendingDev: dev,
