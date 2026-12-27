@@ -777,6 +777,32 @@ export class Home3DCard extends HTMLElement {
 
   private engine: DollhouseEngine | null = null;
   private hud: HudController | null = null;
+  private static readonly dashboardSaveQueues = new Map<string, Promise<void>>();
+
+  private static async runSerializedDashboardSave<T>(
+    dashboardKey: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = Home3DCard.dashboardSaveQueues.get(dashboardKey) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev
+      .catch(() => {})
+      .then(() => gate);
+    Home3DCard.dashboardSaveQueues.set(dashboardKey, tail);
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (Home3DCard.dashboardSaveQueues.get(dashboardKey) === tail) {
+        Home3DCard.dashboardSaveQueues.delete(dashboardKey);
+      }
+    }
+  }
+
   private editor: EditorController | null = null;
 
   /** Immutable instance-level readonly lock (cannot be bypassed by empty/invalid config fallback!) */
@@ -2593,114 +2619,129 @@ export class Home3DCard extends HTMLElement {
         ? (JSON.parse(JSON.stringify(this.storedCardIdentity.rooms)) as Home3DCardConfig['rooms'])
         : [],
     };
-    const expectedStoredFp = this.storedBaseFingerprint;
+    const initialExpectedStoredFp = this.storedBaseFingerprint;
     const { urlPath } = parseLovelaceRoute(frozenPathname);
+    const dashboardKey = urlPath ?? '';
 
-    try {
-      const dashboard = await this._hass.callWS<Record<string, unknown>>({
-        type: 'lovelace/config',
-        ...(urlPath ? { url_path: urlPath } : {}),
-        force: true,
-      });
-
+    return Home3DCard.runSerializedDashboardSave(dashboardKey, async () => {
+      if (!this._hass?.callWS) {
+        this.hud?.showToast('当前环境无 HA WebSocket 连接，请使用「复制 YAML」');
+        return false;
+      }
       if (window.location.pathname !== frozenPathname) {
         this.hud?.showToast('视图已切换，已取消保存以防误覆盖，本机草稿已保留');
         return false;
       }
 
-      const resolved = resolveStrictTargetCard(dashboard, frozenPathname, frozenIdentity);
-      if (!resolved.ok) {
-        this.hud?.showToast(resolved.reason);
-        return false;
-      }
+      const expectedStoredFp =
+        this.draftKey() === frozenDraftKey ? this.storedBaseFingerprint : initialExpectedStoredFp;
 
-      const target = resolved.holder;
-      const remoteFp = configFingerprint(target.card);
-      if (remoteFp !== expectedStoredFp && this.hud) {
-        const overwrite = await this.hud.confirmAction({
-          title: '检测到 HA 端配置已更新',
-          message:
-            '其他设备在你编辑期间修改了这张卡片。直接保存会覆盖远端变更，是否仍用当前本机布局覆盖？',
-          confirmLabel: '仍要覆盖保存',
-          cancelLabel: '取消并保留草稿',
-          danger: true,
+      try {
+        const dashboard = await this._hass.callWS<Record<string, unknown>>({
+          type: 'lovelace/config',
+          ...(urlPath ? { url_path: urlPath } : {}),
+          force: true,
         });
-        if (!overwrite) {
-          this.hud.showToast('已取消保存，本机草稿已保留');
-          return false;
-        }
+
         if (window.location.pathname !== frozenPathname) {
-          this.hud.showToast('视图已切换，已取消保存以防误覆盖，本机草稿已保留');
+          this.hud?.showToast('视图已切换，已取消保存以防误覆盖，本机草稿已保留');
           return false;
         }
-      }
 
-      const cleanSnapshot = stripUndefinedDeep(frozenSnapshot);
-      const nextCard: Record<string, unknown> = {
-        ...target.card,
-        ...cleanSnapshot,
-        type: 'custom:home-3d-card',
-      };
+        const resolved = resolveStrictTargetCard(dashboard, frozenPathname, frozenIdentity);
+        if (!resolved.ok) {
+          this.hud?.showToast(resolved.reason);
+          return false;
+        }
 
-      if (Array.isArray(target.container) && typeof target.key === 'number') {
-        target.container[target.key] = nextCard;
-      } else if (!Array.isArray(target.container) && typeof target.key === 'string') {
-        target.container[target.key] = nextCard;
-      }
+        const target = resolved.holder;
+        const remoteFp = configFingerprint(target.card);
+        if (remoteFp !== expectedStoredFp && this.hud) {
+          const overwrite = await this.hud.confirmAction({
+            title: '检测到 HA 端配置已更新',
+            message:
+              '其他设备在你编辑期间修改了这张卡片。直接保存会覆盖远端变更，是否仍用当前本机布局覆盖？',
+            confirmLabel: '仍要覆盖保存',
+            cancelLabel: '取消并保留草稿',
+            danger: true,
+          });
+          if (!overwrite) {
+            this.hud.showToast('已取消保存，本机草稿已保留');
+            return false;
+          }
+          if (window.location.pathname !== frozenPathname) {
+            this.hud.showToast('视图已切换，已取消保存以防误覆盖，本机草稿已保留');
+            return false;
+          }
+        }
 
-      await this._hass.callWS({
-        type: 'lovelace/config/save',
-        ...(urlPath ? { url_path: urlPath } : {}),
-        config: dashboard,
-      });
+        const cleanSnapshot = stripUndefinedDeep(frozenSnapshot);
+        const nextCard: Record<string, unknown> = {
+          ...target.card,
+          ...cleanSnapshot,
+          type: 'custom:home-3d-card',
+        };
 
-      // P0-2: Update baseConfig ONLY if this card instance is still showing the same card!
-      const stillSameCard = Boolean(this.baseConfig && this.draftKey() === frozenDraftKey);
-      if (!stillSameCard) {
-        try {
-          localStorage.removeItem(frozenDraftKey);
-        } catch {
-          // Ignore unavailable storage
+        if (Array.isArray(target.container) && typeof target.key === 'number') {
+          target.container[target.key] = nextCard;
+        } else if (!Array.isArray(target.container) && typeof target.key === 'string') {
+          target.container[target.key] = nextCard;
+        }
+
+        await this._hass.callWS({
+          type: 'lovelace/config/save',
+          ...(urlPath ? { url_path: urlPath } : {}),
+          config: dashboard,
+        });
+
+        // P0-2: Update baseConfig ONLY if this card instance is still showing the same card!
+        const stillSameCard = Boolean(this.baseConfig && this.draftKey() === frozenDraftKey);
+        if (!stillSameCard) {
+          try {
+            localStorage.removeItem(frozenDraftKey);
+          } catch {
+            // Ignore unavailable storage
+          }
+          return true;
+        }
+
+        this.baseConfig = cloneConfig(frozenSnapshot);
+        this.baseFingerprint = configFingerprint(frozenSnapshot);
+        this.storedCardIdentity = {
+          layout_id: frozenSnapshot.layout_id,
+          title: frozenSnapshot.title,
+          rooms: cloneConfig(frozenSnapshot).rooms,
+        };
+        this.storedBaseFingerprint = configFingerprint(nextCard);
+
+        // Remove pre-save draft key in case storedCardIdentity changed (e.g. minimal card saved first rooms)
+        if (frozenDraftKey !== this.draftKey()) {
+          try {
+            localStorage.removeItem(frozenDraftKey);
+          } catch {
+            // Ignore unavailable storage
+          }
+        }
+
+        // Only clear draft if no newer edits happened while the save request was in flight!
+        if (this.editRevision === frozenRevision) {
+          this.clearDraft();
+          this.syncDraftUi(false);
+          this.hud?.showToast('已保存到 HA 仪表盘，Mac / iPad 刷新即同步');
+        } else {
+          this.syncWorkingToDraft();
+          this.hud?.showToast('已保存此前改动；保存期间的新修改保留为未同步草稿');
         }
         return true;
+      } catch (err) {
+        const msg =
+          err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string'
+            ? (err as { message: string }).message
+            : '保存失败';
+        this.hud?.showToast(`保存到 HA 失败（${msg}），本机草稿已保留`);
+        return false;
       }
-
-      this.baseConfig = cloneConfig(frozenSnapshot);
-      this.baseFingerprint = configFingerprint(frozenSnapshot);
-      this.storedCardIdentity = {
-        layout_id: frozenSnapshot.layout_id,
-        title: frozenSnapshot.title,
-        rooms: cloneConfig(frozenSnapshot).rooms,
-      };
-      this.storedBaseFingerprint = configFingerprint(nextCard);
-
-      // Remove pre-save draft key in case storedCardIdentity changed (e.g. minimal card saved first rooms)
-      if (frozenDraftKey !== this.draftKey()) {
-        try {
-          localStorage.removeItem(frozenDraftKey);
-        } catch {
-          // Ignore unavailable storage
-        }
-      }
-
-      // Only clear draft if no newer edits happened while the save request was in flight!
-      if (this.editRevision === frozenRevision) {
-        this.clearDraft();
-        this.syncDraftUi(false);
-        this.hud?.showToast('已保存到 HA 仪表盘，Mac / iPad 刷新即同步');
-      } else {
-        this.syncWorkingToDraft();
-        this.hud?.showToast('已保存此前改动；保存期间的新修改保留为未同步草稿');
-      }
-      return true;
-    } catch (err) {
-      const msg =
-        err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string'
-          ? (err as { message: string }).message
-          : '保存失败';
-      this.hud?.showToast(`保存到 HA 失败（${msg}），本机草稿已保留`);
-      return false;
-    }
+    });
   }
 
   /**
@@ -2862,6 +2903,32 @@ export class Home3DCard extends HTMLElement {
     ov.inFlightServiceSettled = false;
     this.armOptimisticTimeout(entityId, ov);
     void this.dispatchOptimisticService(entityId, ov, nextAction);
+  }
+
+  private supersedeOptimisticEntities(entityIds: string[]): void {
+    let clearedAny = false;
+    for (const eid of entityIds) {
+      this.latestEntityCmdSeq.set(eid, ++this.cmdSeqCounter);
+      if (this.optimisticOverrides.has(eid)) {
+        this.clearOptimisticOverride(eid);
+        clearedAny = true;
+      }
+    }
+    if (clearedAny) {
+      const eff = this.getEffectiveHass();
+      if (eff) {
+        this.engine?.setHass(eff);
+        this.hud?.setHass(eff);
+        this.refreshActivePopover();
+      }
+    }
+  }
+
+  private static extractEntityIds(raw: unknown): string[] {
+    if (Array.isArray(raw)) {
+      return raw.filter((e): e is string => typeof e === 'string' && e.length > 0);
+    }
+    return typeof raw === 'string' && raw.length > 0 ? [raw] : [];
   }
 
   /** Serializes HA service calls per entity across device controls and quick actions so newer intents never race older calls. */
@@ -3065,13 +3132,24 @@ export class Home3DCard extends HTMLElement {
       return;
     }
 
-    if (this.inFlightEntities.has(dev.entity)) return;
-    this.inFlightEntities.add(dev.entity);
+    const targetEntities = Array.from(
+      new Set([
+        dev.entity,
+        ...Home3DCard.extractEntityIds(action.target?.entity_id),
+        ...Home3DCard.extractEntityIds(action.serviceData?.entity_id),
+      ]),
+    );
+    if (targetEntities.some((eid) => this.inFlightEntities.has(eid))) return;
+
+    // Supersede any queued/older optimistic override on targeted entities before enqueuing non-predicted commands
+    this.supersedeOptimisticEntities(targetEntities);
+
+    for (const eid of targetEntities) this.inFlightEntities.add(eid);
     this.hud?.setBusyEntities(this.inFlightEntities);
     this.refreshActivePopover();
 
     try {
-      await this.runSerializedOnEntities([dev.entity], async () => {
+      await this.runSerializedOnEntities(targetEntities, async () => {
         if (!this._hass) return;
         await this._hass.callService(
           action.domain,
@@ -3090,7 +3168,7 @@ export class Home3DCard extends HTMLElement {
           : '服务调用失败';
       this.reportDeviceFeedback(`${dev.name} 未同步成功，已恢复实际状态（${msg}）`, true);
     } finally {
-      this.inFlightEntities.delete(dev.entity);
+      for (const eid of targetEntities) this.inFlightEntities.delete(eid);
       this.hud?.setBusyEntities(this.inFlightEntities);
       this.refreshActivePopover();
     }
@@ -3103,14 +3181,11 @@ export class Home3DCard extends HTMLElement {
     const [domain, service] = qa.service.split('.');
     if (!domain || !service) return;
 
-    const extractEntityIds = (raw: unknown): string[] =>
-      Array.isArray(raw)
-        ? raw.filter((e): e is string => typeof e === 'string' && e.length > 0)
-        : typeof raw === 'string' && raw.length > 0
-          ? [raw]
-          : [];
     const targetEntities = Array.from(
-      new Set([...extractEntityIds(qa.target?.entity_id), ...extractEntityIds(qa.data?.entity_id)]),
+      new Set([
+        ...Home3DCard.extractEntityIds(qa.target?.entity_id),
+        ...Home3DCard.extractEntityIds(qa.data?.entity_id),
+      ]),
     );
     const lockKeys = targetEntities.length > 0 ? targetEntities : [qa.service];
     if (lockKeys.some((k) => this.inFlightEntities.has(k))) return;
@@ -3126,22 +3201,7 @@ export class Home3DCard extends HTMLElement {
     }
 
     // Supersede any queued/older optimistic override on targeted entities and serialize behind in-flight calls
-    let clearedAnyOptimistic = false;
-    for (const eid of targetEntities) {
-      this.latestEntityCmdSeq.set(eid, ++this.cmdSeqCounter);
-      if (this.optimisticOverrides.has(eid)) {
-        this.clearOptimisticOverride(eid);
-        clearedAnyOptimistic = true;
-      }
-    }
-    if (clearedAnyOptimistic) {
-      const eff = this.getEffectiveHass();
-      if (eff) {
-        this.engine?.setHass(eff);
-        this.hud?.setHass(eff);
-        this.refreshActivePopover();
-      }
-    }
+    this.supersedeOptimisticEntities(targetEntities);
 
     for (const k of lockKeys) this.inFlightEntities.add(k);
     this.hud?.setBusyEntities(this.inFlightEntities);
