@@ -104,6 +104,19 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+/** Smooth architectural S-curve (zero jerk at onset, velvety deceleration onto rest). */
+function easeInOutCubic(t: number): number {
+  const u = THREE.MathUtils.clamp(t, 0, 1);
+  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+}
+
+const INTERACTIVE_SMOOTH_3D = 0.14;
+const INTERACTIVE_SMOOTH_2D = 0.12;
+const WALL_CUTAWAY_DURATION_SEC = 0.42;
+/** Polar angle thresholds (rad from vertical): high ~74° Heyanpo Overview keeps ALL walls standing; tilting below ~58° activates outer-wall cutaway. */
+const OUTER_CUTAWAY_POLAR_ENTER = 0.56;
+const OUTER_CUTAWAY_POLAR_EXIT = 0.48;
+
 const TOUCH_INTERACTION_DPR = 1.15;
 const DPR_RESTORE_DELAY_MS = 180;
 
@@ -137,9 +150,16 @@ export class DollhouseEngine {
   private handles: BuiltSceneHandles | null = null;
   private solidWallMeshes: THREE.Object3D[] = [];
   private readonly upperWallMeshToHandle = new Map<THREE.Object3D, WallCutawayHandle>();
+  private readonly clippedInteractiveToWall = new Map<THREE.Object3D, WallCutawayHandle>();
   private readonly wallShadowCasters = new Map<string, THREE.Mesh[]>();
   private readonly wallShadowOn = new Map<string, boolean>();
   private readonly wallCutawayTargetLow = new Set<string>();
+  private readonly wallCutawayAnims = new Map<
+    string,
+    { from: number; to: number; elapsed: number; duration: number }
+  >();
+  private outerCutawayPitchActive = false;
+  private glideSmoothUntil = 0;
   private config: Home3DCardConfig | null = null;
   private hass: HomeAssistant | undefined;
   private callbacks: EngineCallbacks;
@@ -264,6 +284,7 @@ export class DollhouseEngine {
       : new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
     this.renderer.setClearColor('#d4dbdf', 1);
     this.renderer.setPixelRatio(this.idlePixelRatio);
+    this.renderer.localClippingEnabled = true;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
@@ -403,9 +424,27 @@ export class DollhouseEngine {
     this.callbacks.onCameraMovedChange?.(moved);
   }
 
+  private beginCameraGlide(smoothTime = 0.32, holdMs = 950): void {
+    if (prefersReducedMotion()) return;
+    this.perspControls.smoothTime = smoothTime;
+    this.orthoControls.smoothTime = Math.min(0.24, smoothTime);
+    this.glideSmoothUntil = Math.max(this.glideSmoothUntil, performance.now() + holdMs);
+  }
+
+  private restoreInteractiveSmooth(): void {
+    this.glideSmoothUntil = 0;
+    if (this.perspControls.smoothTime !== INTERACTIVE_SMOOTH_3D) {
+      this.perspControls.smoothTime = INTERACTIVE_SMOOTH_3D;
+    }
+    if (this.orthoControls.smoothTime !== INTERACTIVE_SMOOTH_2D) {
+      this.orthoControls.smoothTime = INTERACTIVE_SMOOTH_2D;
+    }
+  }
+
   private bindControlEvents(ctrl: CameraControls): void {
     ctrl.addEventListener('controlstart', () => {
       if (ctrl !== this.activeControls) return;
+      this.restoreInteractiveSmooth();
       this.controlsDragging = true;
       this.controlMovedPastThreshold = false;
       ctrl.getPosition(this.controlStartPos, false);
@@ -590,6 +629,7 @@ export class DollhouseEngine {
 
   private onCanvasWheelWake = (): void => {
     if (!this.interactiveEnabled) return;
+    this.restoreInteractiveSmooth();
     this.clearHover();
     this.beginInteraction();
     this.callbacks.onCameraMove?.();
@@ -845,12 +885,18 @@ export class DollhouseEngine {
     this.solidWallMeshes = this.collectSolidWallMeshes(this.handles.root);
 
     this.upperWallMeshToHandle.clear();
+    this.clippedInteractiveToWall.clear();
     this.wallShadowCasters.clear();
     this.wallShadowOn.clear();
     this.wallCutawayTargetLow.clear();
+    this.wallCutawayAnims.clear();
+    this.outerCutawayPitchActive = false;
     for (const wall of this.handles.wallCutaways) {
       for (const mesh of wall.upperSolidMeshes) {
         this.upperWallMeshToHandle.set(mesh, wall);
+      }
+      for (const mesh of wall.clippedInteractiveMeshes) {
+        this.clippedInteractiveToWall.set(mesh, wall);
       }
       this.wallShadowCasters.set(
         wall.id,
@@ -893,20 +939,21 @@ export class DollhouseEngine {
         this.activeCamera = this.perspCamera;
         this.syncControlsEnabled();
         this.callbacks.onViewModeSync?.('3d');
-        if (!this.hasInitialEase) {
+        if (!this.hasInitialEase && !prefersReducedMotion()) {
           this.hasInitialEase = true;
           this.focusRoom(null, false);
           const target = this.perspControls.getTarget(new THREE.Vector3(), true);
           const finalPos = this.perspControls.getPosition(new THREE.Vector3(), true);
           const rel = finalPos.clone().sub(target);
-          const startRel = rel.clone().multiplyScalar(1.12);
-          const cos = Math.cos(-0.14);
-          const sin = Math.sin(-0.14);
+          // Subtle refined architectural breath-in from slightly wider overhead angle
+          const startRel = rel.clone().multiplyScalar(1.08);
+          const cos = Math.cos(-0.06);
+          const sin = Math.sin(-0.06);
           const rx = startRel.x * cos - startRel.z * sin;
           const rz = startRel.x * sin + startRel.z * cos;
           void this.perspControls.setLookAt(
             target.x + rx,
-            target.y + startRel.y + 0.5,
+            target.y + startRel.y + 0.65,
             target.z + rz,
             target.x,
             target.y,
@@ -914,6 +961,7 @@ export class DollhouseEngine {
             false,
           );
           this.perspControls.update(0);
+          this.beginCameraGlide(0.36, 1150);
           void this.perspControls.setLookAt(
             finalPos.x,
             finalPos.y,
@@ -924,6 +972,7 @@ export class DollhouseEngine {
             true,
           );
         } else {
+          this.hasInitialEase = true;
           this.focusRoom(null, false);
         }
       }
@@ -932,198 +981,126 @@ export class DollhouseEngine {
     this.syncRoomHeatmaps();
     this.refreshAtmosphere();
     this.invalidateShadows();
-    this.requestRender(650);
+    this.requestRender(900);
   }
 
   /**
-   * 2D XZ sightline occlusion check: returns true when the interior wall segment `(x1,z1)-(x2,z2)`
-   * (padded along its tangent by `pad` for hysteresis) intersects the camera -> focus sightline strictly
-   * in front of the focus point (`tRay in (0.03, 0.96)`).
-   */
-  private isWallBlockingSightline(
-    camX: number,
-    camZ: number,
-    focusX: number,
-    focusZ: number,
-    wall: WallCutawayHandle,
-    pad: number,
-  ): boolean {
-    const wx = wall.x2 - wall.x1;
-    const wz = wall.z2 - wall.z1;
-    const wLen = Math.hypot(wx, wz);
-    if (wLen < 1e-4) return false;
-    const ux = wx / wLen;
-    const uz = wz / wLen;
-
-    // Extend wall ends slightly by `pad` so walls near the focus corner lower smoothly with hysteresis
-    const ax = wall.x1 - ux * pad;
-    const az = wall.z1 - uz * pad;
-    const bx = wall.x2 + ux * pad;
-    const bz = wall.z2 + uz * pad;
-
-    const rdx = focusX - camX;
-    const rdz = focusZ - camZ;
-    const wdx = bx - ax;
-    const wdz = bz - az;
-    const denom = rdx * wdz - rdz * wdx;
-
-    if (Math.abs(denom) > 1e-5) {
-      const qpx = ax - camX;
-      const qpz = az - camZ;
-      const tRay = (qpx * wdz - qpz * wdx) / denom;
-      const tWall = (qpx * rdz - qpz * rdx) / denom;
-      if (tRay > 0.03 && tRay < 0.96 && tWall >= 0 && tWall <= 1) {
-        return true;
-      }
-    }
-
-    // Grazing-angle guard: if the wall midpoint lies strictly between camera and focus and close to the sightline
-    const rayLenSq = rdx * rdx + rdz * rdz;
-    if (rayLenSq > 0.25) {
-      const proj = ((wall.midX - camX) * rdx + (wall.midZ - camZ) * rdz) / rayLenSq;
-      if (proj > 0.12 && proj < 0.88) {
-        const cx = camX + rdx * proj;
-        const cz = camZ + rdz * proj;
-        const distToRay = Math.hypot(wall.midX - cx, wall.midZ - cz);
-        if (distToRay < pad + 0.16) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Sims-4 style dynamic camera-facing & sightline wall cutaway controller:
-   * - 2D mode: every wall stands full height (`targetOpen = 1`).
-   * - 3D mode:
-   *   - Outer walls facing the camera lower smoothly (with diagonal hysteresis).
-   *   - Interior partition walls lower whenever they obstruct the camera -> focus sightline
-   *     (both in Overview using the live orbit target AND in focused-room mode!), while walls
-   *     behind the focal area remain standing to preserve hanging scrolls, wall lamps, and depth.
-   * Returns `true` while any wall is actively animating.
+   * Heyanpo-inspired minimalist exterior-only GPU cutaway with smooth cubic S-curve motion:
+   * - 2D mode or high bird's-eye Overview (`polar < 0.48..0.56 rad`): EVERY wall stands full height.
+   * - Oblique 3D tilt or single-room focus (`polar > 0.56 rad`): ONLY near-side outer walls facing the camera
+   *   glide smoothly down along their horizontal GPU `clipPlane` (`easeInOutCubic` over 420ms); all interior
+   *   partitions stay 100% solid & full-height to preserve cozy architectural room volume, doors, and lamps.
+   * Returns `true` while any outer wall is actively animating.
    */
   private updateWallCutaways(dt: number, instant = false): boolean {
     if (!this.handles || this.handles.wallCutaways.length === 0) return false;
 
     const is2D = this.viewMode === '2d';
+    const polarAngle = this.perspControls.polarAngle;
     if (is2D) {
+      this.outerCutawayPitchActive = false;
       this.wallCutawayTargetLow.clear();
+    } else if (instant) {
+      this.outerCutawayPitchActive = polarAngle > (OUTER_CUTAWAY_POLAR_ENTER + OUTER_CUTAWAY_POLAR_EXIT) * 0.5;
+    } else if (this.outerCutawayPitchActive) {
+      if (polarAngle < OUTER_CUTAWAY_POLAR_EXIT) {
+        this.outerCutawayPitchActive = false;
+      }
+    } else if (polarAngle > OUTER_CUTAWAY_POLAR_ENTER) {
+      this.outerCutawayPitchActive = true;
     }
 
     const camX = this.perspCamera.position.x;
     const camZ = this.perspCamera.position.z;
+    this.perspControls.getTarget(this.tmpVec);
+    const horizDx = camX - this.tmpVec.x;
+    const horizDz = camZ - this.tmpVec.z;
+    const horizDist = Math.hypot(horizDx, horizDz);
+    const toCamDirX = horizDist > 1e-4 ? horizDx / horizDist : 0;
+    const toCamDirZ = horizDist > 1e-4 ? horizDz / horizDist : 1;
 
-    let focusX = 0;
-    let focusZ = 0;
-    let hasFocusRoom = false;
-    if (!is2D && this.currentRoomId && this.config) {
-      const room = this.config.rooms.find((r) => r.id === this.currentRoomId);
-      if (room) {
-        this.tmpBox.makeEmpty();
-        for (const b of [room.bounds, ...(room.extra_bounds ?? [])]) {
-          this.tmpBox.expandByPoint(this.tmpVec.set(b.x, 0, b.z));
-          this.tmpBox.expandByPoint(this.tmpVec.set(b.x + b.width, 0, b.z + b.depth));
-        }
-        if (!this.tmpBox.isEmpty()) {
-          this.tmpBox.getCenter(this.tmpBoxCenter);
-          focusX = this.tmpBoxCenter.x;
-          focusZ = this.tmpBoxCenter.z;
-          hasFocusRoom = true;
-        }
-      }
-    }
-    if (!is2D && !hasFocusRoom) {
-      this.perspControls.getTarget(this.tmpVec);
-      focusX = this.tmpVec.x;
-      focusZ = this.tmpVec.z;
-    }
-
+    const snap = instant || prefersReducedMotion();
     let animating = false;
     let shadowDirty = false;
-    const blend = instant ? 1 : 1 - Math.exp(-12 * dt);
 
     for (const wall of this.handles.wallCutaways) {
       let targetOpen = 1;
-
-      if (!is2D) {
-        const dxCam = camX - wall.midX;
-        const dzCam = camZ - wall.midZ;
-        const camDist = Math.hypot(dxCam, dzCam);
-        const toCamX = camDist > 1e-4 ? dxCam / camDist : 0;
-        const toCamZ = camDist > 1e-4 ? dzCam / camDist : 0;
+      if (!is2D && this.outerCutawayPitchActive && horizDist > 0.35) {
         const wasLow = this.wallCutawayTargetLow.has(wall.id);
-
-        if (wall.isOuter) {
-          const dotOut = wall.normalX * toCamX + wall.normalZ * toCamZ;
-          const shouldLower = instant ? dotOut > 0.12 : wasLow ? dotOut > 0.06 : dotOut > 0.18;
-          if (shouldLower) {
-            this.wallCutawayTargetLow.add(wall.id);
-            targetOpen = 0;
-          } else {
-            this.wallCutawayTargetLow.delete(wall.id);
-          }
+        const dotOut = wall.normalX * toCamDirX + wall.normalZ * toCamDirZ;
+        const shouldLower = instant ? dotOut > 0.16 : wasLow ? dotOut > 0.1 : dotOut > 0.24;
+        if (shouldLower) {
+          this.wallCutawayTargetLow.add(wall.id);
+          targetOpen = 0;
         } else {
-          // Interior wall: cut away if blocking the camera -> focus sightline OR blocking the focused room directly
-          const pad = instant ? 0.18 : wasLow ? 0.34 : 0.14;
-          let shouldLower = this.isWallBlockingSightline(camX, camZ, focusX, focusZ, wall, pad);
-
-          if (!shouldLower && hasFocusRoom && this.currentRoomId && wall.adjacentRoomIds.includes(this.currentRoomId)) {
-            const rDx = focusX - wall.midX;
-            const rDz = focusZ - wall.midZ;
-            const rLen = Math.hypot(rDx, rDz);
-            if (rLen > 1e-4) {
-              const toRoomX = rDx / rLen;
-              const toRoomZ = rDz / rLen;
-              const camSide = dxCam * wall.normalX + dzCam * wall.normalZ;
-              const roomSide = rDx * wall.normalX + rDz * wall.normalZ;
-              const oppositeSides = camSide * roomSide < 0;
-              const dotCamRoom = toCamX * toRoomX + toCamZ * toRoomZ;
-              const dotThreshold = instant ? -0.15 : wasLow ? -0.08 : -0.2;
-              if (oppositeSides && dotCamRoom < dotThreshold) {
-                shouldLower = true;
-              }
-            }
-          }
-
-          if (shouldLower) {
-            this.wallCutawayTargetLow.add(wall.id);
-            targetOpen = 0;
-          } else {
-            this.wallCutawayTargetLow.delete(wall.id);
-          }
+          this.wallCutawayTargetLow.delete(wall.id);
         }
+      } else {
+        this.wallCutawayTargetLow.delete(wall.id);
       }
 
       const prevOpen = wall.currentOpen;
-      if (instant) {
+      if (snap) {
+        this.wallCutawayAnims.delete(wall.id);
         wall.currentOpen = targetOpen;
       } else {
-        const diff = targetOpen - wall.currentOpen;
-        if (Math.abs(diff) < 0.008) {
-          wall.currentOpen = targetOpen;
-        } else {
-          wall.currentOpen += diff * blend;
-          animating = true;
+        let anim = this.wallCutawayAnims.get(wall.id);
+        if (!anim && Math.abs(targetOpen - wall.currentOpen) > 1e-3) {
+          const travel = Math.abs(targetOpen - wall.currentOpen);
+          anim = {
+            from: wall.currentOpen,
+            to: targetOpen,
+            elapsed: 0,
+            duration: Math.max(0.18, travel * WALL_CUTAWAY_DURATION_SEC),
+          };
+          this.wallCutawayAnims.set(wall.id, anim);
+        } else if (anim && anim.to !== targetOpen) {
+          const travel = Math.abs(targetOpen - wall.currentOpen);
+          anim = {
+            from: wall.currentOpen,
+            to: targetOpen,
+            elapsed: 0,
+            duration: Math.max(0.18, travel * WALL_CUTAWAY_DURATION_SEC),
+          };
+          this.wallCutawayAnims.set(wall.id, anim);
+        }
+
+        if (anim) {
+          anim.elapsed += dt;
+          const u = Math.min(1, anim.elapsed / anim.duration);
+          if (u >= 1) {
+            wall.currentOpen = anim.to;
+            this.wallCutawayAnims.delete(wall.id);
+          } else {
+            wall.currentOpen = THREE.MathUtils.lerp(anim.from, anim.to, easeInOutCubic(u));
+            animating = true;
+          }
         }
       }
 
       const open = wall.currentOpen;
       const openChanged = Math.abs(open - prevOpen) > 1e-4;
-      const prevDetailVisible = wall.detailGroup.visible;
-      wall.upperGroup.scale.y = Math.max(0.001, open);
-      wall.upperGroup.visible = open > 0.03;
-      wall.detailGroup.visible = open > 0.72;
-      wall.cutawayCapMesh.visible = open < 0.15;
+      const cutY =
+        open <= 0.004
+          ? -0.01
+          : open >= 0.996
+            ? wall.fullHeight + 0.06
+            : THREE.MathUtils.lerp(0, wall.fullHeight + 0.06, open);
 
-      const showAttached = open > 0.55;
-      for (const obj of wall.attachedObjects) {
-        if (obj.visible !== showAttached) {
-          obj.visible = showAttached;
+      wall.clipPlane.constant = cutY;
+      wall.upperGroup.scale.y = 1;
+      wall.upperGroup.visible = open > 0.005;
+      wall.detailGroup.visible = true;
+      wall.cutawayCapMesh.visible = cutY <= wall.cutawayHeight + 0.015;
+
+      for (const sp of wall.attachedSprites) {
+        const showSp = cutY >= sp.anchorY - 0.02;
+        if (sp.obj.visible !== showSp) {
+          sp.obj.visible = showSp;
         }
       }
 
-      const shouldCastShadow = open > 0.5;
+      const shouldCastShadow = open > 0.08;
       const casters = this.wallShadowCasters.get(wall.id);
       if (this.wallShadowOn.get(wall.id) !== shouldCastShadow) {
         this.wallShadowOn.set(wall.id, shouldCastShadow);
@@ -1133,12 +1110,7 @@ export class DollhouseEngine {
           }
           shadowDirty = true;
         }
-      } else if (
-        shouldCastShadow &&
-        casters &&
-        casters.length > 0 &&
-        (openChanged || wall.detailGroup.visible !== prevDetailVisible)
-      ) {
+      } else if (shouldCastShadow && casters && casters.length > 0 && openChanged) {
         shadowDirty = true;
       }
     }
@@ -1264,13 +1236,16 @@ export class DollhouseEngine {
     const smooth = !prefersReducedMotion();
     this.clearHover();
     this.setCustomCameraMoved(true);
-    if (smooth) this.beginInteraction();
+    if (smooth) {
+      this.beginInteraction();
+      this.beginCameraGlide(0.24, 720);
+    }
     void this.perspControls.rotate(Math.PI / 2, 0, smooth);
     if (!smooth) {
       this.perspControls.update(0);
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(smooth ? 650 : 0);
+    this.requestRender(smooth ? 800 : 0);
   }
 
   /** Smoothly flies camera to a curated postcard camera preset (triggering room cutaway if preset.room is set). */
@@ -1296,7 +1271,10 @@ export class DollhouseEngine {
     this.currentRoomId = preset.room ?? null;
     this.setCustomCameraMoved(true);
     const shouldAnimate = animate && !prefersReducedMotion();
-    if (shouldAnimate) this.beginInteraction();
+    if (shouldAnimate) {
+      this.beginInteraction();
+      this.beginCameraGlide(0.28, 820);
+    }
 
     const target = new THREE.Vector3(preset.target[0], preset.target[1], preset.target[2]);
     const offset = new THREE.Vector3(preset.offset[0], preset.offset[1], preset.offset[2]);
@@ -1319,7 +1297,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 650 : 0);
+    this.requestRender(shouldAnimate ? 1050 : 0);
   }
 
   /** Smoothly focuses & zooms onto a specific interactive furniture/device/sprite item (`F` key or double-click). */
@@ -1383,7 +1361,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 650 : 0);
+    this.requestRender(shouldAnimate ? 1050 : 0);
   }
 
   /**
@@ -1465,7 +1443,8 @@ export class DollhouseEngine {
       nextTarget.z,
       true,
     );
-    this.requestRender(420);
+    this.beginCameraGlide(0.22, 540);
+    this.requestRender(560);
     return resting;
   }
 
@@ -1475,6 +1454,7 @@ export class DollhouseEngine {
     this.preNudgePose = null;
     if (!saved || this.viewMode !== '3d') return;
     const smooth = !prefersReducedMotion();
+    if (smooth) this.beginCameraGlide(0.22, 540);
     void this.perspControls.setLookAt(
       saved.pos.x,
       saved.pos.y,
@@ -1485,7 +1465,7 @@ export class DollhouseEngine {
       smooth,
     );
     if (!smooth) this.perspControls.update(0);
-    this.requestRender(smooth ? 420 : 0);
+    this.requestRender(smooth ? 560 : 0);
   }
 
   /** Smoothly centers & zooms closer onto an arbitrary world point (double-click on floor). */
@@ -1539,7 +1519,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 650 : 0);
+    this.requestRender(shouldAnimate ? 1050 : 0);
   }
 
   /** Triggers a 600ms Q-elastic spring hop & tail wiggle on a collectible furniture item (respects reduced-motion). */
@@ -1792,15 +1772,56 @@ export class DollhouseEngine {
     this.requestRender();
   }
 
+  /** Computes the outward open-facade direction for a room from its bordering exterior walls (or open perimeter edges). */
+  private computeRoomOpenDirection(roomId: string, roomBox: THREE.Box3): { hx: number; hz: number } {
+    let sx = 0;
+    let sz = 0;
+    let matchedOuter = 0;
+    if (this.handles) {
+      for (const wall of this.handles.wallCutaways) {
+        if (wall.adjacentRoomIds.includes(roomId)) {
+          sx += wall.normalX;
+          sz += wall.normalZ;
+          matchedOuter++;
+        }
+      }
+    }
+
+    // Rooms bounded by open railings (e.g. balconies) have no solid cutaway walls — inspect outer floorplan perimeter
+    if (matchedOuter === 0 && this.handles) {
+      const outer = this.handles.roomCenterBounds;
+      const eps = 0.25;
+      if (Math.abs(roomBox.min.x - outer.min.x) <= eps) sx -= 1;
+      if (Math.abs(roomBox.max.x - outer.max.x) <= eps) sx += 1;
+      if (Math.abs(roomBox.min.z - outer.min.z) <= eps) sz -= 1;
+      if (Math.abs(roomBox.max.z - outer.max.z) <= eps) sz += 1;
+    }
+
+    // If opposite walls cancel on one axis, apply a subtle architectural 3/4 diagonal bias so views never look dead-flat
+    if (Math.hypot(sx, sz) < 0.15) {
+      sx = 0.65;
+      sz = 0.76;
+    } else if (Math.abs(sx) < 0.15) {
+      sx += 0.42;
+    } else if (Math.abs(sz) < 0.15) {
+      sz += 0.42;
+    }
+    const len = Math.hypot(sx, sz) || 1;
+    return { hx: sx / len, hz: sz / len };
+  }
+
   focusRoom(roomId: string | null, animate = true): void {
     if (!this.config || !this.handles) return;
     const shouldAnimate = animate && !prefersReducedMotion();
     this.currentRoomId = roomId;
     this.preNudgePose = null;
-    this.roomFocusTransitionUntil = shouldAnimate ? performance.now() + 650 : 0;
+    this.roomFocusTransitionUntil = shouldAnimate ? performance.now() + 920 : 0;
     this.setCustomCameraMoved(false);
     this.clearHover();
-    if (shouldAnimate) this.beginInteraction();
+    if (shouldAnimate) {
+      this.beginInteraction();
+      this.beginCameraGlide(0.32, 980);
+    }
 
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
@@ -1859,33 +1880,36 @@ export class DollhouseEngine {
       return;
     }
 
-    // Choose clean 3D showcase viewing angle:
-    // - Overview: classic SE isometric angle
-    // - Single room: crisp interior showcase elevation (phi ≈ 0.88 rad) looking cleanly into cutaway interior
+    // Choose clean 3D architectural framing:
+    // - Overview: Heyanpo-inspired high ~74° architectural bird's-eye tilt (`polar ≈ 0.27 rad`) where ALL walls stand full height!
+    // - Single room: smoothly glides to the room's natural open exterior facade (`phi ≈ 0.78 rad`, ~45°) so only near-side outer walls slice down while all interior partitions frame the room!
     let dir: THREE.Vector3;
     if (roomId) {
-      const curPos = this.perspControls.getPosition(this.tmpVec, true);
-      const curTarget = this.perspControls.getTarget(this.tmpVec2, true);
-      let hx = customOffset ? customOffset[0] : curPos.x - curTarget.x;
-      let hz = customOffset ? customOffset[2] : curPos.z - curTarget.z;
-      const hLen = Math.hypot(hx, hz);
-      if (hLen < 0.05) {
-        hx = 1.04;
-        hz = 1.1;
+      let hx: number;
+      let hz: number;
+      if (customOffset) {
+        hx = customOffset[0];
+        hz = customOffset[2];
+        const hLen = Math.hypot(hx, hz);
+        if (hLen < 0.05) {
+          ({ hx, hz } = this.computeRoomOpenDirection(roomId, box));
+        } else {
+          hx /= hLen;
+          hz /= hLen;
+        }
       } else {
-        hx /= hLen;
-        hz /= hLen;
+        ({ hx, hz } = this.computeRoomOpenDirection(roomId, box));
       }
-      const roomPhi = 0.88;
+      const roomPhi = 0.78;
       const sinPhi = Math.sin(roomPhi);
       dir = new THREE.Vector3(hx * sinPhi, Math.cos(roomPhi), hz * sinPhi).normalize();
     } else {
-      // Portrait mobile uses a steeper isometric pitch so the floorplan unfolds vertically instead of leaving huge top/bottom voids
+      // Calm, upright Heyanpo-style ~74° architectural overhead tilt (only ~7° yaw whisper so 3D <-> 2D feels twist-free)
       dir = customOffset
         ? new THREE.Vector3(...customOffset).normalize()
         : aspect < 0.78
-          ? new THREE.Vector3(0.9, 1.94, 0.96).normalize()
-          : new THREE.Vector3(1.04, 1.46, 1.1).normalize();
+          ? new THREE.Vector3(0.025, 0.968, 0.248).normalize()
+          : new THREE.Vector3(0.034, 0.964, 0.264).normalize();
     }
 
     const fwd = dir.clone().negate();
@@ -1965,7 +1989,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 650 : 0);
+    this.requestRender(shouldAnimate ? 1050 : 0);
   }
 
   private getCenter(): THREE.Vector3 {
@@ -2014,7 +2038,18 @@ export class DollhouseEngine {
         if (!isInvisibleHitSphere) {
           this.tmpItemBox.setFromObject(node);
           if (!this.tmpItemBox.isEmpty()) {
-            out.union(this.tmpItemBox);
+            const clippedWall = this.clippedInteractiveToWall.get(node);
+            if (clippedWall) {
+              const cutY = clippedWall.clipPlane.constant;
+              if (this.tmpItemBox.min.y <= cutY + 0.005) {
+                if (this.tmpItemBox.max.y > cutY) {
+                  this.tmpItemBox.max.y = Math.max(this.tmpItemBox.min.y, cutY);
+                }
+                out.union(this.tmpItemBox);
+              }
+            } else {
+              out.union(this.tmpItemBox);
+            }
           }
         }
       }
@@ -2142,14 +2177,15 @@ export class DollhouseEngine {
       const blockingWalls: THREE.Object3D[] = [];
       for (const wallMesh of this.solidWallMeshes) {
         if (!this.isObjectEffectivelyVisible(wallMesh)) continue;
-        const cutaway = this.upperWallMeshToHandle.get(wallMesh);
-        if (cutaway && cutaway.currentOpen < 0.5) continue;
         blockingWalls.push(wallMesh);
       }
       if (blockingWalls.length > 0) {
         const wallHits = this.raycaster.intersectObjects(blockingWalls, false);
-        if (wallHits.length > 0) {
-          closestWallDist = wallHits[0].distance;
+        for (const wh of wallHits) {
+          const cutaway = this.upperWallMeshToHandle.get(wh.object);
+          if (cutaway && wh.point.y > cutaway.clipPlane.constant + 0.005) continue;
+          closestWallDist = wh.distance;
+          break;
         }
       }
     }
@@ -2158,6 +2194,8 @@ export class DollhouseEngine {
     for (const h of hits) {
       if (!this.isObjectEffectivelyVisible(h.object)) continue;
       if (h.object.userData?.isContactShadow) continue;
+      const clippedWall = this.clippedInteractiveToWall.get(h.object);
+      if (clippedWall && h.point.y > clippedWall.clipPlane.constant + 0.005) continue;
       if (h.distance > closestWallDist + 0.025) break;
 
       const { category, id } = h.object.userData as { category?: string; id?: string };
@@ -2784,6 +2822,8 @@ export class DollhouseEngine {
     if (controlsUpdated) {
       keepRunning = true;
       this.syncAdaptiveFov();
+    } else if (this.glideSmoothUntil > 0 && performance.now() >= this.glideSmoothUntil) {
+      this.restoreInteractiveSmooth();
     }
 
     // Sims-style dynamic camera-facing wall cutaway update

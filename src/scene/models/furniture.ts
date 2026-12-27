@@ -985,16 +985,22 @@ function buildKitchenCounter(
   addCyl(g, 0.024, 0.026, 0.115, 10, soapX, h + 0.058, soapZ, makeMat('#E5C24A', 0.42, 0), false, false);
   addCyl(g, 0.008, 0.008, 0.026, 8, soapX, h + 0.128, soapZ, makeMat('#f2f3f5', 0.4, 0), false, false);
 
+  // Wall-mounted upper attachments (sink mirror + light bar + slanted range hood + duct) slice cleanly with supporting wall
+  const wallMounted = new THREE.Group();
+  wallMounted.name = 'kitchen:wall-mounted';
+  wallMounted.userData.wallMounted = true;
+  g.add(wallMounted);
+
   // Wall-mounted mirror with slim top light bar above the sink (frame_14.jpg!)
   const mirZ = -d / 2 + 0.018;
   const mirY = h + 0.52;
-  addBox(g, 0.36, 0.52, 0.014, sinkX, mirY, mirZ, makeMat('#c8ced4', 0.42, 0.25), false, false);
-  addBox(g, 0.34, 0.48, 0.01, sinkX, mirY, mirZ + 0.008, makeMat('#d4e1e6', 0.1, 0.72), false, false);
-  addRoundedBox(g, 0.38, 0.032, 0.042, 0.008, sinkX, mirY + 0.272, mirZ + 0.016, makeMat('#E8E9E7', 0.42, 0), {
+  addBox(wallMounted, 0.36, 0.52, 0.014, sinkX, mirY, mirZ, makeMat('#c8ced4', 0.42, 0.25), false, false);
+  addBox(wallMounted, 0.34, 0.48, 0.01, sinkX, mirY, mirZ + 0.008, makeMat('#d4e1e6', 0.1, 0.72), false, false);
+  addRoundedBox(wallMounted, 0.38, 0.032, 0.042, 0.008, sinkX, mirY + 0.272, mirZ + 0.016, makeMat('#E8E9E7', 0.42, 0), {
     bevel: 0.003,
   });
   addBox(
-    g,
+    wallMounted,
     0.34,
     0.008,
     0.022,
@@ -1072,13 +1078,13 @@ function buildKitchenCounter(
   addCyl(g, 0.024, 0.028, 0.036, 10, jugX, h + 0.236, jugZ, makeMat('#3a74c4', 0.5), false, false);
   addCyl(g, 0.08, 0.08, 0.058, 14, jugX, h + 0.102, jugZ, makeMat('#3d79c8', 0.55), false, false);
 
-  // Black slanted range hood mounted above right counter
-  const hood = addRoundedBox(g, w * 0.52, 0.28, 0.25, 0.016, w * 0.2, h + 0.52, -d * 0.22, hoodMat, {
+  // Black slanted range hood mounted above right counter (inside wallMounted so it clips cleanly with wall!)
+  const hood = addRoundedBox(wallMounted, w * 0.52, 0.28, 0.25, 0.016, w * 0.2, h + 0.52, -d * 0.22, hoodMat, {
     bevel: 0.008,
     cast: true,
   });
   hood.rotation.x = 0.32;
-  addCyl(g, 0.054, 0.054, 0.22, 14, w * 0.2, h + 0.76, -d * 0.29, ductMat);
+  addCyl(wallMounted, 0.054, 0.054, 0.22, 14, w * 0.2, h + 0.76, -d * 0.29, ductMat);
 
   addContactShadow(g, w * 1.08, d * 1.12, 0.26);
 }
@@ -2349,8 +2355,12 @@ export function buildFurniture(
       addBox(g, w * 0.58, 0.02, d * 0.58, 0, h * 0.815, 0.02, makeMat('#e3e5e2', 0.3));
       addBox(g, 0.025, 0.14, 0.025, 0, h * 0.88, -d * 0.32, chromeMat);
       addBox(g, 0.025, 0.02, 0.11, 0, h * 0.94, -d * 0.27, chromeMat);
-      addBox(g, w * 0.86, 0.62, 0.025, 0, h + 0.46, -d / 2 + 0.03, makeMat('#3a352f', 0.5));
-      addBox(g, w * 0.8, 0.56, 0.015, 0, h + 0.46, -d / 2 + 0.045, mirrorMat, false, false);
+      const mirrorGroup = new THREE.Group();
+      mirrorGroup.name = 'vanity:wall-mounted';
+      mirrorGroup.userData.wallMounted = true;
+      addBox(mirrorGroup, w * 0.86, 0.62, 0.025, 0, h + 0.46, -d / 2 + 0.03, makeMat('#3a352f', 0.5));
+      addBox(mirrorGroup, w * 0.8, 0.56, 0.015, 0, h + 0.46, -d / 2 + 0.045, mirrorMat, false, false);
+      g.add(mirrorGroup);
       addContactShadow(g, w * 1.12, d * 1.14, 0.24);
       break;
     }
@@ -2360,34 +2370,39 @@ export function buildFurniture(
       if (w <= 0.45) {
         // Compact wall-mounted shower kit without bulky glass booth (matched to IMG_4002.MOV frame_19.jpg!):
         // chrome riser + angled overhead showerhead + corner stainless wire basket holding teal & cream shampoo bottles
+        const wallMount = new THREE.Group();
+        wallMount.name = 'shower:wall-mounted';
+        wallMount.userData.wallMounted = true;
+        g.add(wallMount);
+
         const wallZ = -d / 2 + 0.035;
         const riserH = h * 0.58;
-        addCyl(g, 0.01, 0.01, riserH, 10, 0, h * 0.62, wallZ, chromeMat);
+        addCyl(wallMount, 0.01, 0.01, riserH, 10, 0, h * 0.62, wallZ, chromeMat);
         // Mixer valve + handle
-        addRoundedBox(g, 0.14, 0.045, 0.055, 0.012, 0, h * 0.55, wallZ + 0.025, chromeMat, { bevel: 0.004 });
+        addRoundedBox(wallMount, 0.14, 0.045, 0.055, 0.012, 0, h * 0.55, wallZ + 0.025, chromeMat, { bevel: 0.004 });
         // Angled overhead showerhead arm + round cream-faced rain/hand shower head
-        const arm = addCyl(g, 0.01, 0.01, 0.17, 10, 0, h * 0.92, wallZ + 0.075, chromeMat, false, false);
+        const arm = addCyl(wallMount, 0.01, 0.01, 0.17, 10, 0, h * 0.92, wallZ + 0.075, chromeMat, false, false);
         arm.rotation.x = Math.PI * 0.34;
-        const head = addCyl(g, 0.058, 0.052, 0.018, 16, 0, h * 0.96, wallZ + 0.135, chromeMat, false, false);
+        const head = addCyl(wallMount, 0.058, 0.052, 0.018, 16, 0, h * 0.96, wallZ + 0.135, chromeMat, false, false);
         head.rotation.x = 0.5;
-        const nozzleFace = addCyl(g, 0.05, 0.05, 0.005, 14, 0, h * 0.952, wallZ + 0.14, makeMat('#eceae2', 0.5), false, false);
+        const nozzleFace = addCyl(wallMount, 0.05, 0.05, 0.005, 14, 0, h * 0.952, wallZ + 0.14, makeMat('#eceae2', 0.5), false, false);
         nozzleFace.rotation.x = 0.5;
 
         // Corner stainless wire basket shelf at y = 0.68h holding teal & cream pump shampoo bottles!
         const shelfY = h * 0.68;
         const shelfZ = wallZ + 0.1;
-        addRoundedBox(g, w * 0.86, 0.014, 0.16, 0.03, 0, shelfY, shelfZ, chromeMat, { bevel: 0.002 });
-        addRoundedBox(g, w * 0.86, 0.01, 0.16, 0.03, 0, shelfY + 0.048, shelfZ, chromeMat, { bevel: 0.002 });
+        addRoundedBox(wallMount, w * 0.86, 0.014, 0.16, 0.03, 0, shelfY, shelfZ, chromeMat, { bevel: 0.002 });
+        addRoundedBox(wallMount, w * 0.86, 0.01, 0.16, 0.03, 0, shelfY + 0.048, shelfZ, chromeMat, { bevel: 0.002 });
         // Tall teal-green pump shampoo bottle (left)
-        addRoundedBox(g, 0.076, 0.2, 0.058, 0.018, -w * 0.2, shelfY + 0.11, shelfZ, makeMat('#1ca37c', 0.42), {
+        addRoundedBox(wallMount, 0.076, 0.2, 0.058, 0.018, -w * 0.2, shelfY + 0.11, shelfZ, makeMat('#1ca37c', 0.42), {
           bevel: 0.005,
         });
-        addCyl(g, 0.01, 0.01, 0.038, 8, -w * 0.2, shelfY + 0.228, shelfZ, makeMat('#188a68', 0.45), false, false);
+        addCyl(wallMount, 0.01, 0.01, 0.038, 8, -w * 0.2, shelfY + 0.228, shelfZ, makeMat('#188a68', 0.45), false, false);
         // Cream-yellow pump conditioner bottle (right)
-        addRoundedBox(g, 0.072, 0.165, 0.055, 0.016, w * 0.2, shelfY + 0.092, shelfZ, makeMat('#ebe0bd', 0.48), {
+        addRoundedBox(wallMount, 0.072, 0.165, 0.055, 0.016, w * 0.2, shelfY + 0.092, shelfZ, makeMat('#ebe0bd', 0.48), {
           bevel: 0.005,
         });
-        addCyl(g, 0.009, 0.009, 0.034, 8, w * 0.2, shelfY + 0.19, shelfZ, makeMat('#f5f3ec', 0.45), false, false);
+        addCyl(wallMount, 0.009, 0.009, 0.034, 8, w * 0.2, shelfY + 0.19, shelfZ, makeMat('#f5f3ec', 0.45), false, false);
         break;
       }
 
@@ -2601,8 +2616,15 @@ export function buildFurniture(
     }
   }
 
-  // Share book material palette & merge static same-material sub-parts inside each furniture item
-  mergeGroupByMaterial(g);
+  // Share book material palette & merge static same-material sub-parts inside each furniture item,
+  // keeping `wallMounted` subtrees (range hood, mirrors, wall shower) isolated so they clip cleanly with their wall!
+  const wallMountedSubtrees = g.children.filter((c) => c.userData?.wallMounted);
+  mergeGroupByMaterial(g, wallMountedSubtrees);
+  for (const wm of wallMountedSubtrees) {
+    if (wm instanceof THREE.Group) {
+      mergeGroupByMaterial(wm);
+    }
+  }
 
   g.position.set(item.x, item.y ?? 0, item.z);
   g.rotation.y = (item.rotation ?? 0) * DEG2RAD;

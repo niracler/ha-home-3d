@@ -50,16 +50,22 @@ export interface WallCutawayHandle {
   cutawayHeight: number;
   /** Always-visible lower skirt (0..0.28m) */
   baseGroup: THREE.Group;
-  /** Smoothly scaled upper wall (positioned at y = cutawayHeight, local y in [0, fullHeight - cutawayHeight]) */
+  /** Upper wall positioned at y = cutawayHeight, sliced smoothly by `clipPlane` (never squashed via scale.y!) */
   upperGroup: THREE.Group;
-  /** Doors, windows, frames, glass inside upperGroup — hidden cleanly when open < 0.72 so they never look squashed */
+  /** Doors, windows, frames, glass inside upperGroup — clipped smoothly by `clipPlane` alongside the wall */
   detailGroup: THREE.Group;
-  /** Dark charcoal top cap at y = cutawayHeight shown when wall is lowered */
+  /** Dark charcoal top cap at y = cutawayHeight revealed when wall settles low */
   cutawayCapMesh: THREE.Mesh;
-  /** Solid meshes inside upperGroup (used for dynamic click wall-occlusion skipping + shadow toggling) */
+  /** World-space horizontal GPU clipping plane (`y <= constant` kept) for crisp architectural section cuts */
+  clipPlane: THREE.Plane;
+  /** Solid meshes inside upperGroup (used for clipping-aware raycast occlusion & shadow toggling) */
   upperSolidMeshes: THREE.Mesh[];
-  /** Wall-mounted items hidden when wall is lowered so nothing floats in mid-air */
+  /** Interactive meshes clipped by `clipPlane` (door posters + attached wall objects) for clip-aware raycasting */
+  clippedInteractiveMeshes: THREE.Object3D[];
+  /** Wall-mounted items clipped by this wall's section plane */
   attachedObjects: THREE.Object3D[];
+  /** Non-clippable sprites belonging to wall-mounted items, toggled cleanly as cutY passes anchorY */
+  attachedSprites: Array<{ obj: THREE.Sprite; anchorY: number }>;
   /** Current animated openness 0 (cutaway skirt) .. 1 (full height) */
   currentOpen: number;
 }
@@ -433,7 +439,7 @@ function buildWallsWithCutaways(
     }),
   };
 
-  wallSideMats.push(mats.lowerWallMat, mats.upperWallMat);
+  wallSideMats.push(mats.lowerWallMat);
   wallTopMats.push(mats.topCapMat);
 
   // Railings stay always up and merged into one lightweight group (exempt from wall cutaway)
@@ -501,13 +507,17 @@ function buildWallsWithCutaways(
       thickness,
       rooms,
       mats,
+      wallTopMats,
+      wallSideMats,
       doorHandles,
       doorPosterMeshes,
       interactiveObjects,
       onAssetLoad,
     );
     parent.add(handle.wallGroup);
-    wallCutaways.push(handle.cutaway);
+    if (handle.cutaway) {
+      wallCutaways.push(handle.cutaway);
+    }
   }
 
   const m1 = flushBucket(railMetalBucket, railingGroup);
@@ -517,6 +527,68 @@ function buildWallsWithCutaways(
     tagTree(railingGroup, { category: 'wall', id: 'railings' });
     parent.add(railingGroup);
   }
+
+  // Track which shared template materials are actually referenced by meshes (interior walls, base skirts, railings)
+  // so interior walls still receive day/night wall tint updates and unused templates are disposed cleanly.
+  const referencedMats = new Set<THREE.Material>();
+  parent.traverse((node) => {
+    if (node instanceof THREE.Mesh || node instanceof THREE.Line || node instanceof THREE.LineSegments) {
+      const list = Array.isArray(node.material) ? node.material : [node.material];
+      for (const m of list) {
+        if (m) referencedMats.add(m);
+      }
+    }
+  });
+  if (referencedMats.has(mats.upperWallMat)) {
+    wallSideMats.push(mats.upperWallMat);
+  }
+  for (const tmpl of Object.values(mats) as THREE.Material[]) {
+    if (!referencedMats.has(tmpl)) {
+      tmpl.dispose();
+    }
+  }
+}
+
+function applyClipPlaneToSubtree(
+  root: THREE.Object3D,
+  clipPlane: THREE.Plane,
+  options: { sharedMaterials?: Set<THREE.Material>; doubleSideMat?: THREE.Material } = {},
+): void {
+  const clonedCache = new Map<THREE.Material, THREE.Material>();
+  const patchMat = (m: THREE.Material): THREE.Material => {
+    if (options.sharedMaterials?.has(m)) {
+      let cloned = clonedCache.get(m);
+      if (!cloned) {
+        cloned = m.clone();
+        cloned.clippingPlanes = [clipPlane];
+        cloned.clipShadows = true;
+        if (options.doubleSideMat && m === options.doubleSideMat) {
+          cloned.side = THREE.DoubleSide;
+          cloned.shadowSide = THREE.FrontSide;
+        }
+        clonedCache.set(m, cloned);
+      }
+      return cloned;
+    }
+    const existing = m.clippingPlanes ? [...m.clippingPlanes] : [];
+    if (!existing.includes(clipPlane)) {
+      existing.push(clipPlane);
+      m.clippingPlanes = existing;
+    }
+    m.clipShadows = true;
+    return m;
+  };
+
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh || node instanceof THREE.Line || node instanceof THREE.LineSegments)) {
+      return;
+    }
+    if (Array.isArray(node.material)) {
+      node.material = node.material.map(patchMat);
+    } else if (node.material) {
+      node.material = patchMat(node.material);
+    }
+  });
 }
 
 function buildCutawayWall(
@@ -527,13 +599,16 @@ function buildCutawayWall(
   thickness: number,
   rooms: RoomConfig[],
   mats: WallSharedMaterials,
+  wallTopMats: THREE.MeshStandardMaterial[],
+  wallSideMats: THREE.MeshStandardMaterial[],
   doorHandles: DoorVisualHandle[],
   doorPosterMeshes: Map<string, THREE.Group>,
   interactiveObjects: THREE.Object3D[],
   onAssetLoad?: () => void,
-): { wallGroup: THREE.Group; cutaway: WallCutawayHandle } {
+): { wallGroup: THREE.Group; cutaway: WallCutawayHandle | null } {
   const cutawayHeight = Math.min(CUTAWAY_H, Math.max(0.12, fullHeight * 0.4));
   const topo = detectWallTopology(wall, rooms);
+  const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), fullHeight + 0.06);
 
   const wallGroup = new THREE.Group();
   wallGroup.name = `wall:${wall.id}`;
@@ -764,14 +839,19 @@ function buildCutawayWall(
   flushBucket(baseTrimBucket, baseGroup);
   flushBucket(thresholdBucket, baseGroup);
 
-  // Cutaway cap mesh (always created even if a wall is 100% doorway, so engine can toggle `.visible` cleanly)
-  let cutawayCapMesh = flushBucket(cutawayCapBucket, baseGroup);
-  if (!cutawayCapMesh) {
-    cutawayCapMesh = new THREE.Mesh(new THREE.BufferGeometry(), mats.topCapMat);
-    cutawayCapMesh.name = `wall:${wall.id}:cutaway-cap`;
-    baseGroup.add(cutawayCapMesh);
+  // Only outer perimeter walls participate in oblique-angle cutaway; interior partitions stay full-height architectural walls!
+  let cutawayCapMesh: THREE.Mesh | null = null;
+  if (topo.isOuter) {
+    cutawayCapMesh = flushBucket(cutawayCapBucket, baseGroup);
+    if (!cutawayCapMesh) {
+      cutawayCapMesh = new THREE.Mesh(new THREE.BufferGeometry(), mats.topCapMat);
+      cutawayCapMesh.name = `wall:${wall.id}:cutaway-cap`;
+      baseGroup.add(cutawayCapMesh);
+    }
+    cutawayCapMesh.visible = false;
+  } else {
+    for (const g of cutawayCapBucket.geos) g.dispose();
   }
-  cutawayCapMesh.visible = false;
 
   if (arcVertices.length > 0) {
     const arcGeo = new THREE.BufferGeometry();
@@ -788,29 +868,47 @@ function buildCutawayWall(
     if (m) upperSolidMeshes.push(m);
   };
 
-  collectSolid(flushBucket(upperBodyBucket, upperGroup));
-  collectSolid(flushBucket(upperTopCapBucket, upperGroup));
+  const upperBodyMesh = flushBucket(upperBodyBucket, upperGroup);
+  const upperTopCapMesh = flushBucket(upperTopCapBucket, upperGroup);
+  collectSolid(upperBodyMesh);
+  collectSolid(upperTopCapMesh);
   collectSolid(flushBucket(frameBucket, detailGroup));
   collectSolid(flushBucket(casingBucket, detailGroup));
   collectSolid(flushBucket(doorCasingBucket, detailGroup));
   collectSolid(flushBucket(sillBucket, detailGroup));
   flushBucket(glassBucket, detailGroup);
 
-  // Include opaque hinged door leaves (inside detailGroup) in upperSolidMeshes,
-  // excluding door-mounted poster tapestries/hardware so they stay independent & non-occluding.
-  detailGroup.traverse((child) => {
-    if (child instanceof THREE.Mesh && !child.userData?.isDoorPoster && !upperSolidMeshes.includes(child)) {
-      const childMats = Array.isArray(child.material) ? child.material : [child.material];
-      if (!childMats.every((m) => m && m.transparent)) {
-        upperSolidMeshes.push(child);
-      }
+  if (topo.isOuter) {
+    // Clone ONLY shared upper-wall template materials per outer wall and bind this wall's horizontal GPU section clipPlane
+    // (DoubleSide + FrontSide shadowSide on upper wall body prevents hollow backface voids & shadow acne during slicing!)
+    applyClipPlaneToSubtree(upperGroup, clipPlane, {
+      sharedMaterials: new Set(Object.values(mats) as THREE.Material[]),
+      doubleSideMat: mats.upperWallMat,
+    });
+    if (upperBodyMesh?.material instanceof THREE.MeshStandardMaterial) {
+      wallSideMats.push(upperBodyMesh.material);
     }
-  });
+    if (upperTopCapMesh?.material instanceof THREE.MeshStandardMaterial) {
+      wallTopMats.push(upperTopCapMesh.material);
+    }
+
+    // Include opaque hinged door leaves (inside detailGroup) in upperSolidMeshes,
+    // excluding door-mounted poster tapestries/hardware so they stay independent & non-occluding.
+    detailGroup.traverse((child) => {
+      if (child instanceof THREE.Mesh && !child.userData?.isDoorPoster && !upperSolidMeshes.includes(child)) {
+        const childMats = Array.isArray(child.material) ? child.material : [child.material];
+        if (!childMats.every((m) => m && m.transparent)) {
+          upperSolidMeshes.push(child);
+        }
+      }
+    });
+  }
 
   tagTree(wallGroup, { category: 'wall', id: wall.id });
 
   // Restore `door_poster` identity on door-mounted scroll subtrees after `tagTree(wallGroup, ...)`
   // so picking, hover reticles, and `focusItem` identify them as clickable door posters instead of walls!
+  const clippedInteractiveMeshes: THREE.Object3D[] = [];
   for (const { id: posterId, group: posterGroup } of wallDoorPosters) {
     posterGroup.userData = {
       ...posterGroup.userData,
@@ -825,12 +923,19 @@ function buildCutawayWall(
         id: posterId,
         isDoorPoster: true,
       };
+      if (topo.isOuter && child instanceof THREE.Mesh) {
+        clippedInteractiveMeshes.push(child);
+      }
     });
+  }
+
+  if (!topo.isOuter || !cutawayCapMesh) {
+    return { wallGroup, cutaway: null };
   }
 
   const cutaway: WallCutawayHandle = {
     id: wall.id,
-    isOuter: topo.isOuter,
+    isOuter: true,
     x1: wall.x1,
     z1: wall.z1,
     x2: wall.x2,
@@ -846,8 +951,11 @@ function buildCutawayWall(
     upperGroup,
     detailGroup,
     cutawayCapMesh,
+    clipPlane,
     upperSolidMeshes,
+    clippedInteractiveMeshes,
     attachedObjects: [],
+    attachedSprites: [],
     currentOpen: 1,
   };
 
@@ -1106,14 +1214,15 @@ function attachWallMountedObjects(
   spriteMeshes: Map<string, THREE.Group>,
 ): void {
   if (wallCutaways.length === 0) return;
-  const wallById = new Map(config.walls.map((w) => [w.id, w]));
+  const cutawayById = new Map(wallCutaways.map((w) => [w.id, w]));
 
+  // Find the true nearest non-railing wall across ALL walls first, and ONLY return a cutaway handle if that
+  // nearest wall is an outer perimeter wall (so corner items on interior walls never cross-bind to an outer wall!).
   const findNearestWall = (x: number, z: number): WallCutawayHandle | null => {
-    let best: WallCutawayHandle | null = null;
+    let bestWallId: string | null = null;
     let bestDist = 0.28;
-    for (const handle of wallCutaways) {
-      const w = wallById.get(handle.id);
-      if (!w) continue;
+    for (const w of config.walls) {
+      if (w.style === 'railing') continue;
       const dx = w.x2 - w.x1;
       const dz = w.z2 - w.z1;
       const lenSq = dx * dx + dz * dz;
@@ -1126,18 +1235,54 @@ function attachWallMountedObjects(
       const perpDist = Math.hypot(x - qx, z - qz);
       if (perpDist <= bestDist) {
         bestDist = perpDist;
-        best = handle;
+        bestWallId = w.id;
       }
     }
-    return best;
+    return bestWallId ? cutawayById.get(bestWallId) ?? null : null;
   };
 
+  const bindToWall = (target: WallCutawayHandle, rootObj: THREE.Object3D) => {
+    target.attachedObjects.push(rootObj);
+    // Patch materials in-place (preserving device emissiveMat/indicatorMat references!) to slice cleanly with wall
+    applyClipPlaneToSubtree(rootObj, target.clipPlane);
+    rootObj.updateWorldMatrix(true, true);
+    const tmp = new THREE.Vector3();
+    rootObj.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        target.clippedInteractiveMeshes.push(child);
+      } else if (child instanceof THREE.Sprite) {
+        child.getWorldPosition(tmp);
+        target.attachedSprites.push({ obj: child, anchorY: tmp.y });
+      }
+    });
+  };
+
+  const backAnchor = new THREE.Vector3();
   for (const item of config.furniture) {
-    if (item.kind !== 'wall_poster' && item.kind !== 'curtain' && item.kind !== 'towel_rack') continue;
     const mesh = furnitureMeshes.get(item.id);
     if (!mesh) continue;
-    const target = findNearestWall(item.x, item.z);
-    if (target) target.attachedObjects.push(mesh);
+    if (item.kind === 'wall_poster' || item.kind === 'curtain' || item.kind === 'towel_rack') {
+      const target = findNearestWall(item.x, item.z);
+      if (target) bindToWall(target, mesh);
+      continue;
+    }
+    // Bind wall-mounted sub-parts (range hood, vanity/kitchen mirrors, wall shower kit) using the item's back edge!
+    const wallMountedParts: THREE.Object3D[] = [];
+    for (const child of mesh.children) {
+      if (child.userData?.wallMounted) {
+        wallMountedParts.push(child);
+      }
+    }
+    if (wallMountedParts.length > 0) {
+      mesh.updateWorldMatrix(true, false);
+      backAnchor.set(0, 0, -item.depth * 0.5).applyMatrix4(mesh.matrixWorld);
+      const target = findNearestWall(backAnchor.x, backAnchor.z) ?? findNearestWall(item.x, item.z);
+      if (target) {
+        for (const part of wallMountedParts) {
+          bindToWall(target, part);
+        }
+      }
+    }
   }
 
   for (const dev of config.devices) {
@@ -1149,7 +1294,7 @@ function attachWallMountedObjects(
     const handle = deviceHandles.get(dev.id);
     if (!handle) continue;
     const target = findNearestWall(dev.x, dev.z);
-    if (target) target.attachedObjects.push(handle.root);
+    if (target) bindToWall(target, handle.root);
   }
 
   for (const sprite of config.sprites ?? []) {
@@ -1157,7 +1302,7 @@ function attachWallMountedObjects(
     const mesh = spriteMeshes.get(sprite.id);
     if (!mesh) continue;
     const target = findNearestWall(sprite.x, sprite.z);
-    if (target) target.attachedObjects.push(mesh);
+    if (target) bindToWall(target, mesh);
   }
 }
 
