@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Home 3D · Interactive Dollhouse</title>
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        height: 100dvh;
+        overflow: hidden;
+        background: #f3f2ee;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+      }
+      #viewer-root {
+        width: 100%;
+        height: 100%;
+      }
+      home-3d-viewer {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="viewer-root"></div>
+    <script type="module">
+      import { mountHome3DViewer, DEMO_CONFIG, DEMO_EMBED_STATES } from '/src/embed.ts';
+
+      const params = new URLSearchParams(window.location.search);
+      const configUrl = params.get('config');
+      const snapshotUrl = params.get('snapshot');
+      const mode = params.get('mode');
+      const theme = params.get('theme');
+      const drawer = params.get('drawer');
+      const scrubber = params.get('scrubber');
+      const poll = params.get('poll');
+      const gate = params.get('gate');
+
+      const parseBool = (val) => {
+        if (val === null) return undefined;
+        const v = val.trim().toLowerCase();
+        if (v === '0' || v === 'false' || v === 'no') return false;
+        if (v === '1' || v === 'true' || v === 'yes') return true;
+        return undefined;
+      };
+
+      const gateMode =
+        gate === '1' || gate === 'true' || gate === 'always'
+          ? 'always'
+          : gate === 'auto'
+            ? 'auto'
+            : 'never';
+
+      const options = {
+        ...(configUrl ? { configUrl } : { config: { ...DEMO_CONFIG, show_time_scrubber: true } }),
+        ...(snapshotUrl ? { snapshotUrl } : {}),
+        ...(mode === '3d' || mode === '2d' ? { defaultMode: mode } : {}),
+        ...(theme === 'auto' || theme === 'day' || theme === 'night' ? { themeMode: theme } : {}),
+        ...(parseBool(drawer) !== undefined ? { showDrawer: parseBool(drawer) } : {}),
+        ...(parseBool(scrubber) !== undefined ? { showTimeScrubber: parseBool(scrubber) } : {}),
+        ...(poll && !Number.isNaN(Number(poll)) ? { pollIntervalMs: Number(poll) } : {}),
+        interactionGate: gateMode,
+      };
+
+      if (document.querySelector('#viewer-root')) {
+        mountHome3DViewer('#viewer-root', options, configUrl ? undefined : DEMO_EMBED_STATES);
+      }
+    </script>
+  </body>
+</html>

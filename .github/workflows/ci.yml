@@ -33,3 +33,6 @@ jobs:
 
       - name: Build Home Assistant card bundle
         run: pnpm build
+
+      - name: Build standalone read-only 3D/2D embed bundle
+        run: pnpm run build:embed
