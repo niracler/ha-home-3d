@@ -830,7 +830,8 @@ export class SceneLighting {
           if ((f.y ?? 0) >= 0.35) continue;
           const halfW = f.width * 0.5 + 0.18;
           const halfD = f.depth * 0.5 + 0.18;
-          const rad = -((f.rotation ?? 0) * Math.PI) / 180;
+          // Inverse of Three.js Y-rotation (+rad): local = Ry(-rad) * worldOffset
+          const rad = ((f.rotation ?? 0) * Math.PI) / 180;
           const dx = px - f.x;
           const dz = pz - f.z;
           const lx = dx * Math.cos(rad) - dz * Math.sin(rad);

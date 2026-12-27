@@ -2604,6 +2604,13 @@ export class DollhouseEngine {
       return { x: toX, z: toZ };
     }
     const maxAxisDelta = Math.max(Math.abs(toX - fromX), Math.abs(toZ - fromZ));
+    if (maxAxisDelta < 0.0005) {
+      const resolved = this.resolveWallCollision(ref, toX, toZ);
+      return {
+        x: Math.round(resolved.x * 100) / 100,
+        z: Math.round(resolved.z * 100) / 100,
+      };
+    }
     const maxStep = 0.03;
     const steps = Math.min(240, Math.max(1, Math.ceil(maxAxisDelta / maxStep)));
 
