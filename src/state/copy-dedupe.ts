@@ -53,6 +53,11 @@ function extractModelNumbers(raw: string): string[] {
   return matches ? Array.from(new Set(matches)) : [];
 }
 
+function extractNumericBase(token: string): string {
+  const m = token.match(/^\d+(?:\.\d+)?/);
+  return m ? m[0] : token;
+}
+
 function extractTokens(raw: string): string[] {
   const norm = normalizeModelText(raw);
   const tokens: string[] = [];
@@ -100,6 +105,17 @@ export function isRedundantModelOrNote(reference: string, candidate: string | un
   const trimmed = candidate.trim();
   if (!trimmed) return true;
 
+  // Complete numeric/version guard MUST run before substring fallbacks
+  // so differing numbers like "5" vs "15" or "v2" vs "v12" are never swallowed.
+  const refNums = new Set(extractModelNumbers(reference));
+  const refBaseNums = new Set(Array.from(refNums, extractNumericBase));
+  const candNums = extractModelNumbers(trimmed);
+  for (const num of candNums) {
+    if (refNums.has(num)) continue;
+    if (/^\d+(?:\.\d+)?$/.test(num) && refBaseNums.has(num)) continue;
+    return false;
+  }
+
   const refFlat = stripPunct(reference);
   const candFlat = stripPunct(trimmed);
   if (candFlat && refFlat.includes(candFlat)) return true;
@@ -108,15 +124,6 @@ export function isRedundantModelOrNote(reference: string, candidate: string | un
   const candModelFlat = normalizeModelText(trimmed).replace(/\s+/g, '');
   if (candModelFlat && refModelFlat.includes(candModelFlat)) return true;
 
-  // Numeric/version guard: if candidate has any number not present in reference, it carries real new info!
-  const refNums = new Set(extractModelNumbers(reference));
-  const candNums = extractModelNumbers(trimmed);
-  for (const num of candNums) {
-    if (!refNums.has(num) && !refFlat.includes(num)) {
-      return false;
-    }
-  }
-
   const candTokens = extractTokens(trimmed);
   // If no alphanumeric/CJK tokens exist (e.g. "🍓"), do NOT falsely swallow the remark!
   if (candTokens.length === 0) return false;
@@ -124,7 +131,8 @@ export function isRedundantModelOrNote(reference: string, candidate: string | un
   const refTokenSet = new Set(extractTokens(reference));
   let covered = 0;
   for (const tok of candTokens) {
-    if (refTokenSet.has(tok) || refModelFlat.includes(tok)) {
+    const isNumericToken = /^\d/.test(tok);
+    if (refTokenSet.has(tok) || (!isNumericToken && refModelFlat.includes(tok))) {
       covered++;
     }
   }

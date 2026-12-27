@@ -315,11 +315,19 @@ export function describeDeviceState(
       for (const lid of dev.linked_entities) {
         const le = states[lid];
         if (!isEntityAvailable(le)) continue;
-        const unit = String(le.attributes?.unit_of_measurement ?? '');
-        if (unit.includes('°C') || unit.includes('C') || lid.includes('temp')) {
+        const unit = String(le.attributes?.unit_of_measurement ?? '').trim();
+        const unitUpper = unit.toUpperCase();
+        const isTempUnit =
+          unitUpper === '°C' ||
+          unitUpper === 'C' ||
+          unitUpper === '°F' ||
+          unitUpper === 'F' ||
+          unitUpper === 'FAHRENHEIT';
+        if (isTempUnit || lid.toLowerCase().includes('temp')) {
           const val = parseFiniteNumber(le.state);
           if (val !== null) {
-            tempC = val;
+            const stateUnit = unit || (String(le.state).trim().match(/°?[cf]$/i)?.[0] ?? '');
+            tempC = normalizeTempToCelsius(val, stateUnit);
             break;
           }
         }
@@ -390,9 +398,39 @@ export function resolveDeviceAction(
   }
 
   if (tapAction === 'call-service' && dev.service) {
-    const [svcDomain, svcName] = dev.service.split('.');
+    const [rawDomain, rawName] = dev.service.split('.');
+    const svcDomain = rawDomain?.trim().toLowerCase();
+    const svcName = rawName?.trim().toLowerCase();
     if (svcDomain && svcName) {
       const confirm = requiresControlConfirmation(dev);
+      if (svcName === 'toggle') {
+        const resolvedDomain = POWER_DOMAINS.has(svcDomain)
+          ? svcDomain
+          : svcDomain === 'homeassistant' && POWER_DOMAINS.has(domain)
+            ? domain
+            : null;
+        if (!resolvedDomain) {
+          return { kind: 'more-info', label: '查看详情' };
+        }
+        const turningOn = !summary.isOn;
+        const explicitService = turningOn ? 'turn_on' : 'turn_off';
+        return {
+          kind: 'service',
+          domain: resolvedDomain,
+          service: explicitService,
+          serviceData: dev.service_data,
+          target: { entity_id: dev.entity },
+          label: turningOn ? '开启' : '关闭',
+          pendingLabel: turningOn ? '开启中…' : '关闭中…',
+          isTurnOn: turningOn,
+          confirm,
+          confirmTitle: turningOn ? `确认开启「${dev.name}」？` : `确认关闭「${dev.name}」？`,
+          confirmMessage:
+            dev.kind === 'pc'
+              ? `此操作会直接控制电源开关（${dev.entity}），${turningOn ? '唤醒或上电主机' : '可能导致未保存工作丢失'}。`
+              : `将对开关设备 ${dev.entity} 执行显式 ${explicitService} 指令。`,
+        };
+      }
       return {
         kind: 'service',
         domain: svcDomain,

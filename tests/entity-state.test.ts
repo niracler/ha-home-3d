@@ -41,6 +41,15 @@ test('raspberry_pi parses telemetry and never misreports unparseable available s
   assert.equal(liveSummary.available, true);
   assert.equal(liveSummary.label, 'CPU 10% · 48.7°C');
 
+  const fahrenheitStates: Record<string, HassEntity> = {
+    'sensor.pi_cpu': { entity_id: 'sensor.pi_cpu', state: '10', attributes: { unit_of_measurement: '%' } },
+    'sensor.pi_temp': { entity_id: 'sensor.pi_temp', state: '100', attributes: { unit_of_measurement: '°F' } },
+  };
+  const fSummary = describeDeviceState(pi, fahrenheitStates);
+  assert.equal(fSummary.available, true);
+  assert.equal(fSummary.label, 'CPU 10% · 37.8°C');
+  assert.equal(fSummary.tone, 'green');
+
   const unparseable: Record<string, HassEntity> = {
     'sensor.pi_cpu': { entity_id: 'sensor.pi_cpu', state: 'booting', attributes: {} },
   };
@@ -88,6 +97,51 @@ test('resolveDeviceAction emits explicit turn_on/turn_off, blocks offline entiti
     assert.equal(pcOff.service, 'turn_off');
     assert.equal(pcOff.confirm, true);
   }
+
+  const customToggleLamp: DeviceConfig = {
+    ...lamp,
+    tap_action: 'call-service',
+    service: 'light.toggle',
+  };
+  const explicitOff = resolveDeviceAction(customToggleLamp, {
+    'light.desk': { entity_id: 'light.desk', state: 'on', attributes: {} },
+  });
+  assert.equal(explicitOff.kind, 'service');
+  if (explicitOff.kind === 'service') {
+    assert.equal(explicitOff.domain, 'light');
+    assert.equal(explicitOff.service, 'turn_off');
+    assert.equal(explicitOff.isTurnOn, false);
+  }
+
+  const homeassistantToggleSwitch: DeviceConfig = {
+    ...pc,
+    tap_action: 'call-service',
+    service: 'homeassistant.toggle',
+  };
+  const explicitSwitchOn = resolveDeviceAction(homeassistantToggleSwitch, {
+    'switch.pc_power': { entity_id: 'switch.pc_power', state: 'off', attributes: {} },
+  });
+  assert.equal(explicitSwitchOn.kind, 'service');
+  if (explicitSwitchOn.kind === 'service') {
+    assert.equal(explicitSwitchOn.domain, 'switch');
+    assert.equal(explicitSwitchOn.service, 'turn_on');
+    assert.equal(explicitSwitchOn.confirm, true);
+  }
+
+  const unsupportedToggle: DeviceConfig = {
+    id: 'ac',
+    name: 'AC',
+    kind: 'ac',
+    entity: 'climate.living_ac',
+    tap_action: 'call-service',
+    service: 'climate.toggle',
+    x: 1,
+    z: 1,
+  };
+  const rejectedToggle = resolveDeviceAction(unsupportedToggle, {
+    'climate.living_ac': { entity_id: 'climate.living_ac', state: 'cool', attributes: {} },
+  });
+  assert.equal(rejectedToggle.kind, 'more-info');
 });
 
 test('evaluateAlertRule uses inclusive threshold boundaries', () => {

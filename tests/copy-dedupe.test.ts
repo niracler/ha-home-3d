@@ -18,9 +18,12 @@ test('brand alias deduplication suppresses redundant bilingual prefixes', () => 
 
 test('model deduplication preserves numeric versions and symbol-only notes', () => {
   assert.equal(isRedundantModelOrNote('小米空气净化器 5', '小米空气净化器 6'), false);
+  assert.equal(isRedundantModelOrNote('空气净化器 15', '空气净化器 5'), false);
+  assert.equal(isRedundantModelOrNote('智能插座 v12', '智能插座 v2'), false);
   assert.equal(isRedundantModelOrNote('树莓派 4B', '🍓'), false);
   assert.equal(isRedundantModelOrNote('小米空净 5', '空气净化器 5'), true);
   assert.equal(isRedundantModelOrNote('宜家大鲨鱼 BLÅHAJ 100cm', '100cm 宜家大鲨鱼'), true);
+  assert.equal(formatUniqueSubtitle('小米空气净化器 15', '小米', '空气净化器 5'), '空气净化器 5');
 });
 
 test('formatUniqueSubtitle eliminates brand/model/room repetition cleanly', () => {
