@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Live 3D / 2D Interactive Demo
+    url: https://niracler.github.io/ha-home-3d/
+    about: Try the read-only 3D/2D dollhouse, 3D Museum turntable, and sandbox controls in your browser.

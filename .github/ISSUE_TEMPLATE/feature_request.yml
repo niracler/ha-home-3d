@@ -1,0 +1,15 @@
+name: Feature / Model Request
+description: Suggest a new 3D furniture/device model, interaction improvement, or embed option
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or use case does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior or model details
+      description: Include dimensions, reference links, or expected Home Assistant entity domain if applicable.
