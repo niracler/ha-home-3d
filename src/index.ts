@@ -1156,7 +1156,9 @@ export class Home3DCard extends HTMLElement {
     this.hud.setDraftConflict(
       '检测到本机有基于旧版 HA 布局的未同步草稿，当前已优先显示 HA 最新配置。',
       () => {
+        if (this.pendingConflictingDraft !== draft) return;
         this.pendingConflictingDraft = null;
+        this.hud?.setDraftConflict(null);
         this.workingConfig = cloneConfig(draft.config);
         this.editRevision++;
         this.applyWorkingConfig(true);
@@ -1164,7 +1166,9 @@ export class Home3DCard extends HTMLElement {
         this.hud?.showToast('已恢复本机草稿，确认后请点击「保存到 HA 仪表盘」');
       },
       () => {
+        if (this.pendingConflictingDraft !== draft) return;
         this.pendingConflictingDraft = null;
+        this.hud?.setDraftConflict(null);
         this.clearDraft();
         this.syncDraftUi(false);
         this.hud?.showToast('已丢弃过期草稿，继续使用 HA 最新布局');
@@ -1946,9 +1950,6 @@ export class Home3DCard extends HTMLElement {
   }
 
   private onWindowBlur = (): void => {
-    this.editMode = false;
-    this.activePopover = null;
-    this.museumReturnRef = null;
     this.heldPanModifiers.clear();
     this.heldNavCodeMap.clear();
     this.engine?.setPanModifierActive(false);
@@ -2269,6 +2270,10 @@ export class Home3DCard extends HTMLElement {
    */
   private syncWorkingToDraft(): void {
     if (this.isReadOnly() || !this.workingConfig) return;
+    if (this.pendingConflictingDraft) {
+      this.pendingConflictingDraft = null;
+      this.hud?.setDraftConflict(null);
+    }
     const currentFp = configFingerprint(this.workingConfig);
     if (currentFp === this.baseFingerprint) {
       this.clearDraft();
@@ -2409,9 +2414,6 @@ export class Home3DCard extends HTMLElement {
     this.hud.setTooltip(null, true);
     this.hud.showSpeechBubble(null);
     this.hud.setShortcutsHelpOpen(false);
-    this.editMode = false;
-    this.activePopover = null;
-    this.museumReturnRef = null;
     this.heldPanModifiers.clear();
     this.heldNavCodeMap.clear();
     this.engine?.setPanModifierActive(false);
@@ -3062,8 +3064,11 @@ export class Home3DCard extends HTMLElement {
         this.hud?.setHass(eff);
         this.refreshActivePopover();
       }
-      // If user already toggled back to the real HA state, no rollback error is needed
-      if (!wasVisualExpired && realLower !== desiredLower) {
+      // If user already toggled back to the real HA state (without parameter changes), no rollback error is needed
+      const hasServiceData = Boolean(
+        action.serviceData && Object.keys(action.serviceData).length > 0,
+      );
+      if (!wasVisualExpired && (realLower !== desiredLower || hasServiceData)) {
         const msg =
           err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string'
             ? (err as { message: string }).message
