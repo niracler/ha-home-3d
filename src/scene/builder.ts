@@ -1605,7 +1605,8 @@ export function buildDollhouseScene(
   for (const item of config.furniture) {
     let hasCustomBedding = false;
     if (item.kind === 'bed' && customBeddingItems.length > 0) {
-      const rad = -(item.rotation ?? 0) * DEG2RAD;
+      // Inverse of Three.js Y-rotation (+rad): local = Ry(-rad) * worldOffset
+      const rad = (item.rotation ?? 0) * DEG2RAD;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
       const hw = item.width * 0.55;
