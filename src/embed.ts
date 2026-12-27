@@ -478,9 +478,10 @@ export class Home3DViewerElement extends HTMLElement {
     }
 
     this.activeConfig = DEMO_CONFIG;
-    this.staticStates = DEMO_EMBED_STATES;
+    const initialStates = this.staticStates ?? DEMO_EMBED_STATES;
+    this.staticStates = initialStates;
     this.applyReadOnlyConfig({ ...DEMO_CONFIG, show_time_scrubber: true });
-    this.card.setStaticStates(DEMO_EMBED_STATES);
+    this.card.setStaticStates(initialStates);
   }
 
   private applyParsedBundle(parsed: Record<string, unknown>): void {
