@@ -459,33 +459,27 @@ function canonicalStringify(val: unknown): string {
 /** Deterministic FNV-1a 64-bit-ish hex fingerprint of card layout config for conflict & undo detection. */
 export function configFingerprint(cfg: Partial<Home3DCardConfig> | Record<string, unknown>): string {
   const rec = cfg as Record<string, unknown>;
-  const normalized = {
-    layout_id: rec.layout_id,
-    title: rec.title,
-    subtitle: rec.subtitle,
-    default_mode: rec.default_mode,
-    theme_mode: rec.theme_mode,
-    north_angle: rec.north_angle,
-    show_time_scrubber: rec.show_time_scrubber,
-    show_drawer: rec.show_drawer,
-    show_avatar: rec.show_avatar,
-    allow_sandbox: rec.allow_sandbox,
-    presets: rec.presets ?? [],
-    weather_entity: rec.weather_entity,
-    sun_entity: rec.sun_entity,
-    person_entity: rec.person_entity,
-    lunar_entity: rec.lunar_entity,
-    alerts: rec.alerts ?? [],
-    quick_actions: rec.quick_actions ?? [],
-    remote_sections: rec.remote_sections ?? [],
-    machines: rec.machines ?? [],
-    trace_underlay: rec.trace_underlay,
-    rooms: rec.rooms ?? [],
-    walls: rec.walls ?? [],
-    furniture: rec.furniture ?? [],
-    sprites: rec.sprites ?? [],
-    devices: rec.devices ?? [],
-  };
+  const normalized: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rec)) {
+    if (key === 'type' || val === undefined) continue;
+    normalized[key] = val;
+  }
+  for (const arrKey of [
+    'presets',
+    'alerts',
+    'quick_actions',
+    'remote_sections',
+    'machines',
+    'rooms',
+    'walls',
+    'furniture',
+    'sprites',
+    'devices',
+  ]) {
+    if (normalized[arrKey] === undefined) {
+      normalized[arrKey] = [];
+    }
+  }
   const str = canonicalStringify(normalized);
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
@@ -1417,8 +1411,9 @@ export class Home3DCard extends HTMLElement {
         this.rebuildWatchedEntitySets(nextCfg);
         if (rebuild) {
           this.engine?.setConfig(nextCfg, true);
-          this.hud?.setConfig(nextCfg);
         }
+        // Always refresh HUD tabs/drawer labels even for metadata-only renames without rebuilding Three.js
+        this.hud?.setConfig(nextCfg);
         this.pushEffectiveHass(true, true);
         this.syncWorkingToDraft();
       },
@@ -1601,6 +1596,7 @@ export class Home3DCard extends HTMLElement {
     window.addEventListener('keyup', this.onKeyUp, true);
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('resize', this.onWindowResize);
+    window.addEventListener('scroll', this.onAncestorScroll, true);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
@@ -1615,6 +1611,7 @@ export class Home3DCard extends HTMLElement {
     window.removeEventListener('keyup', this.onKeyUp, true);
     window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('resize', this.onWindowResize);
+    window.removeEventListener('scroll', this.onAncestorScroll, true);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.heldPanModifiers.clear();
     this.heldNavCodeMap.clear();
@@ -1928,6 +1925,21 @@ export class Home3DCard extends HTMLElement {
       this.activePopover.y = anchor.y;
       this.refreshActivePopover();
     }
+  };
+
+  private onAncestorScroll = (ev: Event): void => {
+    if (!this.activePopover) return;
+    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+    if (path.includes(this.rootEl)) return;
+
+    const rect = this.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const vw = window.innerWidth || document.documentElement.clientWidth;
+    if (rect.bottom <= 48 || rect.top >= vh - 48 || rect.right <= 48 || rect.left >= vw - 48) {
+      this.dismissPopover(false);
+      return;
+    }
+    this.refreshActivePopover();
   };
 
   private onKeyUp = (ev: KeyboardEvent): void => {
