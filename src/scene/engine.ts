@@ -2193,7 +2193,8 @@ export class DollhouseEngine {
       if (blockingWalls.length > 0) {
         const wallHits = this.raycaster.intersectObjects(blockingWalls, false);
         for (const wh of wallHits) {
-          const cutaway = this.upperWallMeshToHandle.get(wh.object);
+          const cutaway =
+            this.upperWallMeshToHandle.get(wh.object) ?? this.clippedInteractiveToWall.get(wh.object);
           if (cutaway && wh.point.y > cutaway.clipPlane.constant + 0.005) continue;
           closestWallDist = wh.distance;
           break;
