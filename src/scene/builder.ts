@@ -1294,14 +1294,13 @@ function buildBakedFloorAo(
   }
 
   // 2. Soft blurred contact shadows under major floor-standing furniture
+  // Apply world-to-canvas scale before translating & rotating in world meters so rotated
+  // footprints remain distortion-free on non-square apartment bounds!
   for (const f of config.furniture) {
     if ((f.y ?? 0) > 0.08 || !FLOOR_AO_FURNITURE.has(f.kind)) continue;
-    const cx = toPxX(f.x);
-    const cy = toPxY(f.z);
-    const rw = (f.width / spanX) * size;
-    const rd = (f.depth / spanZ) * size;
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.scale(size / spanX, size / spanZ);
+    ctx.translate(f.x - minX, f.z - minZ);
     ctx.rotate(-(f.rotation ?? 0) * DEG2RAD);
     for (const [scale, alpha] of [
       [1.22, 0.075],
@@ -1309,8 +1308,8 @@ function buildBakedFloorAo(
       [0.92, 0.12],
     ] as const) {
       ctx.fillStyle = `rgba(28, 22, 16, ${alpha})`;
-      const bw = rw * scale;
-      const bd = rd * scale;
+      const bw = f.width * scale;
+      const bd = f.depth * scale;
       ctx.beginPath();
       if (typeof ctx.roundRect === 'function') {
         ctx.roundRect(-bw / 2, -bd / 2, bw, bd, Math.min(bw, bd) * 0.18);

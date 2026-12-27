@@ -822,12 +822,22 @@ export class SceneLighting {
       );
       const targetRooms = walkable.length > 0 ? walkable : config.rooms;
 
+      const isObstacleFurniture = (f: Home3DCardConfig['furniture'][number]): boolean => {
+        if (
+          f.kind === 'rug' ||
+          f.kind === 'curtain' ||
+          f.kind === 'wall_poster' ||
+          f.kind === 'towel_rack' ||
+          f.kind === 'vacuum_dock'
+        ) {
+          return false;
+        }
+        return (f.y ?? 0) < 0.35;
+      };
+
       const isBlockedByFurniture = (px: number, pz: number): boolean => {
         for (const f of config.furniture) {
-          if (f.kind === 'rug' || f.kind === 'curtain' || f.kind === 'wall_poster' || f.kind === 'towel_rack') {
-            continue;
-          }
-          if ((f.y ?? 0) >= 0.35) continue;
+          if (!isObstacleFurniture(f)) continue;
           const halfW = f.width * 0.5 + 0.18;
           const halfD = f.depth * 0.5 + 0.18;
           // Inverse of Three.js Y-rotation (+rad): local = Ry(-rad) * worldOffset
@@ -837,6 +847,45 @@ export class SceneLighting {
           const lx = dx * Math.cos(rad) - dz * Math.sin(rad);
           const lz = dx * Math.sin(rad) + dz * Math.cos(rad);
           if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfD) return true;
+        }
+        return false;
+      };
+
+      const isSegmentBlockedByFurniture = (ax: number, az: number, bx: number, bz: number): boolean => {
+        for (const f of config.furniture) {
+          if (!isObstacleFurniture(f)) continue;
+          const halfW = f.width * 0.5 + 0.18;
+          const halfD = f.depth * 0.5 + 0.18;
+          const rad = ((f.rotation ?? 0) * Math.PI) / 180;
+          const cosR = Math.cos(rad);
+          const sinR = Math.sin(rad);
+          const adx = ax - f.x;
+          const adz = az - f.z;
+          const bdx = bx - f.x;
+          const bdz = bz - f.z;
+          const alx = adx * cosR - adz * sinR;
+          const alz = adx * sinR + adz * cosR;
+          const blx = bdx * cosR - bdz * sinR;
+          const blz = bdx * sinR + bdz * cosR;
+
+          let tMin = 0;
+          let tMax = 1;
+          const clip = (p0: number, dp: number, lo: number, hi: number): boolean => {
+            if (Math.abs(dp) < 1e-6) return p0 >= lo && p0 <= hi;
+            let u1 = (lo - p0) / dp;
+            let u2 = (hi - p0) / dp;
+            if (u1 > u2) {
+              const tmp = u1;
+              u1 = u2;
+              u2 = tmp;
+            }
+            tMin = Math.max(tMin, u1);
+            tMax = Math.min(tMax, u2);
+            return tMin <= tMax;
+          };
+          if (clip(alx, blx - alx, -halfW, halfW) && clip(alz, blz - alz, -halfD, halfD)) {
+            return true;
+          }
         }
         return false;
       };
@@ -916,7 +965,10 @@ export class SceneLighting {
         return false;
       };
 
-      // Pick up to 6 well-spaced, wall-free reachable waypoints around the dock
+      const isSegmentBlocked = (ax: number, az: number, bx: number, bz: number): boolean =>
+        isSegmentBlockedByWall(ax, az, bx, bz) || isSegmentBlockedByFurniture(ax, az, bx, bz);
+
+      // Pick up to 6 well-spaced, wall- and furniture-free reachable waypoints around the dock
       let curX = dockX;
       let curZ = dockZ;
       const used = new Set<number>();
@@ -930,7 +982,7 @@ export class SceneLighting {
           if (
             d >= 0.45 &&
             d <= 2.4 &&
-            !isSegmentBlockedByWall(curX, curZ, c.x, c.z) &&
+            !isSegmentBlocked(curX, curZ, c.x, c.z) &&
             (bestIdx === -1 || d < bestScore)
           ) {
             bestIdx = i;
@@ -944,7 +996,7 @@ export class SceneLighting {
             if (used.has(i)) continue;
             const c = candidates[i];
             const d = Math.hypot(c.x - curX, c.z - curZ);
-            if (d < nearestD && !isSegmentBlockedByWall(curX, curZ, c.x, c.z)) {
+            if (d < nearestD && !isSegmentBlocked(curX, curZ, c.x, c.z)) {
               nearestD = d;
               bestIdx = i;
             }
@@ -957,10 +1009,10 @@ export class SceneLighting {
         curZ = candidates[bestIdx].z;
       }
 
-      // Close loop back to dock without ever crossing a solid wall
+      // Close loop back to dock without ever crossing a solid wall or floor furniture
       if (pts.length >= 2) {
         const last = pts[pts.length - 1];
-        if (!isSegmentBlockedByWall(last.x, last.z, dockX, dockZ)) {
+        if (!isSegmentBlocked(last.x, last.z, dockX, dockZ)) {
           pts.push({ x: dockX, z: dockZ });
         } else {
           for (let i = pts.length - 2; i >= 0; i--) {
