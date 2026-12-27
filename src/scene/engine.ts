@@ -2654,9 +2654,6 @@ export class DollhouseEngine {
         if (lenSq < 0.0001) continue;
         const len = Math.sqrt(lenSq);
 
-        const t = THREE.MathUtils.clamp(((x - wall.x1) * dx + (z - wall.z1) * dz) / lenSq, 0, 1);
-        const along = t * len;
-
         const ux = dx / len;
         const uz = dz / len;
         const wnx = -uz;
@@ -2664,37 +2661,41 @@ export class DollhouseEngine {
         const itemPerpHalf = projectFootprint(wnx, wnz);
         const itemAlongHalf = projectFootprint(ux, uz);
 
+        const relX = x - wall.x1;
+        const relZ = z - wall.z1;
+        const sAlong = relX * ux + relZ * uz;
+        const sPerp = relX * wnx + relZ * wnz;
+
         const fitsThroughOpening =
           !wallMounted &&
+          sAlong >= 0 &&
+          sAlong <= len &&
           (wall.openings ?? []).some(
             (op) =>
               (op.type === 'door' || op.type === 'arch' || op.type === 'sliding_door') &&
               op.width >= itemAlongHalf * 2 + 0.04 &&
-              Math.abs(along - op.offset) <= op.width * 0.5 - itemAlongHalf,
+              Math.abs(sAlong - op.offset) <= op.width * 0.5 - itemAlongHalf,
           );
         if (fitsThroughOpening) continue;
 
-        const qx = wall.x1 + dx * t;
-        const qz = wall.z1 + dz * t;
-        const vx = x - qx;
-        const vz = z - qz;
-        const dist = Math.hypot(vx, vz);
-
         const wallHalf = (wall.thickness ?? 0.14) / 2;
-        const minClear = wallMounted ? wallHalf + 0.005 : wallHalf + itemPerpHalf + 0.02;
+        const alongClear = wallMounted ? 0.005 : itemAlongHalf + 0.02;
+        const perpClear = wallMounted ? wallHalf + 0.005 : wallHalf + itemPerpHalf + 0.02;
 
-        if (dist < minClear) {
-          let nxDir: number;
-          let nzDir: number;
-          if (dist > 0.0001) {
-            nxDir = vx / dist;
-            nzDir = vz / dist;
+        const alongDiff = sAlong - len * 0.5;
+        const alongOverlap = len * 0.5 + alongClear - Math.abs(alongDiff);
+        const perpOverlap = perpClear - Math.abs(sPerp);
+
+        if (alongOverlap > 0 && perpOverlap > 0) {
+          if (perpOverlap <= alongOverlap) {
+            const signP = sPerp >= 0 ? 1 : -1;
+            x += wnx * signP * perpOverlap;
+            z += wnz * signP * perpOverlap;
           } else {
-            nxDir = -dz / len;
-            nzDir = dx / len;
+            const signA = alongDiff >= 0 ? 1 : -1;
+            x += ux * signA * alongOverlap;
+            z += uz * signA * alongOverlap;
           }
-          x = qx + nxDir * minClear;
-          z = qz + nzDir * minClear;
         }
       }
     }

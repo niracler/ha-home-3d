@@ -860,7 +860,62 @@ export class SceneLighting {
         }
       }
 
-      // Pick up to 6 well-spaced open waypoints around the dock
+      const isSegmentBlockedByWall = (ax: number, az: number, bx: number, bz: number): boolean => {
+        const vacRadius = 0.16;
+        for (const wall of config.walls) {
+          const wdx = wall.x2 - wall.x1;
+          const wdz = wall.z2 - wall.z1;
+          const len = Math.hypot(wdx, wdz);
+          if (len < 1e-4) continue;
+          const ux = wdx / len;
+          const uz = wdz / len;
+          const nx = -uz;
+          const nz = ux;
+          const halfThick = (wall.thickness ?? 0.14) * 0.5 + vacRadius;
+
+          const aAlong = (ax - wall.x1) * ux + (az - wall.z1) * uz;
+          const aPerp = (ax - wall.x1) * nx + (az - wall.z1) * nz;
+          const bAlong = (bx - wall.x1) * ux + (bz - wall.z1) * uz;
+          const bPerp = (bx - wall.x1) * nx + (bz - wall.z1) * nz;
+
+          // Liang-Barsky slab clip of segment [0, 1] against expanded wall rectangle
+          let tMin = 0;
+          let tMax = 1;
+          const clip = (p0: number, dp: number, lo: number, hi: number): boolean => {
+            if (Math.abs(dp) < 1e-6) return p0 >= lo && p0 <= hi;
+            let u1 = (lo - p0) / dp;
+            let u2 = (hi - p0) / dp;
+            if (u1 > u2) {
+              const tmp = u1;
+              u1 = u2;
+              u2 = tmp;
+            }
+            tMin = Math.max(tMin, u1);
+            tMax = Math.min(tMax, u2);
+            return tMin <= tMax;
+          };
+
+          if (!clip(aPerp, bPerp - aPerp, -halfThick, halfThick)) continue;
+          if (!clip(aAlong, bAlong - aAlong, -vacRadius, len + vacRadius)) continue;
+
+          const enterAlong = aAlong + (bAlong - aAlong) * tMin;
+          const exitAlong = aAlong + (bAlong - aAlong) * tMax;
+          const loAlong = Math.min(enterAlong, exitAlong);
+          const hiAlong = Math.max(enterAlong, exitAlong);
+
+          const passesOpening = (wall.openings ?? []).some(
+            (op) =>
+              (op.type === 'door' || op.type === 'arch' || op.type === 'sliding_door') &&
+              op.width >= vacRadius * 2 + 0.04 &&
+              loAlong >= op.offset - op.width * 0.5 + vacRadius &&
+              hiAlong <= op.offset + op.width * 0.5 - vacRadius,
+          );
+          if (!passesOpening) return true;
+        }
+        return false;
+      };
+
+      // Pick up to 6 well-spaced, wall-free reachable waypoints around the dock
       let curX = dockX;
       let curZ = dockZ;
       const used = new Set<number>();
@@ -869,19 +924,26 @@ export class SceneLighting {
         let bestScore = -1;
         for (let i = 0; i < candidates.length; i++) {
           if (used.has(i)) continue;
-          const d = Math.hypot(candidates[i].x - curX, candidates[i].z - curZ);
-          if (d >= 0.45 && d <= 2.4 && (bestIdx === -1 || d < bestScore)) {
+          const c = candidates[i];
+          const d = Math.hypot(c.x - curX, c.z - curZ);
+          if (
+            d >= 0.45 &&
+            d <= 2.4 &&
+            !isSegmentBlockedByWall(curX, curZ, c.x, c.z) &&
+            (bestIdx === -1 || d < bestScore)
+          ) {
             bestIdx = i;
             bestScore = d;
           }
         }
         if (bestIdx === -1) {
-          // Fallback: nearest unused candidate
+          // Fallback: nearest unused reachable candidate
           let nearestD = Infinity;
           for (let i = 0; i < candidates.length; i++) {
             if (used.has(i)) continue;
-            const d = Math.hypot(candidates[i].x - curX, candidates[i].z - curZ);
-            if (d < nearestD) {
+            const c = candidates[i];
+            const d = Math.hypot(c.x - curX, c.z - curZ);
+            if (d < nearestD && !isSegmentBlockedByWall(curX, curZ, c.x, c.z)) {
               nearestD = d;
               bestIdx = i;
             }
@@ -893,17 +955,29 @@ export class SceneLighting {
         curX = candidates[bestIdx].x;
         curZ = candidates[bestIdx].z;
       }
+
+      // Close loop back to dock without ever crossing a solid wall
+      if (pts.length >= 2) {
+        const last = pts[pts.length - 1];
+        if (!isSegmentBlockedByWall(last.x, last.z, dockX, dockZ)) {
+          pts.push({ x: dockX, z: dockZ });
+        } else {
+          for (let i = pts.length - 2; i >= 0; i--) {
+            pts.push({ x: pts[i].x, z: pts[i].z });
+          }
+        }
+      }
     }
 
-    // Fallback mini patrol loop if room is very crowded so active cleaning still moves cleanly
+    // Fallback mini patrol loop if no reachable open waypoints exist
     if (pts.length < 3) {
+      pts.length = 1;
       pts.push(
-        { x: dockX + 0.45, z: dockZ + 0.35 },
-        { x: dockX + 0.85, z: dockZ - 0.15 },
-        { x: dockX + 0.35, z: dockZ - 0.45 },
+        { x: dockX + 0.25, z: dockZ + 0.18 },
+        { x: dockX + 0.35, z: dockZ - 0.12 },
+        { x: dockX, z: dockZ },
       );
     }
-    pts.push({ x: dockX, z: dockZ });
 
     vState.route = pts;
     let total = 0;
