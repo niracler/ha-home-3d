@@ -1949,17 +1949,20 @@ export class HudController {
     this.patchSimPill();
     this.elMuseumBtn.hidden = this.editMode;
 
-    // Keep primary homepage clean: edit button only appears while editing ("退出编辑")
-    // or when an unsynced local draft exists ("未同步"), and stays visible at ALL screen widths!
-    const showEditBtn = !readOnly && (this.editMode || this.hasDraft);
+    // Keep primary homepage clean: edit button appears while editing ("退出编辑"),
+    // when an unsynced local draft exists ("未同步"), or when the status drawer is disabled
+    // (because the drawer otherwise hosts the only edit-mode entry link).
+    const showEditBtn = !readOnly && (this.editMode || this.hasDraft || !allowDrawer);
     this.elEditBtn.hidden = !showEditBtn;
     if (showEditBtn) {
       this.elEditBtn.classList.toggle('active', this.editMode);
       this.elEditBtn.classList.toggle('draft-badge', !this.editMode && this.hasDraft);
-      this.elEditBtn.textContent = this.editMode ? '退出编辑' : '未同步';
+      this.elEditBtn.textContent = this.editMode ? '退出编辑' : this.hasDraft ? '未同步' : '编辑布局';
       this.elEditBtn.title = this.editMode
         ? '退出布局编辑'
-        : '本机有未同步到 HA 的布局草稿，点击继续编辑或保存';
+        : this.hasDraft
+          ? '本机有未同步到 HA 的布局草稿，点击继续编辑或保存'
+          : '进入可视化布局编辑器';
     }
 
     const showSandbox = this.isSandboxAllowed() && !this.editMode;

@@ -753,6 +753,8 @@ interface OptimisticOverride {
   attributes?: Record<string, unknown>;
   /** Target state of the single currently in-flight command awaiting HA confirmation */
   inFlightTarget: string;
+  /** Canonical signature of the in-flight service call (domain/service/data/target) */
+  inFlightActionKey: string;
   inFlightServiceSettled: boolean;
   /** True when the visual optimistic overlay timed out while the command lock remains held */
   visualExpired: boolean;
@@ -1206,11 +1208,11 @@ export class Home3DCard extends HTMLElement {
         const inFlightLower = ov.inFlightTarget.toLowerCase();
         const desiredLower = ov.desiredTarget.toLowerCase();
         if (ov.inFlightServiceSettled && realLower === inFlightLower) {
-          if (desiredLower === inFlightLower) {
+          if (ov.pendingAction) {
+            followUpsToDispatch.push({ entityId, ov });
+          } else if (desiredLower === inFlightLower) {
             this.clearOptimisticOverride(entityId);
             overrideCleared = true;
-          } else if (ov.pendingAction) {
-            followUpsToDispatch.push({ entityId, ov });
           }
         }
       }
@@ -1640,6 +1642,9 @@ export class Home3DCard extends HTMLElement {
     window.removeEventListener('resize', this.onWindowResize);
     window.removeEventListener('scroll', this.onAncestorScroll, true);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.editMode = false;
+    this.activePopover = null;
+    this.museumReturnRef = null;
     this.heldPanModifiers.clear();
     this.heldNavCodeMap.clear();
     this.stopSnapshotPolling();
@@ -1941,6 +1946,9 @@ export class Home3DCard extends HTMLElement {
   }
 
   private onWindowBlur = (): void => {
+    this.editMode = false;
+    this.activePopover = null;
+    this.museumReturnRef = null;
     this.heldPanModifiers.clear();
     this.heldNavCodeMap.clear();
     this.engine?.setPanModifierActive(false);
@@ -2401,6 +2409,9 @@ export class Home3DCard extends HTMLElement {
     this.hud.setTooltip(null, true);
     this.hud.showSpeechBubble(null);
     this.hud.setShortcutsHelpOpen(false);
+    this.editMode = false;
+    this.activePopover = null;
+    this.museumReturnRef = null;
     this.heldPanModifiers.clear();
     this.heldNavCodeMap.clear();
     this.engine?.setPanModifierActive(false);
@@ -2894,12 +2905,41 @@ export class Home3DCard extends HTMLElement {
     }, OPTIMISTIC_TIMEOUT_MS);
   }
 
+  private static canonicalizeValue(value: unknown): unknown {
+    if (Array.isArray(value)) {
+      return value.map((item) => Home3DCard.canonicalizeValue(item));
+    }
+    if (value && typeof value === 'object') {
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+        const v = (value as Record<string, unknown>)[key];
+        if (v !== undefined) {
+          sorted[key] = Home3DCard.canonicalizeValue(v);
+        }
+      }
+      return sorted;
+    }
+    return value;
+  }
+
+  private static actionSignature(
+    action: Extract<ResolvedDeviceAction, { kind: 'service' }>,
+  ): string {
+    return JSON.stringify([
+      action.domain,
+      action.service,
+      Home3DCard.canonicalizeValue(action.serviceData ?? {}),
+      Home3DCard.canonicalizeValue(action.target ?? {}),
+    ]);
+  }
+
   private promoteQueuedFollowUp(entityId: string, ov: OptimisticOverride): void {
     const nextAction = ov.pendingAction;
     if (!nextAction) return;
     ov.pendingAction = null;
     ov.visualExpired = false;
     ov.inFlightTarget = ov.desiredTarget;
+    ov.inFlightActionKey = Home3DCard.actionSignature(nextAction);
     ov.inFlightServiceSettled = false;
     this.armOptimisticTimeout(entityId, ov);
     void this.dispatchOptimisticService(entityId, ov, nextAction);
@@ -2990,7 +3030,7 @@ export class Home3DCard extends HTMLElement {
       const inFlightLower = ov.inFlightTarget.toLowerCase();
       const desiredLower = ov.desiredTarget.toLowerCase();
 
-      if (ov.pendingAction && desiredLower !== inFlightLower) {
+      if (ov.pendingAction) {
         if (realLower === inFlightLower || ov.visualExpired) {
           this.promoteQueuedFollowUp(entityId, ov);
           return;
@@ -2998,14 +3038,10 @@ export class Home3DCard extends HTMLElement {
       } else if (realLower === inFlightLower && desiredLower === inFlightLower) {
         this.clearOptimisticOverride(entityId);
       } else if (ov.visualExpired) {
-        if (ov.pendingAction) {
-          this.promoteQueuedFollowUp(entityId, ov);
-          return;
-        }
         this.clearOptimisticOverride(entityId);
       }
 
-      if (!ov.visualExpired && !ov.pendingIsInlineSwitch && desiredLower === inFlightLower) {
+      if (!ov.visualExpired && !ov.pendingIsInlineSwitch && !ov.pendingAction && desiredLower === inFlightLower) {
         this.reportDeviceFeedback(`${ov.pendingDev.name} · 已${action.label}`, false);
       }
     } catch (err) {
@@ -3079,6 +3115,7 @@ export class Home3DCard extends HTMLElement {
     const prediction = this.computeOptimisticPrediction(action.domain, action.service, action.serviceData);
 
     if (prediction) {
+      const actionKey = Home3DCard.actionSignature(action);
       const existing = this.optimisticOverrides.get(dev.entity);
       if (existing) {
         // Coalesce latest user intent WITHOUT launching a concurrent competing command!
@@ -3091,7 +3128,8 @@ export class Home3DCard extends HTMLElement {
         existing.visualExpired = false;
         existing.pendingAction =
           !wasVisualExpired &&
-          prediction.targetState.toLowerCase() === existing.inFlightTarget.toLowerCase()
+          prediction.targetState.toLowerCase() === existing.inFlightTarget.toLowerCase() &&
+          actionKey === existing.inFlightActionKey
             ? null
             : action;
         this.armOptimisticTimeout(dev.entity, existing);
@@ -3109,6 +3147,7 @@ export class Home3DCard extends HTMLElement {
         state: prediction.state,
         attributes: prediction.attributes,
         inFlightTarget: prediction.targetState,
+        inFlightActionKey: actionKey,
         inFlightServiceSettled: false,
         visualExpired: false,
         desiredTarget: prediction.targetState,
