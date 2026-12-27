@@ -774,6 +774,9 @@ interface OptimisticOverride {
 const OPTIMISTIC_TIMEOUT_MS = 6000;
 
 export class Home3DCard extends HTMLElement {
+  private static readonly activeInstances = new Set<Home3DCard>();
+  private static activeShortcutOwner: Home3DCard | null = null;
+
   private readonly shadow: ShadowRoot;
   private readonly rootEl: HTMLDivElement;
   private readonly stageEl: HTMLDivElement;
@@ -810,6 +813,7 @@ export class Home3DCard extends HTMLElement {
   private activePopover: { ref: InteractiveRef; x: number; y: number } | null = null;
   private museumReturnRef: InteractiveRef | null = null;
   private readonly inFlightEntities = new Set<string>();
+  private readonly entityServiceQueues = new Map<string, Promise<void>>();
   private cmdSeqCounter = 0;
   private readonly latestEntityCmdSeq = new Map<string, number>();
 
@@ -913,8 +917,17 @@ export class Home3DCard extends HTMLElement {
           ...(config?.theme_mode ? { theme_mode: config.theme_mode } : {}),
         };
 
-    const prevKey = this.baseConfig ? this.draftKeyFor(this.baseConfig) : null;
-    const nextKey = this.draftKeyFor(merged);
+    const prevKey = this.baseConfig ? this.draftKeyFor(this.storedCardIdentity) : null;
+    const nextIdentity: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>> = {
+      layout_id:
+        typeof config?.layout_id === 'string' && config.layout_id.trim()
+          ? config.layout_id
+          : undefined,
+      title:
+        typeof config?.title === 'string' && config.title.trim() ? config.title : undefined,
+      rooms: hasValidRooms ? cloneConfig(merged).rooms : [],
+    };
+    const nextKey = this.draftKeyFor(nextIdentity);
     if (prevKey !== nextKey) {
       this.undoStack = [];
       this.redoStack = [];
@@ -924,20 +937,15 @@ export class Home3DCard extends HTMLElement {
 
     this.baseConfig = cloneConfig(merged);
     this.baseFingerprint = configFingerprint(merged);
-    this.storedCardIdentity = {
-      layout_id:
-        typeof config?.layout_id === 'string' && config.layout_id.trim()
-          ? config.layout_id
-          : undefined,
-      title:
-        typeof config?.title === 'string' && config.title.trim() ? config.title : undefined,
-      rooms: hasValidRooms ? cloneConfig(merged).rooms : [],
-    };
+    this.storedCardIdentity = nextIdentity;
     this.storedBaseFingerprint = configFingerprint((config ?? {}) as Partial<Home3DCardConfig>);
     this.editRevision = 0;
 
-    // P0-3 & P0-8: Never load local drafts in readonly mode; detect stale baseFingerprint mismatch!
-    const draftEnv = requestedReadOnly ? null : this.loadDraftEnvelope(merged);
+    // P0-3 & P0-8: Never load local drafts in readonly mode or for ambiguous twin cards; detect stale baseFingerprint!
+    const draftEnv =
+      requestedReadOnly || this.isDraftKeyAmbiguous(nextKey)
+        ? null
+        : this.loadDraftEnvelope(nextIdentity);
     let appliedDraft = false;
     let conflictingDraft: DraftEnvelope | null = null;
 
@@ -947,7 +955,7 @@ export class Home3DCard extends HTMLElement {
           this.workingConfig = cloneConfig(draftEnv.config);
           appliedDraft = true;
         } else {
-          this.clearDraftFor(merged);
+          this.clearDraftFor(nextIdentity);
           this.workingConfig = cloneConfig(merged);
         }
       } else {
@@ -1586,6 +1594,9 @@ export class Home3DCard extends HTMLElement {
     }
     this.configureSnapshotPolling();
 
+    Home3DCard.activeInstances.add(this);
+    this.addEventListener('pointerdown', this.onCardActivate, true);
+    this.addEventListener('focusin', this.onCardActivate, true);
     window.addEventListener('keydown', this.onKeyDown, true);
     window.addEventListener('keyup', this.onKeyUp, true);
     window.addEventListener('blur', this.onWindowBlur);
@@ -1594,6 +1605,12 @@ export class Home3DCard extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    Home3DCard.activeInstances.delete(this);
+    if (Home3DCard.activeShortcutOwner === this) {
+      Home3DCard.activeShortcutOwner = null;
+    }
+    this.removeEventListener('pointerdown', this.onCardActivate, true);
+    this.removeEventListener('focusin', this.onCardActivate, true);
     window.removeEventListener('keydown', this.onKeyDown, true);
     window.removeEventListener('keyup', this.onKeyUp, true);
     window.removeEventListener('blur', this.onWindowBlur);
@@ -1844,10 +1861,36 @@ export class Home3DCard extends HTMLElement {
     return false;
   }
 
+  private readonly onCardActivate = (): void => {
+    Home3DCard.activeShortcutOwner = this;
+  };
+
   private isCardVisibleForShortcuts(): boolean {
     if (document.hidden || !this.interactiveEnabled || !this.isConnected) return false;
     const rect = this.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
+  }
+
+  private ownsKeyboardShortcuts(ev: KeyboardEvent): boolean {
+    if (!this.isCardVisibleForShortcuts()) return false;
+    if (
+      this.hud?.isConfirmDialogOpen() ||
+      this.hud?.isShortcutsHelpOpen() ||
+      this.hud?.isMuseumOpen()
+    ) {
+      return true;
+    }
+    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+    if (path.includes(this) || this.shadow.activeElement !== null) {
+      Home3DCard.activeShortcutOwner = this;
+      return true;
+    }
+    let visibleCount = 0;
+    for (const inst of Home3DCard.activeInstances) {
+      if (inst.isCardVisibleForShortcuts()) visibleCount++;
+    }
+    if (visibleCount <= 1) return true;
+    return Home3DCard.activeShortcutOwner === this;
   }
 
   private mapToNavKey(ev: KeyboardEvent): NavKey | null {
@@ -1908,7 +1951,7 @@ export class Home3DCard extends HTMLElement {
   };
 
   private onKeyDown = (ev: KeyboardEvent): void => {
-    if (!this.isCardVisibleForShortcuts()) return;
+    if (ev.defaultPrevented || !this.ownsKeyboardShortcuts(ev)) return;
 
     // 1. Preserve Cmd/Ctrl+Z & Cmd/Ctrl+Shift+Z / Ctrl+Y undo/redo in edit mode
     if (ev.metaKey || ev.ctrlKey) {
@@ -2525,7 +2568,7 @@ export class Home3DCard extends HTMLElement {
     const frozenPathname = window.location.pathname;
     const frozenSnapshot = cloneConfig(this.workingConfig);
     const frozenRevision = this.editRevision;
-    const frozenDraftKey = this.draftKeyFor(this.baseConfig);
+    const frozenDraftKey = this.draftKey();
     const frozenIdentity: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>> = {
       layout_id: this.storedCardIdentity.layout_id,
       title: this.storedCardIdentity.title,
@@ -2595,7 +2638,7 @@ export class Home3DCard extends HTMLElement {
       });
 
       // P0-2: Update baseConfig ONLY if this card instance is still showing the same card!
-      const stillSameCard = Boolean(this.baseConfig && this.draftKeyFor(this.baseConfig) === frozenDraftKey);
+      const stillSameCard = Boolean(this.baseConfig && this.draftKey() === frozenDraftKey);
       if (!stillSameCard) {
         try {
           localStorage.removeItem(frozenDraftKey);
@@ -2613,6 +2656,15 @@ export class Home3DCard extends HTMLElement {
         rooms: cloneConfig(frozenSnapshot).rooms,
       };
       this.storedBaseFingerprint = configFingerprint(nextCard);
+
+      // Remove pre-save draft key in case storedCardIdentity changed (e.g. minimal card saved first rooms)
+      if (frozenDraftKey !== this.draftKey()) {
+        try {
+          localStorage.removeItem(frozenDraftKey);
+        } catch {
+          // Ignore unavailable storage
+        }
+      }
 
       // Only clear draft if no newer edits happened while the save request was in flight!
       if (this.editRevision === frozenRevision) {
@@ -2785,6 +2837,38 @@ export class Home3DCard extends HTMLElement {
     void this.dispatchOptimisticService(entityId, ov, nextAction);
   }
 
+  /** Serializes HA service calls per entity across device controls and quick actions so newer intents never race older calls. */
+  private runSerializedOnEntities(
+    entityIds: string[],
+    task: () => Promise<void>,
+  ): Promise<void> {
+    const unique = Array.from(new Set(entityIds.filter(Boolean)));
+    const prevs = unique
+      .map((id) => this.entityServiceQueues.get(id))
+      .filter((p): p is Promise<void> => Boolean(p));
+    const run = (async () => {
+      if (prevs.length > 0) {
+        await Promise.allSettled(prevs);
+      }
+      await task();
+    })();
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    for (const id of unique) {
+      this.entityServiceQueues.set(id, settled);
+    }
+    void settled.then(() => {
+      for (const id of unique) {
+        if (this.entityServiceQueues.get(id) === settled) {
+          this.entityServiceQueues.delete(id);
+        }
+      }
+    });
+    return run;
+  }
+
   private async dispatchOptimisticService(
     entityId: string,
     ov: OptimisticOverride,
@@ -2795,12 +2879,15 @@ export class Home3DCard extends HTMLElement {
     this.latestEntityCmdSeq.set(entityId, cmdSeq);
 
     try {
-      await this._hass.callService(
-        action.domain,
-        action.service,
-        action.serviceData ?? {},
-        action.target ?? {},
-      );
+      await this.runSerializedOnEntities([entityId], async () => {
+        if (!this._hass) return;
+        await this._hass.callService(
+          action.domain,
+          action.service,
+          action.serviceData ?? {},
+          action.target ?? {},
+        );
+      });
       if (this.optimisticOverrides.get(entityId) !== ov) return;
       if (this.latestEntityCmdSeq.get(entityId) !== cmdSeq) return;
 
@@ -2957,12 +3044,15 @@ export class Home3DCard extends HTMLElement {
     this.refreshActivePopover();
 
     try {
-      await this._hass.callService(
-        action.domain,
-        action.service,
-        action.serviceData ?? {},
-        action.target ?? {},
-      );
+      await this.runSerializedOnEntities([dev.entity], async () => {
+        if (!this._hass) return;
+        await this._hass.callService(
+          action.domain,
+          action.service,
+          action.serviceData ?? {},
+          action.target ?? {},
+        );
+      });
       if (!isInlineSwitch) {
         this.reportDeviceFeedback(`${dev.name} · 已${action.label}`, false);
       }
@@ -2986,8 +3076,17 @@ export class Home3DCard extends HTMLElement {
     const [domain, service] = qa.service.split('.');
     if (!domain || !service) return;
 
-    const lockKey = typeof qa.target?.entity_id === 'string' ? qa.target.entity_id : qa.service;
-    if (this.inFlightEntities.has(lockKey)) return;
+    const extractEntityIds = (raw: unknown): string[] =>
+      Array.isArray(raw)
+        ? raw.filter((e): e is string => typeof e === 'string' && e.length > 0)
+        : typeof raw === 'string' && raw.length > 0
+          ? [raw]
+          : [];
+    const targetEntities = Array.from(
+      new Set([...extractEntityIds(qa.target?.entity_id), ...extractEntityIds(qa.data?.entity_id)]),
+    );
+    const lockKeys = targetEntities.length > 0 ? targetEntities : [qa.service];
+    if (lockKeys.some((k) => this.inFlightEntities.has(k))) return;
 
     if (qa.confirm && this.hud) {
       const ok = await this.hud.confirmAction({
@@ -2996,12 +3095,34 @@ export class Home3DCard extends HTMLElement {
         confirmLabel: '确认执行',
       });
       if (!ok) return;
+      if (lockKeys.some((k) => this.inFlightEntities.has(k))) return;
     }
 
-    this.inFlightEntities.add(lockKey);
+    // Supersede any queued/older optimistic override on targeted entities and serialize behind in-flight calls
+    let clearedAnyOptimistic = false;
+    for (const eid of targetEntities) {
+      this.latestEntityCmdSeq.set(eid, ++this.cmdSeqCounter);
+      if (this.optimisticOverrides.has(eid)) {
+        this.clearOptimisticOverride(eid);
+        clearedAnyOptimistic = true;
+      }
+    }
+    if (clearedAnyOptimistic) {
+      const eff = this.getEffectiveHass();
+      if (eff) {
+        this.engine?.setHass(eff);
+        this.hud?.setHass(eff);
+        this.refreshActivePopover();
+      }
+    }
+
+    for (const k of lockKeys) this.inFlightEntities.add(k);
     this.hud?.setBusyEntities(this.inFlightEntities);
     try {
-      await this._hass.callService(domain, service, qa.data ?? {}, qa.target ?? {});
+      await this.runSerializedOnEntities(lockKeys, async () => {
+        if (!this._hass) return;
+        await this._hass.callService(domain, service, qa.data ?? {}, qa.target ?? {});
+      });
       this.hud?.showToast(`已执行：${qa.label}`);
     } catch (err) {
       const msg =
@@ -3010,7 +3131,7 @@ export class Home3DCard extends HTMLElement {
           : '指令执行失败';
       this.hud?.showToast(`${qa.label} 失败：${msg}`);
     } finally {
-      this.inFlightEntities.delete(lockKey);
+      for (const k of lockKeys) this.inFlightEntities.delete(k);
       this.hud?.setBusyEntities(this.inFlightEntities);
     }
   }
@@ -3026,19 +3147,45 @@ export class Home3DCard extends HTMLElement {
     );
   }
 
-  private draftKeyFor(cfg: Pick<Home3DCardConfig, 'layout_id' | 'title'>): string {
+  private draftKeyFor(
+    cfg: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>>,
+  ): string {
     const route = typeof window !== 'undefined' ? window.location.pathname : '/';
-    const cardId = cfg.layout_id || cfg.title || 'default';
-    return `${DRAFT_STORAGE_PREFIX}${route}:${cardId}`;
+    if (cfg.layout_id) {
+      return `${DRAFT_STORAGE_PREFIX}${route}:id:${cfg.layout_id}`;
+    }
+    const titlePart = cfg.title || 'default';
+    const roomSig =
+      Array.isArray(cfg.rooms) && cfg.rooms.length > 0
+        ? [...cfg.rooms]
+            .map((r) => r.id)
+            .sort()
+            .join(',')
+        : 'empty';
+    return `${DRAFT_STORAGE_PREFIX}${route}:title:${titlePart}:rooms:${roomSig}`;
   }
 
   private draftKey(): string {
-    return this.draftKeyFor(this.baseConfig ?? { title: 'default' });
+    return this.draftKeyFor(this.storedCardIdentity);
   }
 
-  private loadDraftEnvelope(cfg: Pick<Home3DCardConfig, 'layout_id' | 'title'>): DraftEnvelope | null {
+  /** Returns true when another connected card on this route shares the exact same draft storage key. */
+  private isDraftKeyAmbiguous(candidateKey = this.draftKey()): boolean {
+    for (const inst of Home3DCard.activeInstances) {
+      if (inst !== this && inst.isConnected && inst.baseConfig && inst.draftKey() === candidateKey) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private loadDraftEnvelope(
+    cfg: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>>,
+  ): DraftEnvelope | null {
+    const key = this.draftKeyFor(cfg);
+    if (this.isDraftKeyAmbiguous(key)) return null;
     try {
-      const raw = localStorage.getItem(this.draftKeyFor(cfg));
+      const raw = localStorage.getItem(key);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as DraftEnvelope;
       if (parsed && parsed.version === 2 && parsed.config && typeof parsed.baseFingerprint === 'string') {
@@ -3052,6 +3199,7 @@ export class Home3DCard extends HTMLElement {
 
   private saveDraftEnvelope(): boolean {
     if (!this.workingConfig || this.isReadOnly()) return false;
+    if (this.isDraftKeyAmbiguous()) return false;
     const envelope: DraftEnvelope = {
       version: 2,
       baseFingerprint: this.baseFingerprint,
@@ -3067,15 +3215,20 @@ export class Home3DCard extends HTMLElement {
     }
   }
 
-  private clearDraftFor(cfg: Pick<Home3DCardConfig, 'layout_id' | 'title'>): void {
+  private clearDraftFor(
+    cfg: Partial<Pick<Home3DCardConfig, 'layout_id' | 'title' | 'rooms'>>,
+  ): void {
+    const key = this.draftKeyFor(cfg);
+    if (this.isDraftKeyAmbiguous(key)) return;
     try {
-      localStorage.removeItem(this.draftKeyFor(cfg));
+      localStorage.removeItem(key);
     } catch {
       // Ignore unavailable storage
     }
   }
 
   private clearDraft(): void {
+    if (this.isDraftKeyAmbiguous()) return;
     try {
       localStorage.removeItem(this.draftKey());
     } catch {

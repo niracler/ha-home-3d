@@ -168,17 +168,11 @@ export function toYaml(value: unknown, indent = 0): string {
     return Number.isFinite(value as number) || typeof value === 'boolean' ? String(value) : 'null';
   }
   if (typeof value === 'string') {
-    const unsafe =
-      value === '' ||
-      /[\r\n\t\0]/.test(value) ||
-      /^\s|\s$/.test(value) ||
-      /^[-?:,[\]{}#&*!|>'"%@`~]/.test(value) ||
-      /[:#[\]{},&*!?|<>=%@`'"\\]/.test(value) ||
-      /^(true|false|null|yes|no|on|off|y|n|~|[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?)$/i.test(value);
-    if (unsafe) {
-      return JSON.stringify(value);
-    }
-    return value;
+    // Always double-quote strings via JSON.stringify so YAML 1.1/1.2 scalars
+    // (0xFF, .inf, .nan, yes/no/on/off, dates, timestamps, leading symbols) round-trip losslessly.
+    return JSON.stringify(value)
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
   }
   if (Array.isArray(value)) {
     if (value.length === 0) return '[]';
