@@ -54,6 +54,8 @@ export interface DeviceSyncResult {
   animating: boolean;
   /** True when any shadow-casting door moved this step */
   doorsMoved: boolean;
+  /** True when any shadow-casting dynamic mesh (door or moving/parking vacuum) changed pose this step */
+  shadowsMoved: boolean;
 }
 
 interface StagePalette {
@@ -685,7 +687,12 @@ export class SceneLighting {
     }
 
     let anyVacuumActive = false;
+    let shadowsMoved = doorsMoved;
     for (const handle of handles.deviceHandles.values()) {
+      const isVacuum = handle.config.kind === 'vacuum';
+      const prevX = isVacuum ? handle.root.position.x : 0;
+      const prevZ = isVacuum ? handle.root.position.z : 0;
+      const prevRotY = isVacuum ? handle.root.rotation.y : 0;
       const devAnimating = this.syncOneDevice(
         handle,
         handles,
@@ -695,9 +702,18 @@ export class SceneLighting {
         stepDt,
         config ?? null,
       );
+      if (isVacuum) {
+        if (
+          Math.abs(handle.root.position.x - prevX) > 1e-4 ||
+          Math.abs(handle.root.position.z - prevZ) > 1e-4 ||
+          Math.abs(handle.root.rotation.y - prevRotY) > 1e-3
+        ) {
+          shadowsMoved = true;
+        }
+      }
       if (devAnimating) {
         animating = true;
-        if (handle.config.kind === 'vacuum') {
+        if (isVacuum) {
           anyVacuumActive = true;
         }
       }
@@ -741,7 +757,7 @@ export class SceneLighting {
       this.syncResidentAvatar(handles.avatarHandle, config, states, atmo.hour, elapsedSec);
     }
 
-    return { animating, doorsMoved };
+    return { animating, doorsMoved, shadowsMoved };
   }
 
   private getVacuumState(devId: string): VacuumRuntimeState {

@@ -757,6 +757,9 @@ export function getDakimakuraTexture(customUrl?: string, onLoad?: () => void): T
     };
     img.onerror = () => {
       entry.pendingCallbacks.length = 0;
+      if (dakiUrlCache.get(trimmed) === entry) {
+        dakiUrlCache.delete(trimmed);
+      }
     };
     img.src = trimmed;
     return tex;
@@ -1327,6 +1330,9 @@ export function getPosterTexture(
     };
     img.onerror = () => {
       entry.pendingCallbacks.length = 0;
+      if (posterUrlCache.get(trimmed) === entry) {
+        posterUrlCache.delete(trimmed);
+      }
     };
     img.src = trimmed;
     return tex;

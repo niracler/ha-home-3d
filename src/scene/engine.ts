@@ -1182,7 +1182,7 @@ export class DollhouseEngine {
         0.016,
         this.config,
       );
-      if (sync.doorsMoved) this.renderer.shadowMap.needsUpdate = true;
+      if (sync.doorsMoved || sync.shadowsMoved) this.renderer.shadowMap.needsUpdate = true;
     }
     this.requestRender(250);
   }
@@ -2864,7 +2864,7 @@ export class DollhouseEngine {
         this.config,
       );
       if (sync.animating) keepRunning = true;
-      if (sync.doorsMoved) this.renderer.shadowMap.needsUpdate = true;
+      if (sync.doorsMoved || sync.shadowsMoved) this.renderer.shadowMap.needsUpdate = true;
     }
 
     this.renderer.render(this.scene, this.activeCamera);
