@@ -752,9 +752,26 @@ export class SceneLighting {
       }
     }
 
-    // Sync minimalist resident status figurine
+    // Sync minimalist resident status figurine and invalidate cached shadows on visibility/pose changes
     if (handles.avatarHandle && config) {
-      this.syncResidentAvatar(handles.avatarHandle, config, states, atmo.hour, elapsedSec);
+      const av = handles.avatarHandle;
+      const prevVis = av.root.visible;
+      const prevX = av.root.position.x;
+      const prevY = av.root.position.y;
+      const prevZ = av.root.position.z;
+      const prevRotY = av.root.rotation.y;
+      const prevBodyRotX = av.bodyMesh.rotation.x;
+      this.syncResidentAvatar(av, config, states, atmo.hour, elapsedSec);
+      if (
+        av.root.visible !== prevVis ||
+        Math.abs(av.root.position.x - prevX) > 1e-4 ||
+        Math.abs(av.root.position.y - prevY) > 1e-4 ||
+        Math.abs(av.root.position.z - prevZ) > 1e-4 ||
+        Math.abs(av.root.rotation.y - prevRotY) > 1e-3 ||
+        Math.abs(av.bodyMesh.rotation.x - prevBodyRotX) > 1e-3
+      ) {
+        shadowsMoved = true;
+      }
     }
 
     return { animating, doorsMoved, shadowsMoved };
