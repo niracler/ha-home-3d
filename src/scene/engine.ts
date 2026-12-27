@@ -104,18 +104,37 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** Smooth architectural S-curve (zero jerk at onset, velvety deceleration onto rest). */
-function easeInOutCubic(t: number): number {
-  const u = THREE.MathUtils.clamp(t, 0, 1);
-  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+/** Critically-damped spring (Game Programming Gems 4 / Apple & camera-controls smoothDamp): C1-continuous, zero overshoot. */
+function smoothDampScalar(
+  current: number,
+  target: number,
+  velocity: number,
+  smoothTime: number,
+  dt: number,
+): { value: number; velocity: number } {
+  const st = Math.max(0.0001, smoothTime);
+  const omega = 2 / st;
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+  const change = current - target;
+  const temp = (velocity + omega * change) * dt;
+  let nextVel = (velocity - omega * temp) * exp;
+  let nextVal = target + (change + temp) * exp;
+  // Prevent tiny asymptotic overshooting around target
+  if ((target - current > 0) === (nextVal > target)) {
+    nextVal = target;
+    nextVel = 0;
+  }
+  return { value: nextVal, velocity: nextVel };
 }
 
 const INTERACTIVE_SMOOTH_3D = 0.14;
 const INTERACTIVE_SMOOTH_2D = 0.12;
-const WALL_CUTAWAY_DURATION_SEC = 0.42;
-/** Polar angle thresholds (rad from vertical): high ~74° Heyanpo Overview keeps ALL walls standing; tilting below ~58° activates outer-wall cutaway. */
-const OUTER_CUTAWAY_POLAR_ENTER = 0.56;
-const OUTER_CUTAWAY_POLAR_EXIT = 0.48;
+/** Velvety critically-damped wall cutaway spring matched 1:1 with camera glide (~1.1s calm travel, zero flash). */
+const WALL_CUTAWAY_SMOOTH_TIME = 0.36;
+/** Polar angle thresholds (rad from vertical): high ~74° Overview keeps ALL walls standing; tilting below ~57° activates outer-wall cutaway. */
+const OUTER_CUTAWAY_POLAR_ENTER = 0.58;
+const OUTER_CUTAWAY_POLAR_EXIT = 0.44;
 
 const TOUCH_INTERACTION_DPR = 1.15;
 const DPR_RESTORE_DELAY_MS = 180;
@@ -154,10 +173,8 @@ export class DollhouseEngine {
   private readonly wallShadowCasters = new Map<string, THREE.Mesh[]>();
   private readonly wallShadowOn = new Map<string, boolean>();
   private readonly wallCutawayTargetLow = new Set<string>();
-  private readonly wallCutawayAnims = new Map<
-    string,
-    { from: number; to: number; elapsed: number; duration: number }
-  >();
+  private readonly wallCutawayVel = new Map<string, number>();
+  private readonly tmpSpherical = new THREE.Spherical();
   private outerCutawayPitchActive = false;
   private glideSmoothUntil = 0;
   private config: Home3DCardConfig | null = null;
@@ -889,7 +906,7 @@ export class DollhouseEngine {
     this.wallShadowCasters.clear();
     this.wallShadowOn.clear();
     this.wallCutawayTargetLow.clear();
-    this.wallCutawayAnims.clear();
+    this.wallCutawayVel.clear();
     this.outerCutawayPitchActive = false;
     for (const wall of this.handles.wallCutaways) {
       for (const mesh of wall.upperSolidMeshes) {
@@ -985,22 +1002,27 @@ export class DollhouseEngine {
   }
 
   /**
-   * Heyanpo-inspired minimalist exterior-only GPU cutaway with smooth cubic S-curve motion:
-   * - 2D mode or high bird's-eye Overview (`polar < 0.48..0.56 rad`): EVERY wall stands full height.
-   * - Oblique 3D tilt or single-room focus (`polar > 0.56 rad`): ONLY near-side outer walls facing the camera
-   *   glide smoothly down along their horizontal GPU `clipPlane` (`easeInOutCubic` over 420ms); all interior
-   *   partitions stay 100% solid & full-height to preserve cozy architectural room volume, doors, and lamps.
+   * Heyanpo-inspired minimalist exterior-only GPU cutaway with critically-damped architectural spring:
+   * - 2D mode or high bird's-eye Overview (`polar < 0.44..0.58 rad`): EVERY wall stands full height.
+   * - Programmatic transitions (`focusRoom` / `rotateOrbitQuarter`): previews the destination camera pose at `t = 0`
+   *   so all affected outer walls glide smoothly TOGETHER in choreographed unison with the camera crane (~820ms),
+   *   instead of waiting mid-flight and flashing down abruptly one by one.
+   * - Manual 3D orbit/tilt: uses live camera angle with wide hysteresis and C1-continuous critically-damped spring
+   *   (`smoothTime = 0.24s`) so walls glide like a calm architectural model and never blink or chatter.
    * Returns `true` while any outer wall is actively animating.
    */
   private updateWallCutaways(dt: number, instant = false): boolean {
     if (!this.handles || this.handles.wallCutaways.length === 0) return false;
 
     const is2D = this.viewMode === '2d';
-    const polarAngle = this.perspControls.polarAngle;
+    const useDestinationPose = !is2D && !this.controlsDragging && this.glideSmoothUntil > 0;
+    this.perspControls.getSpherical(this.tmpSpherical, useDestinationPose);
+    const polarAngle = this.tmpSpherical.phi;
+
     if (is2D) {
       this.outerCutawayPitchActive = false;
       this.wallCutawayTargetLow.clear();
-    } else if (instant) {
+    } else if (instant || useDestinationPose) {
       this.outerCutawayPitchActive = polarAngle > (OUTER_CUTAWAY_POLAR_ENTER + OUTER_CUTAWAY_POLAR_EXIT) * 0.5;
     } else if (this.outerCutawayPitchActive) {
       if (polarAngle < OUTER_CUTAWAY_POLAR_EXIT) {
@@ -1010,11 +1032,10 @@ export class DollhouseEngine {
       this.outerCutawayPitchActive = true;
     }
 
-    const camX = this.perspCamera.position.x;
-    const camZ = this.perspCamera.position.z;
-    this.perspControls.getTarget(this.tmpVec);
-    const horizDx = camX - this.tmpVec.x;
-    const horizDz = camZ - this.tmpVec.z;
+    this.perspControls.getPosition(this.tmpVec2, useDestinationPose);
+    this.perspControls.getTarget(this.tmpVec, useDestinationPose);
+    const horizDx = this.tmpVec2.x - this.tmpVec.x;
+    const horizDz = this.tmpVec2.z - this.tmpVec.z;
     const horizDist = Math.hypot(horizDx, horizDz);
     const toCamDirX = horizDist > 1e-4 ? horizDx / horizDist : 0;
     const toCamDirZ = horizDist > 1e-4 ? horizDz / horizDist : 1;
@@ -1028,7 +1049,8 @@ export class DollhouseEngine {
       if (!is2D && this.outerCutawayPitchActive && horizDist > 0.35) {
         const wasLow = this.wallCutawayTargetLow.has(wall.id);
         const dotOut = wall.normalX * toCamDirX + wall.normalZ * toCamDirZ;
-        const shouldLower = instant ? dotOut > 0.16 : wasLow ? dotOut > 0.1 : dotOut > 0.24;
+        const shouldLower =
+          instant || useDestinationPose ? dotOut > 0.16 : wasLow ? dotOut > 0.06 : dotOut > 0.28;
         if (shouldLower) {
           this.wallCutawayTargetLow.add(wall.id);
           targetOpen = 0;
@@ -1041,39 +1063,28 @@ export class DollhouseEngine {
 
       const prevOpen = wall.currentOpen;
       if (snap) {
-        this.wallCutawayAnims.delete(wall.id);
+        this.wallCutawayVel.set(wall.id, 0);
         wall.currentOpen = targetOpen;
       } else {
-        let anim = this.wallCutawayAnims.get(wall.id);
-        if (!anim && Math.abs(targetOpen - wall.currentOpen) > 1e-3) {
-          const travel = Math.abs(targetOpen - wall.currentOpen);
-          anim = {
-            from: wall.currentOpen,
-            to: targetOpen,
-            elapsed: 0,
-            duration: Math.max(0.18, travel * WALL_CUTAWAY_DURATION_SEC),
-          };
-          this.wallCutawayAnims.set(wall.id, anim);
-        } else if (anim && anim.to !== targetOpen) {
-          const travel = Math.abs(targetOpen - wall.currentOpen);
-          anim = {
-            from: wall.currentOpen,
-            to: targetOpen,
-            elapsed: 0,
-            duration: Math.max(0.18, travel * WALL_CUTAWAY_DURATION_SEC),
-          };
-          this.wallCutawayAnims.set(wall.id, anim);
-        }
-
-        if (anim) {
-          anim.elapsed += dt;
-          const u = Math.min(1, anim.elapsed / anim.duration);
-          if (u >= 1) {
-            wall.currentOpen = anim.to;
-            this.wallCutawayAnims.delete(wall.id);
-          } else {
-            wall.currentOpen = THREE.MathUtils.lerp(anim.from, anim.to, easeInOutCubic(u));
+        const curVel = this.wallCutawayVel.get(wall.id) ?? 0;
+        if (Math.abs(targetOpen - wall.currentOpen) < 0.0025 && Math.abs(curVel) < 0.01) {
+          wall.currentOpen = targetOpen;
+          this.wallCutawayVel.set(wall.id, 0);
+        } else {
+          const next = smoothDampScalar(
+            wall.currentOpen,
+            targetOpen,
+            curVel,
+            WALL_CUTAWAY_SMOOTH_TIME,
+            Math.max(dt, 1 / 120),
+          );
+          wall.currentOpen = next.value;
+          this.wallCutawayVel.set(wall.id, next.velocity);
+          if (Math.abs(targetOpen - next.value) >= 0.0025 || Math.abs(next.velocity) >= 0.01) {
             animating = true;
+          } else {
+            wall.currentOpen = targetOpen;
+            this.wallCutawayVel.set(wall.id, 0);
           }
         }
       }
@@ -1297,7 +1308,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 1050 : 0);
+    this.requestRender(shouldAnimate ? 1400 : 0);
   }
 
   /** Smoothly focuses & zooms onto a specific interactive furniture/device/sprite item (`F` key or double-click). */
@@ -1361,7 +1372,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 1050 : 0);
+    this.requestRender(shouldAnimate ? 1400 : 0);
   }
 
   /**
@@ -1519,7 +1530,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 1050 : 0);
+    this.requestRender(shouldAnimate ? 1400 : 0);
   }
 
   /** Triggers a 600ms Q-elastic spring hop & tail wiggle on a collectible furniture item (respects reduced-motion). */
@@ -1820,7 +1831,7 @@ export class DollhouseEngine {
     this.clearHover();
     if (shouldAnimate) {
       this.beginInteraction();
-      this.beginCameraGlide(0.32, 980);
+      this.beginCameraGlide(0.34, 1300);
     }
 
     const w = Math.max(1, this.container.clientWidth);
@@ -1989,7 +2000,7 @@ export class DollhouseEngine {
       this.syncAdaptiveFov();
       this.updateWallCutaways(0, true);
     }
-    this.requestRender(shouldAnimate ? 1050 : 0);
+    this.requestRender(shouldAnimate ? 1400 : 0);
   }
 
   private getCenter(): THREE.Vector3 {
