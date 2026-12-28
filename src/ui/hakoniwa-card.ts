@@ -248,6 +248,7 @@ export class HakoniwaCardElement extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('keydown', this.onKeyDown);
+    this._busyEntities = this.serviceQueue.getBusyEntities();
     if (this._config && !this._configError && !this.engine && this.hasUpdated) {
       this.mountEngine();
     }

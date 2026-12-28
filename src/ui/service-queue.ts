@@ -41,6 +41,10 @@ export class EntityServiceQueue {
     return this.activeEntities.has(entityId);
   }
 
+  getBusyEntities(): ReadonlySet<string> {
+    return new Set(this.activeEntities);
+  }
+
   enqueue(command: ServiceCallCommand, caller: ServiceCaller): Promise<void> {
     if (!this.activeEntities.has(command.entityId)) {
       return this.runCommand(command, caller);

@@ -23,6 +23,7 @@ test('EntityServiceQueue serializes per-entity commands and coalesces rapid supe
   );
 
   assert.equal(queue.isBusy('light.a'), true);
+  assert.deepEqual([...queue.getBusyEntities()], ['light.a']);
 
   // Two rapid taps while first command is in flight: middle command should be superseded by latest
   const p2 = queue.enqueue(
@@ -54,6 +55,7 @@ test('EntityServiceQueue serializes per-entity commands and coalesces rapid supe
 
   assert.deepEqual(executed, ['start:turn_on', 'other:turn_off', 'end:turn_on', 'ran:turn_on:120']);
   assert.equal(queue.isBusy('light.a'), false);
+  assert.equal(queue.getBusyEntities().size, 0);
   assert.ok(busySnapshots.includes(2));
   assert.equal(busySnapshots[busySnapshots.length - 1], 0);
 });
