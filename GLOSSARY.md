@@ -31,3 +31,11 @@ _Avoid_: Device kind, Device role, Widget
 **Environment（景箱环境）**:
 The global external inputs—sun position, weather, and resident presence—that drive lighting, atmosphere, and occupancy across an entire **Diorama**.
 _Avoid_: Weather widget, Status bar
+
+**Viewport Mode（视图模式）**:
+The two viewing projections of a **Diorama**: an interactive `3D` perspective orbit view and a top-down `2D` orthographic floorplan view.
+_Avoid_: Camera mode, Perspective/Ortho
+
+**Wall Cutaway（外墙剖切）**:
+The mechanism that slices camera-facing exterior walls down to baseboard height with solid cross-section caps in low-angle `3D` views while restoring full walls in high overview and `2D` views.
+_Avoid_: Wall hide, Clip plane
