@@ -5,6 +5,7 @@ import { findSceneNodeByName } from '../src/scene/engine.ts';
 import {
   DOUBLE_TAP_MAX_DISTANCE_PX,
   DOUBLE_TAP_MAX_INTERVAL_MS,
+  SINGLE_TAP_DISAMBIGUATION_MS,
   isDoubleTapMatch,
   shouldDelaySingleTapForDisambiguation,
 } from '../src/scene/gestures.ts';
@@ -36,6 +37,8 @@ test('shouldDelaySingleTapForDisambiguation delays only direct-power IoT taps in
 });
 
 test('isDoubleTapMatch validates target identity, interval, and pointer proximity', () => {
+  // Single-tap dispatch must never fire inside the accepted double-tap window.
+  assert.ok(SINGLE_TAP_DISAMBIGUATION_MS >= DOUBLE_TAP_MAX_INTERVAL_MS);
   const first = { x: 120, y: 200, timeMs: 1000, targetId: 'lamp' };
   assert.equal(
     isDoubleTapMatch(first, {

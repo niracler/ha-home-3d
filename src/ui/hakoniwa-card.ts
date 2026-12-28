@@ -172,7 +172,14 @@ export class HakoniwaCardElement extends LitElement {
   });
   private readonly optimisticOverrides = new Map<
     string,
-    { snapshot: EntityStateSnapshot; token: number; timer: number; settled: boolean }
+    {
+      snapshot: EntityStateSnapshot;
+      token: number;
+      timer: number;
+      settled: boolean;
+      exactState: boolean;
+      patchedAttributes?: Record<string, unknown>;
+    }
   >();
   private readonly latestIntentTokenByEntity = new Map<string, number>();
   private readonly sliderThrottles = new Map<string, SliderThrottleEntry>();
@@ -655,7 +662,13 @@ export class HakoniwaCardElement extends LitElement {
         changed = true;
         continue;
       }
-      if (entry.settled && doesRealStateMatchOptimistic(real, entry.snapshot)) {
+      if (
+        entry.settled &&
+        doesRealStateMatchOptimistic(real, entry.snapshot, {
+          exactState: entry.exactState,
+          patchedAttributes: entry.patchedAttributes,
+        })
+      ) {
         this.clearOptimisticOverride(entityId);
         changed = true;
       }
@@ -679,6 +692,20 @@ export class HakoniwaCardElement extends LitElement {
         dot.dataset.visible = 'true';
       } else {
         dot.dataset.visible = 'false';
+      }
+    }
+
+    // Position keyboard-only semantic Exhibit markers (never shown as persistent touch dots).
+    const exhibitNodes = this.renderRoot.querySelectorAll<HTMLElement>('.exhibit-marker-btn[data-exhibit-id]');
+    for (const node of exhibitNodes) {
+      const id = node.dataset.exhibitId;
+      if (!id) continue;
+      const anchor = this.engine?.getTargetScreenAnchor(id);
+      if (anchor && anchor.visible) {
+        node.style.transform = `translate3d(${anchor.x.toFixed(1)}px, ${anchor.y.toFixed(1)}px, 0)`;
+        node.dataset.visible = 'true';
+      } else {
+        node.dataset.visible = 'false';
       }
     }
 
@@ -742,26 +769,42 @@ export class HakoniwaCardElement extends LitElement {
   private async ensurePlaylistsLoaded(binding: DeviceBindingConfig): Promise<void> {
     const ma = binding.music_assistant;
     if (!ma) return;
+    // Always advance sequence before checking cache so any in-flight fetch for a different
+    // binding is invalidated immediately and can never overwrite this binding's playlist state.
+    const seq = ++this.playlistFetchSeq;
     const cached = this.playlistCache.get(binding.id);
     if (cached) {
       this._maPlaylists = cached;
       this._maLoading = false;
-      this._maError = null;
+      this._maError = cached.length === 0 ? '暂未获取到 Music Assistant 歌单' : null;
       return;
     }
 
-    const seq = ++this.playlistFetchSeq;
     this._maLoading = true;
     this._maError = null;
     try {
       const playlists = await fetchMusicAssistantPlaylists(this._hass, ma);
-      if (seq !== this.playlistFetchSeq || !this.isConnected) return;
+      if (
+        seq !== this.playlistFetchSeq ||
+        !this.isConnected ||
+        this._inspectedTarget?.kind !== 'binding' ||
+        this._inspectedTarget.id !== binding.id
+      ) {
+        return;
+      }
       this.playlistCache.set(binding.id, playlists);
       this._maPlaylists = playlists;
       this._maLoading = false;
       this._maError = playlists.length === 0 ? '暂未获取到 Music Assistant 歌单' : null;
     } catch {
-      if (seq !== this.playlistFetchSeq || !this.isConnected) return;
+      if (
+        seq !== this.playlistFetchSeq ||
+        !this.isConnected ||
+        this._inspectedTarget?.kind !== 'binding' ||
+        this._inspectedTarget.id !== binding.id
+      ) {
+        return;
+      }
       this._maLoading = false;
       this._maError = '歌单加载失败，可点右上角 HA 详情查看';
     }
@@ -771,6 +814,7 @@ export class HakoniwaCardElement extends LitElement {
     entityId: string,
     patch: { state?: string; attributes?: Record<string, unknown> },
   ): number {
+    const prevEntry = this.optimisticOverrides.get(entityId);
     const prev = this.getEffectiveStates()[entityId];
     const nextSnapshot: EntityStateSnapshot = {
       entity_id: entityId,
@@ -781,6 +825,31 @@ export class HakoniwaCardElement extends LitElement {
       },
       ...(prev?.last_changed ? { last_changed: prev.last_changed } : {}),
     };
+
+    // Track concrete patched attributes so unrelated hass updates do not clear the optimistic
+    // slider state prematurely. Omit `rgb_color: null` when switching to Kelvin because HA lights
+    // synthesize an rgb_color equivalent alongside color_temp_kelvin.
+    const mergedPatched: Record<string, unknown> = {
+      ...(prevEntry?.patchedAttributes ?? {}),
+    };
+    if (patch.attributes) {
+      for (const [k, v] of Object.entries(patch.attributes)) {
+        if (k === 'rgb_color' && v === null) {
+          delete mergedPatched.rgb_color;
+          continue;
+        }
+        if (k === 'color_temp_kelvin' && v !== null) {
+          delete mergedPatched.rgb_color;
+        }
+        if (k === 'rgb_color' && Array.isArray(v)) {
+          delete mergedPatched.color_temp_kelvin;
+        }
+        mergedPatched[k] = v;
+      }
+    }
+    const patchedAttributes = Object.keys(mergedPatched).length > 0 ? mergedPatched : undefined;
+    const exactState = Boolean(prevEntry?.exactState || patch.state !== undefined);
+
     const token = ++this.optimisticSeq;
     this.latestIntentTokenByEntity.set(entityId, token);
     this.clearOptimisticOverride(entityId);
@@ -795,6 +864,8 @@ export class HakoniwaCardElement extends LitElement {
       token,
       timer,
       settled: false,
+      exactState,
+      patchedAttributes,
     });
     this.syncEffectiveStates();
     return token;
@@ -811,6 +882,12 @@ export class HakoniwaCardElement extends LitElement {
     const token = this.applyOptimisticPatch(entityId, optimisticPatch);
     if (!this._hass) return;
 
+    const attrKey = Object.keys(payload)
+      .filter((k) => k !== 'entity_id')
+      .sort()
+      .join(',');
+    const controlKey = `${entityId}:${domain}.${service}:${attrKey}`;
+
     const dispatchNow = (d: string, s: string, data: Record<string, unknown>, intentToken: number) => {
       const hass = this._hass;
       if (!hass) return;
@@ -822,6 +899,7 @@ export class HakoniwaCardElement extends LitElement {
             service: s,
             serviceData: data,
             coalesce: true,
+            coalesceKey: controlKey,
           },
           (dom, svc, svcData) => hass.callService(dom, svc, svcData),
         )
@@ -829,6 +907,18 @@ export class HakoniwaCardElement extends LitElement {
           const current = this.optimisticOverrides.get(entityId);
           if (current && current.token === intentToken) {
             current.settled = true;
+            const real = this._hass?.states?.[entityId];
+            if (
+              !real ||
+              !isEntityAvailable(real) ||
+              doesRealStateMatchOptimistic(real, current.snapshot, {
+                exactState: current.exactState,
+                patchedAttributes: current.patchedAttributes,
+              })
+            ) {
+              this.clearOptimisticOverride(entityId);
+              this.syncEffectiveStates();
+            }
           }
         })
         .catch((err) => {
@@ -845,12 +935,12 @@ export class HakoniwaCardElement extends LitElement {
         });
     };
 
-    const existing = this.sliderThrottles.get(entityId) ?? {
+    const existing = this.sliderThrottles.get(controlKey) ?? {
       timer: null,
       lastSentMs: 0,
       pendingArgs: null,
     };
-    this.sliderThrottles.set(entityId, existing);
+    this.sliderThrottles.set(controlKey, existing);
 
     if (commit) {
       if (existing.timer !== null) {
@@ -918,6 +1008,18 @@ export class HakoniwaCardElement extends LitElement {
         const current = this.optimisticOverrides.get(entityId);
         if (current && current.token === token) {
           current.settled = true;
+          const real = this._hass?.states?.[entityId];
+          if (
+            !real ||
+            !isEntityAvailable(real) ||
+            doesRealStateMatchOptimistic(real, current.snapshot, {
+              exactState: current.exactState,
+              patchedAttributes: current.patchedAttributes,
+            })
+          ) {
+            this.clearOptimisticOverride(entityId);
+            this.syncEffectiveStates();
+          }
         }
       })
       .catch((err) => {
@@ -1103,6 +1205,7 @@ export class HakoniwaCardElement extends LitElement {
         token,
         timer,
         settled: false,
+        exactState: false,
       });
       this.syncEffectiveStates();
     }
@@ -1260,7 +1363,38 @@ export class HakoniwaCardElement extends LitElement {
     }
   }
 
+  private onExhibitMarkerFocus(exhibitId: string, ev: FocusEvent): void {
+    if (!(ev.currentTarget instanceof HTMLElement) || !ev.currentTarget.matches(':focus-visible')) {
+      return;
+    }
+    this._hoveredTarget = { kind: 'exhibit', id: exhibitId };
+    this.engine?.setHoveredTarget(exhibitId);
+    this.syncMarkerDomTransforms();
+  }
+
+  private onExhibitMarkerBlur(exhibitId: string): void {
+    if (this._hoveredTarget?.kind === 'exhibit' && this._hoveredTarget.id === exhibitId) {
+      this._hoveredTarget = null;
+      this.engine?.setHoveredTarget(null);
+      this.syncMarkerDomTransforms();
+    }
+  }
+
+  private onExhibitMarkerKeyDown(exhibitId: string, ev: KeyboardEvent): void {
+    if (ev.key === 'f' || ev.key === 'F') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.focusObject(exhibitId, true);
+    }
+  }
+
   private onMarkerKeyDown(binding: DeviceBindingConfig, ev: KeyboardEvent): void {
+    if (ev.key === 'f' || ev.key === 'F') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.focusObject(binding.id, true);
+      return;
+    }
     if (
       ev.key === 'i' ||
       ev.key === 'I' ||
@@ -1542,6 +1676,49 @@ export class HakoniwaCardElement extends LitElement {
                   </ul>
                 `,
               )}
+
+          ${config.diorama.exhibits.length > 0
+            ? html`
+                <h4 class="drawer-section-title">空间展品</h4>
+                <ul class="device-list" role="list">
+                  ${config.diorama.exhibits.map(
+                    (exhibit) => html`
+                      <li
+                        class="device-row"
+                        @pointerenter=${() => this.engine?.setHoveredTarget(exhibit.id)}
+                        @pointerleave=${() => this.engine?.setHoveredTarget(null)}
+                      >
+                        <button
+                          type="button"
+                          class="device-main-btn"
+                          @focus=${(ev: FocusEvent) => {
+                            if (
+                              ev.currentTarget instanceof HTMLElement &&
+                              ev.currentTarget.matches(':focus-visible')
+                            ) {
+                              this.engine?.setHoveredTarget(exhibit.id);
+                            }
+                          }}
+                          @blur=${() => this.engine?.setHoveredTarget(null)}
+                          @click=${() => this.triggerExhibit(exhibit.id)}
+                        >
+                          <span class="device-left">
+                            <span class="status-dot" data-tone="idle" aria-hidden="true"></span>
+                            <span class="device-text">
+                              <span class="device-name">${exhibit.name}</span>
+                              ${exhibit.brand || exhibit.model
+                                ? html`<div class="device-sub">${[exhibit.brand, exhibit.model].filter(Boolean).join(' ')}</div>`
+                                : nothing}
+                            </span>
+                          </span>
+                          <span class="device-state">${exhibit.category ?? '展品'}</span>
+                        </button>
+                      </li>
+                    `,
+                  )}
+                </ul>
+              `
+            : nothing}
         </div>
       </aside>
     `;
@@ -1644,7 +1821,10 @@ export class HakoniwaCardElement extends LitElement {
             使用方向键旋转或平移视角，按加号或减号缩放，按 0 回到全景。
           </span>
           <span id="hakoniwa-marker-help" class="sr-only">
-            按回车或空格操作设备，按 i 或 Shift 加 F10 查看详情。
+            按回车或空格操作设备，按 i 或 Shift 加 F10 展开控制条，按 f 聚焦特写。
+          </span>
+          <span id="hakoniwa-exhibit-help" class="sr-only">
+            按回车或空格触发空间展品互动并查看点评，按 f 聚焦特写。
           </span>
           <div class="top-veil" aria-hidden="true"></div>
 
@@ -1674,7 +1854,7 @@ export class HakoniwaCardElement extends LitElement {
             </div>
           </header>
 
-          <div class="markers-layer" role="group" aria-label="场景中的设备">
+          <div class="markers-layer" role="group" aria-label="场景中的设备与展品">
             ${this.renderHoverTag(states)}
             ${this.renderSpeechBubble()}
             ${config.diorama.bindings.map((binding) => {
@@ -1702,6 +1882,28 @@ export class HakoniwaCardElement extends LitElement {
                 </button>
               `;
             })}
+            ${config.diorama.exhibits.map(
+              (exhibit) => html`
+                <button
+                  type="button"
+                  class="marker-dot-btn exhibit-marker-btn"
+                  data-exhibit-id=${exhibit.id}
+                  data-tone="idle"
+                  data-visible="false"
+                  aria-label=${`${exhibit.name}${exhibit.category ? `，${exhibit.category}` : '，空间展品'}`}
+                  aria-describedby="hakoniwa-exhibit-help"
+                  @focus=${(ev: FocusEvent) => this.onExhibitMarkerFocus(exhibit.id, ev)}
+                  @blur=${() => this.onExhibitMarkerBlur(exhibit.id)}
+                  @keydown=${(ev: KeyboardEvent) => this.onExhibitMarkerKeyDown(exhibit.id, ev)}
+                  @click=${(ev: MouseEvent) => {
+                    ev.stopPropagation();
+                    this.triggerExhibit(exhibit.id);
+                  }}
+                >
+                  <span class="marker-dot-core" aria-hidden="true"></span>
+                </button>
+              `,
+            )}
           </div>
 
           <nav

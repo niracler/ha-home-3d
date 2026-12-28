@@ -907,20 +907,88 @@ export function createOptimisticSnapshot(
   return null;
 }
 
+export interface OptimisticMatchOptions {
+  /** Require exact state string match even for climate entities (e.g. `set_hvac_mode`). */
+  exactState?: boolean;
+  /** Patched attributes that must also match on the real entity before clearing the override. */
+  patchedAttributes?: Readonly<Record<string, unknown>>;
+}
+
+function attributeMatchesExpected(key: string, actual: unknown, expected: unknown): boolean {
+  if (expected === undefined) return true;
+  if (expected === null) return actual === null || actual === undefined;
+
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+    return expected.every((val, idx) => {
+      const a = actual[idx];
+      if (typeof val === 'number' && typeof a === 'number') {
+        return Math.abs(a - val) <= 20;
+      }
+      return a === val;
+    });
+  }
+
+  if (typeof expected === 'number') {
+    const actualNum = parseNumericValue(actual);
+    if (actualNum === null) return false;
+    const tolerance =
+      key === 'brightness'
+        ? 4
+        : key === 'color_temp_kelvin'
+          ? 120
+          : key === 'volume_level'
+            ? 0.03
+            : key === 'temperature'
+              ? 0.5
+              : key === 'percentage' || key === 'humidity'
+                ? 2
+                : 0.01;
+    return Math.abs(actualNum - expected) <= tolerance;
+  }
+
+  if (typeof expected === 'boolean') {
+    return actual === expected;
+  }
+
+  if (typeof expected === 'string') {
+    return typeof actual === 'string' && actual.trim().toLowerCase() === expected.trim().toLowerCase();
+  }
+
+  return actual === expected;
+}
+
 /**
  * Checks whether a real Home Assistant entity state now agrees with an active optimistic target,
- * accounting for climate units that restore their remembered non-off HVAC mode on `climate.turn_on`.
+ * accounting for climate units that restore their remembered non-off HVAC mode on `climate.turn_on`
+ * as well as patched Inspector Sheet attributes (brightness, color temp, volume, temperature, etc.).
  */
 export function doesRealStateMatchOptimistic(
   real: EntityStateSnapshot | undefined,
   optimistic: EntityStateSnapshot,
+  options?: OptimisticMatchOptions,
 ): boolean {
   if (!real || !isEntityAvailable(real)) return false;
   const realLower = String(real.state ?? '').trim().toLowerCase();
   const optLower = String(optimistic.state ?? '').trim().toLowerCase();
 
-  if (getEntityDomain(optimistic.entity_id) === 'climate') {
-    return optLower === 'off' ? realLower === 'off' : realLower !== 'off';
+  const stateMatched =
+    getEntityDomain(optimistic.entity_id) === 'climate' && !options?.exactState
+      ? optLower === 'off'
+        ? realLower === 'off'
+        : realLower !== 'off'
+      : realLower === optLower;
+
+  if (!stateMatched) return false;
+
+  const patched = options?.patchedAttributes;
+  if (!patched) return true;
+
+  const realAttrs = real.attributes ?? {};
+  for (const [key, expected] of Object.entries(patched)) {
+    if (!attributeMatchesExpected(key, realAttrs[key], expected)) {
+      return false;
+    }
   }
-  return realLower === optLower;
+  return true;
 }

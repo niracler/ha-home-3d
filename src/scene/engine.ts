@@ -524,6 +524,7 @@ export class HakoniwaSceneEngine {
   private longPressFired = false;
   private lastTapRecord: TapRecord | null = null;
   private pendingSingleTapTimer: number | null = null;
+  private pendingSingleTapTargetId: string | null = null;
   private lastHoverPickMs = 0;
   private effectClockSec = 0;
 
@@ -2808,6 +2809,16 @@ export class HakoniwaSceneEngine {
       window.clearTimeout(this.pendingSingleTapTimer);
       this.pendingSingleTapTimer = null;
     }
+    this.pendingSingleTapTargetId = null;
+  }
+
+  private flushPendingSingleTap(): void {
+    if (this.pendingSingleTapTimer === null) return;
+    const pendingId = this.pendingSingleTapTargetId;
+    this.clearPendingSingleTap();
+    if (!this.disposed) {
+      this.executeSingleTapTarget(pendingId);
+    }
   }
 
   private invokeInspectBinding(bindingId: string, state: BindingState): void {
@@ -2932,15 +2943,20 @@ export class HakoniwaSceneEngine {
       return;
     }
 
+    // A new non-double-tap interaction on another target (or blank canvas) must preserve any
+    // previously queued independent single tap instead of silently discarding it.
+    this.flushPendingSingleTap();
     this.lastTapRecord = nowTap;
-    this.clearPendingSingleTap();
 
     const bindingRig = targetId ? this.boundRigs.get(targetId) ?? null : null;
     if (shouldDelaySingleTapForDisambiguation(bindingRig?.binding ?? null, this.readOnly)) {
+      this.pendingSingleTapTargetId = targetId;
       this.pendingSingleTapTimer = window.setTimeout(() => {
+        const queuedId = this.pendingSingleTapTargetId;
         this.pendingSingleTapTimer = null;
+        this.pendingSingleTapTargetId = null;
         if (this.disposed) return;
-        this.executeSingleTapTarget(targetId);
+        this.executeSingleTapTarget(queuedId);
       }, SINGLE_TAP_DISAMBIGUATION_MS);
     } else {
       this.executeSingleTapTarget(targetId);

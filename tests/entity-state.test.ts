@@ -352,3 +352,51 @@ test('createOptimisticSnapshot and doesRealStateMatchOptimistic handle power dom
     null,
   );
 });
+
+test('doesRealStateMatchOptimistic enforces patched attribute agreement and exact climate mode when requested', () => {
+  const optimisticLamp = {
+    entity_id: 'light.desk',
+    state: 'on',
+    attributes: { brightness: 204, color_temp_kelvin: 3200 },
+  };
+  // Stale brightness=10 on an already-on lamp must NOT prematurely clear the optimistic slider state
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'light.desk', state: 'on', attributes: { brightness: 10, color_temp_kelvin: 3200 } },
+      optimisticLamp,
+      { exactState: true, patchedAttributes: { brightness: 204, color_temp_kelvin: 3200 } },
+    ),
+    false,
+  );
+  // Quantized brightness/kelvin within hardware rounding tolerance matches cleanly
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'light.desk', state: 'on', attributes: { brightness: 203, color_temp_kelvin: 3250 } },
+      optimisticLamp,
+      { exactState: true, patchedAttributes: { brightness: 204, color_temp_kelvin: 3200 } },
+    ),
+    true,
+  );
+
+  const optimisticHeat = {
+    entity_id: 'climate.living_ac',
+    state: 'heat',
+    attributes: { temperature: 24 },
+  };
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'climate.living_ac', state: 'cool', attributes: { temperature: 24 } },
+      optimisticHeat,
+      { exactState: true, patchedAttributes: { temperature: 24 } },
+    ),
+    false,
+  );
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'climate.living_ac', state: 'heat', attributes: { temperature: 24 } },
+      optimisticHeat,
+      { exactState: true, patchedAttributes: { temperature: 24 } },
+    ),
+    true,
+  );
+});

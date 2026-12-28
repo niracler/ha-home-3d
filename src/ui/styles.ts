@@ -409,6 +409,18 @@ export const hakoniwaCardStyles = css`
       }
     }
 
+    /* Exhibits stay keyboard-focusable without cluttering touch screens with persistent dots. */
+    .shell .exhibit-marker-btn,
+    .shell[data-show-markers='true'] .exhibit-marker-btn {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .shell .exhibit-marker-btn:focus-visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
     .marker-dot-btn[data-visible='false'] {
       visibility: hidden;
       pointer-events: none;
