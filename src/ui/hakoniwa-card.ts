@@ -1499,6 +1499,12 @@ export class HakoniwaCardElement extends LitElement {
         return;
       }
     }
+    // Route touch/mouse marker clicks through the engine's unified double-tap / disambiguation
+    // recognizer so double-tapping a light marker focuses the camera instead of toggling power.
+    if (isPointerClick && this.engine) {
+      this.engine.handlePointerTapOnTarget(binding.id, ev.clientX, ev.clientY);
+      return;
+    }
     this.handleBindingActivate(binding);
   }
 
@@ -1876,7 +1882,11 @@ export class HakoniwaCardElement extends LitElement {
                   @pointerup=${(ev: PointerEvent) => this.onMarkerPointerUp(ev)}
                   @pointercancel=${(ev: PointerEvent) => this.onMarkerPointerCancel(ev)}
                   @click=${(ev: MouseEvent) => this.onMarkerClick(binding, ev)}
-                  @contextmenu=${(ev: MouseEvent) => ev.preventDefault()}
+                  @contextmenu=${(ev: MouseEvent) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    this.inspectTarget({ kind: 'binding', id: binding.id });
+                  }}
                 >
                   <span class="marker-dot-core" aria-hidden="true"></span>
                 </button>

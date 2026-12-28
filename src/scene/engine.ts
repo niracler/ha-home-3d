@@ -2907,22 +2907,19 @@ export class HakoniwaSceneEngine {
     }
   };
 
-  private onPointerUp = (ev: PointerEvent): void => {
-    this.activePointerIds.delete(ev.pointerId);
-    this.scheduleTouchInteractionSettle();
-    if (!ev.isPrimary || ev.button !== 0 || !this.pointerDownPos || ev.pointerId !== this.activePointerId) return;
-    this.clearLongPress();
-    const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
-    const consumedByLongPress = this.longPressFired;
-    this.pointerDownPos = null;
-    this.activePointerId = null;
-    this.longPressFired = false;
-    if (consumedByLongPress || dist > POINTER_CLICK_MAX_PX) return;
+  /**
+   * Routes a pointer tap from an overlaid DOM marker through the exact same double-tap /
+   * single-tap disambiguation state machine as a direct 3D canvas tap.
+   */
+  handlePointerTapOnTarget(targetId: string, clientX: number, clientY: number): void {
+    if (this.disposed) return;
+    this.processPointerTap(targetId, clientX, clientY);
+  }
 
-    const targetId = this.pickBindingAtEvent(ev);
+  private processPointerTap(targetId: string | null, clientX: number, clientY: number): void {
     const nowTap: TapRecord = {
-      x: ev.clientX,
-      y: ev.clientY,
+      x: clientX,
+      y: clientY,
       timeMs: performance.now(),
       targetId,
     };
@@ -2961,6 +2958,22 @@ export class HakoniwaSceneEngine {
     } else {
       this.executeSingleTapTarget(targetId);
     }
+  }
+
+  private onPointerUp = (ev: PointerEvent): void => {
+    this.activePointerIds.delete(ev.pointerId);
+    this.scheduleTouchInteractionSettle();
+    if (!ev.isPrimary || ev.button !== 0 || !this.pointerDownPos || ev.pointerId !== this.activePointerId) return;
+    this.clearLongPress();
+    const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
+    const consumedByLongPress = this.longPressFired;
+    this.pointerDownPos = null;
+    this.activePointerId = null;
+    this.longPressFired = false;
+    if (consumedByLongPress || dist > POINTER_CLICK_MAX_PX) return;
+
+    const targetId = this.pickBindingAtEvent(ev);
+    this.processPointerTap(targetId, ev.clientX, ev.clientY);
   };
 
   private onPointerCancel = (ev: PointerEvent): void => {

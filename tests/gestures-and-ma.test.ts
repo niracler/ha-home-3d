@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { findSceneNodeByName } from '../src/scene/engine.ts';
+import { InteractionEffectManager } from '../src/scene/interactions.ts';
 import {
   DOUBLE_TAP_MAX_DISTANCE_PX,
   DOUBLE_TAP_MAX_INTERVAL_MS,
@@ -158,4 +159,43 @@ test('findSceneNodeByName resolves both exact and GLTFLoader-sanitized node name
   assert.equal(findSceneNodeByName(root, 'sprite:sp_marisa'), sanitized);
   assert.equal(findSceneNodeByName(root, 'door-poster:door_poster_shiro'), sanitizedPoster);
   assert.equal(findSceneNodeByName(root, 'missing:node'), undefined);
+});
+
+test('InteractionEffectManager captures live rest transforms after device-driven state changes', () => {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera();
+  const manager = new InteractionEffectManager(scene);
+  const door = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2, 0.9), new THREE.MeshStandardMaterial());
+  scene.add(door);
+
+  // 1. Knock while closed (rotation.y = 0)
+  manager.trigger({
+    id: 'entry_door',
+    target: door,
+    effect: 'knock',
+    dioramaCenter: new THREE.Vector3(),
+    reducedMotion: false,
+  });
+  manager.update(0.15, camera, false);
+  assert.ok(door.rotation.y > 0, 'knock should temporarily vibrate the door');
+  manager.update(1.0, camera, false);
+  assert.equal(door.rotation.y, 0);
+
+  // 2. HA door sensor opens the door to 1.3 rad, then user knocks again
+  door.rotation.y = 1.3;
+  manager.trigger({
+    id: 'entry_door',
+    target: door,
+    effect: 'knock',
+    dioramaCenter: new THREE.Vector3(),
+    reducedMotion: false,
+  });
+  manager.update(0.15, camera, false);
+  assert.ok(door.rotation.y > 1.3, 'knock should oscillate around the live open angle');
+  manager.update(1.0, camera, false);
+  assert.equal(door.rotation.y, 1.3, 'cleanup must restore live open angle, not stale closed cache');
+
+  manager.dispose();
+  door.geometry.dispose();
+  (door.material as THREE.Material).dispose();
 });

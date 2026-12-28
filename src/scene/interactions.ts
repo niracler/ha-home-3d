@@ -161,7 +161,6 @@ export function createMusicNoteTexture(glyph: '♪' | '♫'): THREE.CanvasTextur
  */
 export class InteractionEffectManager {
   readonly root: THREE.Group;
-  private readonly restByTarget = new WeakMap<THREE.Object3D, RestTransform>();
   private readonly activeById = new Map<string, ActiveInteraction>();
   private readonly tapCounts = new Map<string, { count: number; lastMs: number }>();
   private readonly delayedTimers = new Set<number>();
@@ -182,16 +181,12 @@ export class InteractionEffectManager {
     return this.activeById.size > 0;
   }
 
-  private getRest(target: THREE.Object3D): RestTransform {
-    const existing = this.restByTarget.get(target);
-    if (existing) return existing;
-    const rest: RestTransform = {
+  private captureRestTransform(target: THREE.Object3D): RestTransform {
+    return {
       position: target.position.clone(),
       rotation: target.rotation.clone(),
       scale: target.scale.clone(),
     };
-    this.restByTarget.set(target, rest);
-    return rest;
   }
 
   private getCachedTexture(key: string, draw: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture | null {
@@ -428,8 +423,15 @@ export class InteractionEffectManager {
     const streak = prevTap && now - prevTap.lastMs <= 3000 ? prevTap.count + 1 : 1;
     this.tapCounts.set(id, { count: streak, lastMs: now });
 
+    // Clean up any active animation on the same id or underlying target object first so we always
+    // capture the target's live authoritative transform (e.g. an HA-opened door) without drift.
     this.cleanupInteraction(id);
-    const rest = this.getRest(target);
+    for (const [activeId, activeItem] of [...this.activeById.entries()]) {
+      if (activeItem.target === target) {
+        this.cleanupInteraction(activeId);
+      }
+    }
+    const rest = this.captureRestTransform(target);
 
     target.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(target);

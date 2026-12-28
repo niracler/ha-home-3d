@@ -260,6 +260,7 @@ function renderClimateControls(
   cb: InspectorCallbacks,
 ): TemplateResult {
   const targetVal = state.targetTemperature?.value ?? 25;
+  const tempUnit = state.targetTemperature?.unit ?? state.currentTemperature?.unit ?? '°C';
   const step = Math.max(0.5, state.tempStep || 1);
   const modes = state.hvacModes.filter((m) => m !== 'off');
 
@@ -270,7 +271,7 @@ function renderClimateControls(
       'climate',
       'set_temperature',
       { entity_id: binding.entity, temperature: next },
-      `${binding.name} · 设定 ${next} °C`,
+      `${binding.name} · 设定 ${next} ${tempUnit}`,
       { attributes: { temperature: next } },
     );
   };
@@ -298,7 +299,7 @@ function renderClimateControls(
           >
             −
           </button>
-          <span class="stepper-value">${targetVal} °C</span>
+          <span class="stepper-value">${targetVal} ${tempUnit}</span>
           <button
             type="button"
             class="stepper-btn"
