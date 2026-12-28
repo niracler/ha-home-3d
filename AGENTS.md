@@ -16,9 +16,10 @@ Uses the five default triage labels (`needs-triage`, `needs-info`, `ready-for-ag
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/domain.md`.
 
-## Positioning & Privacy Boundary
+## Engineering Principles & Privacy Boundary
 
 - `hakoniwa` is a personal open-source project for the author's Home Assistant dashboard and read-only public showcase. Keep `hacs.json` minimal for personal custom-repository installs; do not add general-purpose HACS distribution boilerplate.
+- Follow industry-standard workflows and mature libraries instead of reinventing wheels (for example: Blender/Sweet Home 3D → glTF 2.0 `.glb` for **Model Assets**, `zod` for runtime schemas and JSON Schema generation, `home-assistant-js-websocket` for Home Assistant entity types, and Lit + HA design tokens for card UI).
 - Keep **Personal Diorama** layouts, coordinates, private HA domains, and personal photos exclusively in `*.local.ts` and `public/local-assets/` (ignored by `.gitignore` and excluded by `tsconfig.json`). Commit only **Sample Diorama** data.
 
 ## Git & PR Conventions

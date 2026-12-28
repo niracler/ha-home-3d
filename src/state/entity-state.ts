@@ -1,0 +1,644 @@
+import type { HassEntityState } from 'home-assistant-js-websocket';
+import type { DeviceBindingConfig } from '../schema/diorama.ts';
+
+export type EntityStateSnapshot = Pick<HassEntityState, 'entity_id' | 'state' | 'attributes'>;
+export type EntityStateMap = Readonly<Record<string, EntityStateSnapshot | undefined>>;
+
+export type EntityAvailability = 'available' | 'unavailable' | 'unknown' | 'missing';
+
+export interface TemperatureValue {
+  value: number;
+  unit: string;
+  celsius: number;
+}
+
+export interface TelemetryReading {
+  entityId: string;
+  availability: EntityAvailability;
+  raw: string | null;
+  value: number | null;
+  unit: string | null;
+  /** Celsius-normalized temperature when the reading uses a temperature unit (°C / °F). */
+  celsius: number | null;
+}
+
+export type HvacVisualAction = 'cooling' | 'heating' | 'drying' | 'fan' | 'idle' | 'off';
+export type HumidifierAction = 'humidifying' | 'drying' | 'idle' | 'unknown';
+export type MediaPlaybackState = 'playing' | 'buffering' | 'paused' | 'idle' | 'standby' | 'off' | 'unknown';
+export type VacuumState = 'cleaning' | 'returning' | 'paused' | 'docked' | 'idle' | 'error' | 'unknown';
+export type CoverState = 'open' | 'opening' | 'closed' | 'closing' | 'stopped' | 'unknown';
+
+interface BindingStateBase {
+  entityId: string;
+  domain: string;
+  availability: EntityAvailability;
+  on: boolean;
+  active: boolean;
+  telemetry: TelemetryReading[];
+}
+
+export type BindingState =
+  | (BindingStateBase & {
+      kind: 'unavailable';
+      availability: Exclude<EntityAvailability, 'available'>;
+      on: false;
+      active: false;
+    })
+  | (BindingStateBase & {
+      kind: 'light';
+      availability: 'available';
+      brightnessPercent: number | null;
+      colorTempKelvin: number | null;
+      rgbColor: readonly [number, number, number] | null;
+    })
+  | (BindingStateBase & {
+      kind: 'climate';
+      availability: 'available';
+      hvacMode: string;
+      hvacAction: HvacVisualAction;
+      targetTemperature: TemperatureValue | null;
+      currentTemperature: TemperatureValue | null;
+    })
+  | (BindingStateBase & {
+      kind: 'fan';
+      availability: 'available';
+      percentage: number | null;
+    })
+  | (BindingStateBase & {
+      kind: 'humidifier';
+      availability: 'available';
+      action: HumidifierAction;
+      targetHumidity: number | null;
+      currentHumidity: number | null;
+    })
+  | (BindingStateBase & {
+      kind: 'media_player';
+      availability: 'available';
+      playbackState: MediaPlaybackState;
+    })
+  | (BindingStateBase & {
+      kind: 'vacuum';
+      availability: 'available';
+      vacuumState: VacuumState;
+      charging: boolean;
+    })
+  | (BindingStateBase & {
+      kind: 'cover';
+      availability: 'available';
+      coverState: CoverState;
+      position: number | null;
+    })
+  | (BindingStateBase & {
+      kind: 'binary_sensor';
+      availability: 'available';
+      deviceClass: string | null;
+    })
+  | (BindingStateBase & {
+      kind: 'switch';
+      availability: 'available';
+    })
+  | (BindingStateBase & {
+      kind: 'sensor';
+      availability: 'available';
+      on: false;
+      reading: {
+        raw: string;
+        value: number | null;
+        unit: string | null;
+        celsius: number | null;
+      };
+    })
+  | (BindingStateBase & {
+      kind: 'generic';
+      availability: 'available';
+      rawState: string;
+    });
+
+export type BindingAction =
+  | {
+      kind: 'disabled';
+      reason: Exclude<EntityAvailability, 'available'>;
+    }
+  | {
+      kind: 'call-service';
+      domain: string;
+      service: string;
+      target: { entity_id: string };
+      serviceData?: Record<string, unknown>;
+      intent: 'turn_on' | 'turn_off' | 'custom';
+      confirm: boolean;
+    }
+  | {
+      kind: 'more-info';
+      entityId: string;
+    };
+
+const POWER_DOMAINS = new Set(['light', 'switch', 'fan', 'humidifier']);
+const NUMERIC_WITH_UNIT_RE =
+  /^([-+]?\d+(?:\.\d+)?)\s*(%|°[cf]|[cf]|ppm|ppb|µg\/m³|ug\/m3|w|kw|v|a|hz|mb|gb)?$/i;
+
+export function getEntityDomain(entityId: string): string {
+  const dot = entityId.indexOf('.');
+  return dot === -1 ? '' : entityId.slice(0, dot).toLowerCase();
+}
+
+export function getEntityAvailability(entity: EntityStateSnapshot | undefined): EntityAvailability {
+  if (!entity) return 'missing';
+  const normalized = String(entity.state ?? '').trim().toLowerCase();
+  if (!normalized || normalized === 'unavailable') return 'unavailable';
+  if (normalized === 'unknown') return 'unknown';
+  return 'available';
+}
+
+export function isEntityAvailable(entity: EntityStateSnapshot | undefined): entity is EntityStateSnapshot {
+  return getEntityAvailability(entity) === 'available';
+}
+
+export function parseNumericValue(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'unavailable' || lower === 'unknown') return null;
+
+  const direct = Number(trimmed);
+  if (Number.isFinite(direct)) return direct;
+
+  const match = NUMERIC_WITH_UNIT_RE.exec(trimmed);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function extractInlineUnit(raw: string): string | null {
+  const match = NUMERIC_WITH_UNIT_RE.exec(raw.trim());
+  const unit = match?.[2]?.trim();
+  return unit ? unit : null;
+}
+
+export function isTemperatureUnit(unit: string | null | undefined): boolean {
+  if (!unit) return false;
+  const upper = unit.trim().toUpperCase();
+  return upper === '°C' || upper === 'C' || upper === '°F' || upper === 'F' || upper === 'CELSIUS' || upper === 'FAHRENHEIT';
+}
+
+export function normalizeTemperatureToCelsius(value: number, unit?: string | null): number {
+  const upper = unit ? unit.trim().toUpperCase() : '';
+  if (upper === '°F' || upper === 'F' || upper === 'FAHRENHEIT') {
+    return ((value - 32) * 5) / 9;
+  }
+  return value;
+}
+
+function resolveEntityUnit(entity: EntityStateSnapshot): string | null {
+  const attrUnit = entity.attributes?.unit_of_measurement ?? entity.attributes?.temperature_unit;
+  if (typeof attrUnit === 'string' && attrUnit.trim()) {
+    return attrUnit.trim();
+  }
+  return extractInlineUnit(String(entity.state ?? ''));
+}
+
+function parseTemperature(rawValue: unknown, unit: string | null): TemperatureValue | null {
+  const numeric = parseNumericValue(rawValue);
+  if (numeric === null) return null;
+  const effectiveUnit =
+    unit ??
+    (typeof rawValue === 'string' ? extractInlineUnit(rawValue) : null) ??
+    '°C';
+  return {
+    value: numeric,
+    unit: effectiveUnit,
+    celsius: normalizeTemperatureToCelsius(numeric, effectiveUnit),
+  };
+}
+
+function parseRgbColor(raw: unknown): readonly [number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 3) return null;
+  const [r, g, b] = raw;
+  if (typeof r !== 'number' || typeof g !== 'number' || typeof b !== 'number') return null;
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
+  return [r, g, b];
+}
+
+export function parseTelemetryReadings(
+  entityIds: readonly string[] | undefined,
+  states: EntityStateMap | undefined,
+): TelemetryReading[] {
+  if (!entityIds || entityIds.length === 0) return [];
+  return entityIds.map((entityId) => {
+    const entity = states?.[entityId];
+    const availability = getEntityAvailability(entity);
+    if (availability !== 'available' || !entity) {
+      return {
+        entityId,
+        availability,
+        raw: entity ? String(entity.state) : null,
+        value: null,
+        unit: null,
+        celsius: null,
+      };
+    }
+
+    const raw = String(entity.state).trim();
+    const value = parseNumericValue(raw);
+    const unit = resolveEntityUnit(entity);
+    const celsius = value !== null && isTemperatureUnit(unit) ? normalizeTemperatureToCelsius(value, unit) : null;
+
+    return {
+      entityId,
+      availability: 'available',
+      raw,
+      value,
+      unit,
+      celsius,
+    };
+  });
+}
+
+export function requiresControlConfirmation(binding: DeviceBindingConfig): boolean {
+  if (typeof binding.confirm_control === 'boolean') {
+    return binding.confirm_control;
+  }
+  return getEntityDomain(binding.entity) === 'switch';
+}
+
+export function describeBindingState(
+  binding: DeviceBindingConfig,
+  states: EntityStateMap | undefined,
+): BindingState {
+  const domain = getEntityDomain(binding.entity);
+  const entity = states?.[binding.entity];
+  const availability = getEntityAvailability(entity);
+  const telemetry = parseTelemetryReadings(binding.telemetry_entities, states);
+
+  if (availability !== 'available' || !entity) {
+    return {
+      kind: 'unavailable',
+      entityId: binding.entity,
+      domain,
+      availability: availability === 'available' ? 'missing' : availability,
+      on: false,
+      active: false,
+      telemetry,
+    };
+  }
+
+  const rawState = String(entity.state).trim();
+  const stateLower = rawState.toLowerCase();
+  const attrs = entity.attributes ?? {};
+
+  switch (domain) {
+    case 'light': {
+      const on = stateLower === 'on';
+      const brightnessRaw = on ? parseNumericValue(attrs.brightness) : null;
+      const brightnessPercent =
+        brightnessRaw !== null ? Math.max(0, Math.min(100, Math.round((brightnessRaw / 255) * 100))) : null;
+      const kelvinAttr = on ? parseNumericValue(attrs.color_temp_kelvin) : null;
+      const miredAttr = on ? parseNumericValue(attrs.color_temp) : null;
+      const colorTempKelvin =
+        kelvinAttr !== null
+          ? Math.round(kelvinAttr)
+          : miredAttr !== null && miredAttr > 0
+            ? Math.round(1_000_000 / miredAttr)
+            : null;
+      const rgbColor = on ? parseRgbColor(attrs.rgb_color) : null;
+
+      return {
+        kind: 'light',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active: on,
+        brightnessPercent,
+        colorTempKelvin,
+        rgbColor,
+        telemetry,
+      };
+    }
+
+    case 'climate': {
+      const unit = resolveEntityUnit(entity) ?? '°C';
+      const targetTemperature = parseTemperature(attrs.temperature, unit);
+      const currentTemperature = parseTemperature(attrs.current_temperature, unit);
+
+      if (stateLower === 'off') {
+        return {
+          kind: 'climate',
+          entityId: binding.entity,
+          domain,
+          availability: 'available',
+          on: false,
+          active: false,
+          hvacMode: 'off',
+          hvacAction: 'off',
+          targetTemperature,
+          currentTemperature,
+          telemetry,
+        };
+      }
+
+      const rawAction = typeof attrs.hvac_action === 'string' ? attrs.hvac_action.trim().toLowerCase() : '';
+      let hvacAction: HvacVisualAction;
+      if (
+        rawAction === 'cooling' ||
+        rawAction === 'heating' ||
+        rawAction === 'drying' ||
+        rawAction === 'fan' ||
+        rawAction === 'idle' ||
+        rawAction === 'off'
+      ) {
+        hvacAction = rawAction;
+      } else if (stateLower === 'heat') {
+        hvacAction = 'heating';
+      } else if (stateLower === 'dry') {
+        hvacAction = 'drying';
+      } else if (stateLower === 'fan_only') {
+        hvacAction = 'fan';
+      } else {
+        hvacAction = 'cooling';
+      }
+
+      return {
+        kind: 'climate',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on: true,
+        active: hvacAction !== 'idle' && hvacAction !== 'off',
+        hvacMode: stateLower,
+        hvacAction,
+        targetTemperature,
+        currentTemperature,
+        telemetry,
+      };
+    }
+
+    case 'fan': {
+      const on = stateLower === 'on';
+      const pct = on ? parseNumericValue(attrs.percentage) : null;
+      return {
+        kind: 'fan',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active: on,
+        percentage: pct !== null ? Math.round(pct) : null,
+        telemetry,
+      };
+    }
+
+    case 'humidifier': {
+      const on = stateLower === 'on';
+      const rawAction = typeof attrs.action === 'string' ? attrs.action.trim().toLowerCase() : '';
+      const action: HumidifierAction =
+        rawAction === 'humidifying' || rawAction === 'drying' || rawAction === 'idle' ? rawAction : 'unknown';
+      const targetHumidity = parseNumericValue(attrs.humidity);
+      const currentHumidity = parseNumericValue(attrs.current_humidity);
+      const active = on && action !== 'idle';
+
+      return {
+        kind: 'humidifier',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active,
+        action,
+        targetHumidity: targetHumidity !== null ? Math.round(targetHumidity) : null,
+        currentHumidity: currentHumidity !== null ? Math.round(currentHumidity) : null,
+        telemetry,
+      };
+    }
+
+    case 'media_player': {
+      const playbackState: MediaPlaybackState =
+        stateLower === 'playing' ||
+        stateLower === 'buffering' ||
+        stateLower === 'paused' ||
+        stateLower === 'idle' ||
+        stateLower === 'standby' ||
+        stateLower === 'off'
+          ? stateLower
+          : stateLower === 'on'
+            ? 'idle'
+            : 'unknown';
+      const on = stateLower !== 'off' && stateLower !== 'standby';
+      const active = stateLower === 'playing' || stateLower === 'buffering' || stateLower === 'on';
+
+      return {
+        kind: 'media_player',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active,
+        playbackState,
+        telemetry,
+      };
+    }
+
+    case 'vacuum': {
+      const vacuumState: VacuumState =
+        stateLower === 'cleaning' ||
+        stateLower === 'returning' ||
+        stateLower === 'paused' ||
+        stateLower === 'docked' ||
+        stateLower === 'idle' ||
+        stateLower === 'error'
+          ? stateLower
+          : 'unknown';
+      const statusText = typeof attrs.status === 'string' ? attrs.status.toLowerCase() : '';
+      const charging = vacuumState === 'docked' && (attrs.charging === true || statusText.includes('charg'));
+      const on = vacuumState === 'cleaning' || vacuumState === 'returning' || vacuumState === 'paused' || vacuumState === 'error';
+      const active = vacuumState === 'cleaning' || vacuumState === 'returning' || vacuumState === 'error';
+
+      return {
+        kind: 'vacuum',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active,
+        vacuumState,
+        charging,
+        telemetry,
+      };
+    }
+
+    case 'cover': {
+      const coverState: CoverState =
+        stateLower === 'open' ||
+        stateLower === 'opening' ||
+        stateLower === 'closed' ||
+        stateLower === 'closing' ||
+        stateLower === 'stopped'
+          ? stateLower
+          : 'unknown';
+      const positionRaw = parseNumericValue(attrs.current_position);
+      const on = coverState !== 'closed';
+      const active = coverState === 'opening' || coverState === 'closing';
+
+      return {
+        kind: 'cover',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active,
+        coverState,
+        position: positionRaw !== null ? Math.round(positionRaw) : null,
+        telemetry,
+      };
+    }
+
+    case 'binary_sensor': {
+      const on = stateLower === 'on';
+      const deviceClass =
+        typeof attrs.device_class === 'string' && attrs.device_class.trim() ? attrs.device_class.trim() : null;
+      return {
+        kind: 'binary_sensor',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active: on,
+        deviceClass,
+        telemetry,
+      };
+    }
+
+    case 'switch': {
+      // Switch state strictly reflects the switch entity itself, never stale companion telemetry.
+      const on = stateLower === 'on';
+      return {
+        kind: 'switch',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active: on,
+        telemetry,
+      };
+    }
+
+    case 'sensor': {
+      const value = parseNumericValue(rawState);
+      const unit = resolveEntityUnit(entity);
+      const celsius = value !== null && isTemperatureUnit(unit) ? normalizeTemperatureToCelsius(value, unit) : null;
+      return {
+        kind: 'sensor',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on: false,
+        active: value !== null,
+        reading: {
+          raw: rawState,
+          value,
+          unit,
+          celsius,
+        },
+        telemetry,
+      };
+    }
+
+    default: {
+      const on = !['off', 'idle', 'standby', 'docked', 'closed'].includes(stateLower);
+      return {
+        kind: 'generic',
+        entityId: binding.entity,
+        domain,
+        availability: 'available',
+        on,
+        active: on,
+        rawState,
+        telemetry,
+      };
+    }
+  }
+}
+
+export function resolveBindingAction(
+  binding: DeviceBindingConfig,
+  states: EntityStateMap | undefined,
+): BindingAction {
+  const state = describeBindingState(binding, states);
+  if (state.availability !== 'available') {
+    return {
+      kind: 'disabled',
+      reason: state.availability,
+    };
+  }
+
+  const domain = state.domain;
+  const tapAction = binding.tap_action ?? (POWER_DOMAINS.has(domain) ? 'toggle' : 'more-info');
+
+  if (tapAction === 'more-info') {
+    return {
+      kind: 'more-info',
+      entityId: binding.entity,
+    };
+  }
+
+  if (tapAction === 'call-service' && binding.service) {
+    const [rawDomain, rawName] = binding.service.split('.');
+    const svcDomain = rawDomain?.trim().toLowerCase();
+    const svcName = rawName?.trim().toLowerCase();
+    if (!svcDomain || !svcName) {
+      return { kind: 'more-info', entityId: binding.entity };
+    }
+
+    const confirm = requiresControlConfirmation(binding);
+
+    if (svcName === 'toggle') {
+      const resolvedDomain = POWER_DOMAINS.has(svcDomain)
+        ? svcDomain
+        : svcDomain === 'homeassistant' && POWER_DOMAINS.has(domain)
+          ? domain
+          : null;
+      if (!resolvedDomain) {
+        return { kind: 'more-info', entityId: binding.entity };
+      }
+      const intent = state.on ? 'turn_off' : 'turn_on';
+      return {
+        kind: 'call-service',
+        domain: resolvedDomain,
+        service: intent,
+        target: { entity_id: binding.entity },
+        ...(binding.service_data ? { serviceData: binding.service_data } : {}),
+        intent,
+        confirm,
+      };
+    }
+
+    return {
+      kind: 'call-service',
+      domain: svcDomain,
+      service: svcName,
+      target: { entity_id: binding.entity },
+      ...(binding.service_data ? { serviceData: binding.service_data } : {}),
+      intent: 'custom',
+      confirm,
+    };
+  }
+
+  if (POWER_DOMAINS.has(domain)) {
+    const intent = state.on ? 'turn_off' : 'turn_on';
+    return {
+      kind: 'call-service',
+      domain,
+      service: intent,
+      target: { entity_id: binding.entity },
+      intent,
+      confirm: requiresControlConfirmation(binding),
+    };
+  }
+
+  return {
+    kind: 'more-info',
+    entityId: binding.entity,
+  };
+}

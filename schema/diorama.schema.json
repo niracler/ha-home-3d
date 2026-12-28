@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "URL or path to the glTF 2.0 (.glb) Model Asset.",
+      "examples": [
+        "/local/hakoniwa/home.glb"
+      ]
+    },
+    "north_angle": {
+      "default": 0,
+      "description": "Compass heading of True North clockwise from -Z in degrees (0-360).",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 360
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "sun_entity": {
+          "description": "Sun entity driving astronomical lighting.",
+          "examples": [
+            "sun.sun"
+          ],
+          "type": "string",
+          "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+        },
+        "weather_entity": {
+          "description": "Weather entity driving ambient atmosphere.",
+          "examples": [
+            "weather.home"
+          ],
+          "type": "string",
+          "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+        },
+        "person_entity": {
+          "description": "Resident presence entity indicating home/away occupancy.",
+          "examples": [
+            "person.resident"
+          ],
+          "type": "string",
+          "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+        }
+      },
+      "additionalProperties": false,
+      "title": "EnvironmentConfig",
+      "description": "Global external entities driving diorama lighting, atmosphere, and occupancy."
+    },
+    "bindings": {
+      "default": [],
+      "description": "Device bindings mapping Model Asset nodes to Home Assistant entities.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique identifier for this binding within a Diorama."
+          },
+          "object": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact named 3D node in the glTF Model Asset."
+          },
+          "entity": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+            "description": "Primary Home Assistant entity bound to this node.",
+            "examples": [
+              "light.bedside_lamp",
+              "climate.living_ac"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable display name for this bound device."
+          },
+          "telemetry_entities": {
+            "description": "Optional companion telemetry entities attached to the same physical device.",
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+              "description": "Home Assistant entity_id in \"<domain>.<object_id>\" format.",
+              "examples": [
+                "sensor.cpu_temperature"
+              ]
+            }
+          },
+          "tap_action": {
+            "type": "string",
+            "enum": [
+              "toggle",
+              "more-info",
+              "call-service"
+            ],
+            "description": "Interaction behavior when the bound 3D node is activated."
+          },
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+            "description": "Home Assistant service name in \"<domain>.<service>\" format.",
+            "examples": [
+              "light.turn_on",
+              "vacuum.start"
+            ]
+          },
+          "service_data": {
+            "description": "Optional payload passed when tap_action is \"call-service\".",
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "confirm_control": {
+            "description": "Explicitly require or skip confirmation before sending control commands (switch.* defaults to true).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "entity",
+          "name"
+        ],
+        "additionalProperties": false,
+        "title": "DeviceBindingConfig",
+        "description": "Mapping between a named 3D Model Asset node and a Home Assistant entity."
+      }
+    }
+  },
+  "required": [
+    "model"
+  ],
+  "additionalProperties": false,
+  "title": "DioramaConfig",
+  "description": "Portable, host-independent configuration for a Hakoniwa Diorama."
+}

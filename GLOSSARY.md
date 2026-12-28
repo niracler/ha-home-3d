@@ -19,3 +19,15 @@ _Avoid_: Local Override, Local patch
 **Hakoniwa Card（箱庭卡片）**:
 The interactive Home Assistant dashboard host that presents a **Diorama** and connects its in-space devices to live Home Assistant state and control.
 _Avoid_: Card bundle, Bundle, HA plugin
+
+**Model Asset（模型资产）**:
+An external 3D architectural and furnishing model file that provides the physical geometry and appearance of a **Diorama**.
+_Avoid_: Scene file, Floorplan JSON, Mesh config
+
+**Device Binding（设备绑定）**:
+A mapping that connects one named spatial node in a **Model Asset** to a Home Assistant entity (plus optional companion telemetry entities) so the node reflects live state and accepts control.
+_Avoid_: Device kind, Device role, Widget
+
+**Environment（景箱环境）**:
+The global external inputs—sun position, weather, and resident presence—that drive lighting, atmosphere, and occupancy across an entire **Diorama**.
+_Avoid_: Weather widget, Status bar
