@@ -1,14 +1,14 @@
-# Room Framing, Magnetic Picking, and Dual-Tree 3D Accessibility
+# 节点驱动的房间构图、遮挡感知磁吸拾取与双树 3D 无障碍
 
-To keep a **Hakoniwa Card** visually uncluttered while remaining effortless to operate on mice, touchscreens, keyboards, and assistive technology, room navigation and 3D interaction follow three architectural rules:
+为了兼顾 **Hakoniwa Card（箱庭卡片）**的纯净画布美学，以及鼠标、触屏、键盘和辅助技术在微缩 3D 场景中的可操作性，房间导航与 3D 交互遵循以下 3 条架构约束：
 
-1. **Node-anchored Rooms for Control Dock framing**: Each **Room** in `diorama.rooms` references a named spatial node in the glTF **Model Asset** (with optional viewing-angle overrides) rather than duplicating raw camera coordinates in YAML. Selecting a **Room** smoothly frames its 3D bounding box in `3D` (preserving neighboring rooms and automatic **Wall Cutaway**) and pans/zooms to its footprint in `2D`, while grouping matching **Device Bindings** in the **Status Drawer**.
-2. **Pure desktop canvas with occlusion-aware magnetic picking**: On fine pointers (`pointer: fine`), **Device Markers** remain visually hidden in both overview and room views so the miniature architecture stays clean. To prevent tiny 3D meshes (lamps, sconces, thin displays) from demanding pixel-accurate clicks, pointer picking tries exact raycast hits first and then falls back to the nearest unoccluded bound node within a forgiving screen-space radius—always verifying via raycast that no opaque wall blocks line-of-sight. On coarse pointers (`pointer: coarse`), glowing dots stay visible with `44×44 px` touch hit areas.
-3. **Dual-Tree WebGL accessibility**: The WebGL `<canvas>` is marked `aria-hidden="true"` and paired with a live semantic HTML overlay of `<button>` **Device Markers** (visible on keyboard `:focus-visible`, with `Enter`/`Space` activation and `i`/`Shift+F10` for `hass-more-info`), a focusable stage viewport supporting arrow-key orbit/pan and zoom, focus transfer/return on the **Status Drawer**, separate polite/assertive live announcements, WCAG AA (`≥ 4.5:1`) contrast and `forced-colors` fallbacks, and full `prefers-reduced-motion` support (instant transitions and static active-state effects).
+1. **以模型节点为锚点的 Room（房间）构图**：`diorama.rooms` 中的每个 **Room（房间）**引用 glTF **Model Asset（模型资产）**内的命名空间节点（可附加视角角度覆盖），而非在 YAML 中手写相机坐标。选中某个房间时，`3D` 视图平滑聚焦其 3D 包围盒（保留相邻房间上下文并保持自动 **Wall Cutaway（外墙剖切）**），`2D` 视图同步平移放大至该房间区域，**Status Drawer（实时状态抽屉）**按房间分组呈现 **Device Binding（设备绑定）**。
+2. **桌面端纯净画布 + 遮挡感知磁吸拾取**：精细指针设备（`pointer: fine`）在全景与单房间视图下均不常驻显示圆点标点，保持建筑微缩画面的克制感。为避免台灯、壁灯、薄屏等小尺寸 3D 网格要求像素级精准点击，拾取逻辑优先采用精确射线命中；未命中时在宽容屏幕半径内回退匹配最近的未遮挡绑定节点，并通过射线检测确认镜头与设备之间无实心墙体阻挡。粗指针触控设备（`pointer: coarse`）常驻微光圆点，并将点击热区扩大至 `44×44 px`。
+3. **Dual-Tree（双树）WebGL 无障碍**：将 WebGL `<canvas>` 标记为 `aria-hidden="true"`，并叠加一层语义化 HTML `<button>` **Device Marker（设备标点）**（桌面端仅在键盘 `:focus-visible` 时显露，支持 `Enter` / `Space` 执行操作及 `i` / `Shift+F10` 触发 `hass-more-info`）；同时让舞台容器支持键盘焦点与方向键旋转 / 平移、缩放和重置全景，补齐 **Status Drawer（实时状态抽屉）**焦点移入与归还、分离的礼貌 / 紧急实时播报区、WCAG 2.2 AA（`≥ 4.5:1`）对比度、`forced-colors` 样式回退以及完整的 `prefers-reduced-motion` 支持（瞬时切换视角与剖切、静态展示运行态气流与光环）。
 
-## Considered Options
+## 备选方案
 
-- **Hardcoded camera coordinates per room in YAML**: Breaks whenever Blender room proportions change and cannot derive 2D floorplan framing bounds automatically.
-- **Room isolation (hiding non-selected rooms)**: Loses spatial orientation between rooms and complicates shared interior walls in glTF models.
-- **Always-on desktop markers (or room-only desktop markers)**: Improves zero-hover discovery, but adds floating dots across the miniature model and weakens the quiet architectural diorama aesthetic.
-- **Canvas-only interaction without Dual-Tree DOM controls**: Leaves keyboard and screen-reader users unable to inspect or operate devices directly in the scene.
+- **在 YAML 里为每个房间硬编码相机坐标**：Blender 中一调整房间尺寸坐标就会失效，也无法自动推导 `2D` 平面图的框选缩放比例。
+- **房间隔离模式（切入单房间时隐藏其余房间）**：容易丢失房间之间的空间方位感，且共用内墙在 glTF 模型中的拆分维护成本高。
+- **桌面端常驻显示圆点标点（或进入单房间后常驻）**：能进一步降低零悬停发现成本，但会在微缩模型表面浮出大量圆点，削弱静谧箱庭观感。
+- **仅靠 `<canvas>` 指针交互、不做双树 DOM 层**：键盘与屏幕阅读器用户无法在场景中浏览或直接控制绑定设备。

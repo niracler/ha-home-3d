@@ -1,11 +1,11 @@
-# Solar-Driven Washi UI and Native Home Assistant `more-info` Delegation
+# 随太阳联动的和纸界面与 Home Assistant 原生 `more-info` 委托
 
-To preserve the tactile miniature-model atmosphere of a **Hakoniwa Card** without duplicating Home Assistant's domain-specific device controls, the card UI follows two architectural rules:
+为了在保留 **Hakoniwa Card（箱庭卡片）**微缩建筑质感的同时，不重复造一套各设备域的精细调节控件，卡片界面遵循以下 2 条架构约束：
 
-1. **Solar-driven interior surface, HA-native outer frame**: The outer `<ha-card>` shell inherits Home Assistant's card border radius, border, and shadow tokens so it aligns cleanly with neighboring dashboard cards. Inside the card, floating chrome (**Control Dock**, **Status Drawer**, and **Device Markers**) adapts to the **Diorama**'s real solar phase—warm washi paper with charcoal ink during daylight and warm charcoal stone with bone ink at night (or an explicit `theme_mode` override)—rather than following Home Assistant's static light/dark toggle.
-2. **Direct control with native `hass-more-info` delegation**: Tapping a bound node executes its resolved action directly (with a native `<dialog>` confirmation step for `switch.*` per ADR-0003). Fine-grained controls (brightness, color temperature, HVAC temperature/mode, fan speed, history) are delegated to Home Assistant's native `hass-more-info` event via long-press or the **Status Drawer** detail action rather than rebuilt inside the card.
+1. **内部浮层随太阳切换，外框继承 HA 原生令牌**：外层 `<ha-card>` 继承 Home Assistant 的圆角、边框与阴影变量，确保与同屏其他卡片视觉协调；卡片内部的浮层（**Control Dock（悬浮控制坞）**、**Status Drawer（实时状态抽屉）**和 **Device Marker（设备标点）**）跟随 **Diorama（景箱）**的真实太阳阶段在「日间和纸米白 + 炭墨字」与「夜间暖炭石纹 + 骨白字」之间自动切换（也支持 `theme_mode` 显式覆盖），而不强行跟随 HA 全局深浅色开关。
+2. **轻点直控，详控委托原生 `hass-more-info`**：点击绑定节点直接执行解析后的控制指令（`switch.*` 按 ADR-0003 经原生 `<dialog>` 二次确认）；亮度、色温、空调温度与模式、风扇档位、历史曲线等精细调节，统一通过长按、快捷键或 **Status Drawer（实时状态抽屉）**详情按钮派发 Home Assistant 原生 `hass-more-info` 事件，不在卡片内重复实现。
 
-## Considered Options
+## 备选方案
 
-- **Follow Home Assistant's global light/dark theme for overlays**: Simpler CSS token forwarding, but produces jarring mismatches such as dark overlays over a sunlit paper diorama or bright white drawers over a night scene.
-- **In-card custom control popovers for every entity domain**: Adds thousands of lines of custom sliders and picker widgets that drift behind Home Assistant's native `more-info` dialogs.
+- **卡片内浮层直接跟随 HA 全局深浅色主题**：CSS 变量透传更简单，但容易出现正午日光景箱配深色浮层、或深夜暖灯景箱配刺眼白卡片的割裂感。
+- **在卡片内为每个实体域自建控制弹窗**：会引入数千行自定义滑杆与选择器代码，且会随 Home Assistant 原生 `more-info` 对话框迭代而持续失步。

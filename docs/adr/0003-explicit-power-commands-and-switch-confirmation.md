@@ -1,8 +1,8 @@
-# Explicit Power Commands and Default Confirmation for Switches
+# 电源控制统一发送显式指令，插座默认启用二次确认
 
-Under WebSocket latency or stale UI state, blind `toggle` service calls can invert the user's intended power state, and accidental taps on mains power switches (such as a smart plug powering a desktop PC) risk data loss. Action resolution therefore always expands interactive power controls into explicit `turn_on` or `turn_off` service calls derived from the latest known entity state, disables actions when an entity is missing, unavailable, or unknown, and defaults `switch.*` bindings to require confirmation unless `confirm_control: false` is explicitly set.
+在 WebSocket 延迟或界面状态滞后的场景下，盲发 `toggle` 服务调用可能把设备切到与用户预期相反的状态；误触高风险电源开关（如台式机智能插座）则可能导致数据丢失。因此动作解析层始终根据最新已知实体状态，将交互式电源操作展开为显式的 `turn_on` 或 `turn_off` 服务调用；当实体缺失、离线或状态未知时禁用操作；对 `switch.*` 绑定默认要求二次确认，除非显式配置 `confirm_control: false`。
 
-## Considered Options
+## 备选方案
 
-- **Native `toggle` calls**: Simpler to dispatch, but non-idempotent when state updates lag or a user taps twice.
-- **Per-device custom `kind` rules (e.g., hardcoding `pc`)**: Duplicates Home Assistant's own entity domains; treating all `switch.*` entities as confirmation-required by default with explicit opt-out is safer and domain-agnostic.
+- **直接调用原生 `toggle`**：派发逻辑更简单，但在状态回传滞后或用户连点两次时不具备幂等性。
+- **按自定义设备类型（如硬编码 `pc`）单独拦截**：重复定义了 Home Assistant 已有的实体域分类；统一按 `switch.*` 域默认确认并允许显式关闭，更安全且与具体设备无关。
