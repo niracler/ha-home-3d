@@ -702,3 +702,97 @@ export function resolveBindingAction(
     entityId: binding.entity,
   };
 }
+
+/**
+ * Produces an immediate optimistic entity snapshot for explicit power commands so 3D visuals,
+ * status labels, and rapid follow-up taps respond on the same frame without blocking on network roundtrips.
+ */
+export function createOptimisticSnapshot(
+  current: EntityStateSnapshot | undefined,
+  action: BindingAction,
+): EntityStateSnapshot | null {
+  if (action.kind !== 'call-service') return null;
+  if (action.intent !== 'turn_on' && action.intent !== 'turn_off') return null;
+  if (!current || !isEntityAvailable(current)) return null;
+
+  const domain = getEntityDomain(current.entity_id);
+  const attrs: Record<string, unknown> = { ...(current.attributes ?? {}) };
+
+  if (domain === 'climate') {
+    if (action.intent === 'turn_off') {
+      return {
+        ...current,
+        state: 'off',
+        attributes: { ...attrs, hvac_action: 'off' },
+      };
+    }
+
+    const requestedMode =
+      typeof action.serviceData?.hvac_mode === 'string' && action.serviceData.hvac_mode.trim()
+        ? action.serviceData.hvac_mode.trim().toLowerCase()
+        : null;
+    const currentLower = String(current.state ?? '').trim().toLowerCase();
+    const rawModes = Array.isArray(attrs.hvac_modes)
+      ? attrs.hvac_modes
+          .filter((m): m is string => typeof m === 'string')
+          .map((m) => m.trim().toLowerCase())
+      : [];
+    const fallbackMode =
+      rawModes.find((m) => m === 'auto') ??
+      rawModes.find((m) => m === 'cool') ??
+      rawModes.find((m) => m === 'heat') ??
+      rawModes.find((m) => m !== 'off') ??
+      'auto';
+    const nextMode = requestedMode ?? (currentLower && currentLower !== 'off' ? currentLower : fallbackMode);
+    const nextHvacAction =
+      nextMode === 'cool'
+        ? 'cooling'
+        : nextMode === 'heat'
+          ? 'heating'
+          : nextMode === 'dry'
+            ? 'drying'
+            : nextMode === 'fan_only'
+              ? 'fan'
+              : 'idle';
+
+    return {
+      ...current,
+      state: nextMode,
+      attributes: { ...attrs, hvac_action: nextHvacAction },
+    };
+  }
+
+  if (POWER_DOMAINS.has(domain)) {
+    const nextState = action.intent === 'turn_on' ? 'on' : 'off';
+    if (domain === 'humidifier' && attrs.action !== undefined) {
+      const deviceClass = typeof attrs.device_class === 'string' ? attrs.device_class.trim().toLowerCase() : '';
+      attrs.action =
+        action.intent === 'turn_on' ? (deviceClass === 'dehumidifier' ? 'drying' : 'humidifying') : 'off';
+    }
+    return {
+      ...current,
+      state: nextState,
+      attributes: attrs,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Checks whether a real Home Assistant entity state now agrees with an active optimistic target,
+ * accounting for climate units that restore their remembered non-off HVAC mode on `climate.turn_on`.
+ */
+export function doesRealStateMatchOptimistic(
+  real: EntityStateSnapshot | undefined,
+  optimistic: EntityStateSnapshot,
+): boolean {
+  if (!real || !isEntityAvailable(real)) return false;
+  const realLower = String(real.state ?? '').trim().toLowerCase();
+  const optLower = String(optimistic.state ?? '').trim().toLowerCase();
+
+  if (getEntityDomain(optimistic.entity_id) === 'climate') {
+    return optLower === 'off' ? realLower === 'off' : realLower !== 'off';
+  }
+  return realLower === optLower;
+}

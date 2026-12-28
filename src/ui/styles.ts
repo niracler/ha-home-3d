@@ -800,8 +800,7 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-main-btn[data-busy='true'] {
-      opacity: 0.55;
-      pointer-events: none;
+      opacity: 0.86;
     }
 
     .device-left {
