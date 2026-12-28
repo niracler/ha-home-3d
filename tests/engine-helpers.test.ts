@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import {
   disposeObjectResources,
   haRgbToLinearColor,
+  isTargetOccludedByHits,
+  resolveMagneticBinding,
   resolvePickedBinding,
 } from '../src/scene/engine.ts';
 
@@ -104,4 +106,71 @@ test('disposeObjectResources disposes model textures and closes ImageBitmap sour
   assert.equal(envDisposes, 0, 'excluded scene environment texture must not be disposed');
 
   origEnvDispose();
+});
+
+test('isTargetOccludedByHits blocks occluded devices behind solid walls while allowing cutaway and glass', () => {
+  const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0.25);
+  const wallMat = new THREE.MeshStandardMaterial({ clippingPlanes: [clipPlane] });
+  const glassMat = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.2 });
+  const lampMat = new THREE.MeshStandardMaterial();
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+
+  const wallMesh = new THREE.Mesh(geo, wallMat);
+  const glassMesh = new THREE.Mesh(geo, glassMat);
+  const lampMesh = new THREE.Mesh(geo, lampMat);
+  const bindingMap = new Map<THREE.Object3D, string>([[lampMesh, 'desk_lamp']]);
+
+  // Solid unclipped wall in front of the lamp blocks magnetic picking
+  assert.equal(
+    isTargetOccludedByHits(
+      [{ distance: 2.0, point: new THREE.Vector3(0, 0.1, 0), object: wallMesh }],
+      bindingMap,
+      'desk_lamp',
+      3.5,
+    ),
+    true,
+  );
+
+  // Clipped upper wall + glass pane do not block the lamp behind them
+  assert.equal(
+    isTargetOccludedByHits(
+      [
+        { distance: 2.0, point: new THREE.Vector3(0, 1.5, 0), object: wallMesh },
+        { distance: 2.5, point: new THREE.Vector3(0, 1.0, 0), object: glassMesh },
+        { distance: 3.4, point: new THREE.Vector3(0, 0.9, 0), object: lampMesh },
+      ],
+      bindingMap,
+      'desk_lamp',
+      3.5,
+    ),
+    false,
+  );
+
+  // Wall behind the lamp (farther than targetDistance) does not occlude it
+  assert.equal(
+    isTargetOccludedByHits(
+      [{ distance: 3.8, point: new THREE.Vector3(0, 0.1, 0), object: wallMesh }],
+      bindingMap,
+      'desk_lamp',
+      3.5,
+    ),
+    false,
+  );
+
+  disposeObjectResources(null, [geo], [wallMat, glassMat, lampMat]);
+});
+
+test('resolveMagneticBinding selects the closest unoccluded candidate within radius and breaks ties by depth', () => {
+  const candidates = [
+    { bindingId: 'hidden_behind_wall', screenX: 101, screenY: 100, cameraDistance: 2.0, occluded: true },
+    { bindingId: 'far_lamp', screenX: 140, screenY: 100, cameraDistance: 3.0, occluded: false },
+    { bindingId: 'desk_lamp', screenX: 112, screenY: 106, cameraDistance: 4.0, occluded: false },
+    { bindingId: 'monitor', screenX: 112, screenY: 106, cameraDistance: 3.2, occluded: false },
+  ];
+
+  // Ignores closer occluded candidate and out-of-radius candidate, breaks screen tie by closer cameraDistance
+  assert.equal(resolveMagneticBinding(100, 100, candidates, 28), 'monitor');
+
+  // Returns null when every unoccluded candidate is outside maxRadiusPx
+  assert.equal(resolveMagneticBinding(10, 10, candidates, 28), null);
 });

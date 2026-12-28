@@ -40,8 +40,12 @@ _Avoid_: Camera mode, Perspective/Ortho
 The mechanism that slices camera-facing exterior walls down to baseboard height with solid cross-section caps in low-angle `3D` views while restoring full walls in high overview and `2D` views.
 _Avoid_: Wall hide, Clip plane
 
+**Room（房间）**:
+A named spatial zone within a **Diorama** whose physical bounds come from a named node in the **Model Asset**, allowing focused framing and spatial grouping of **Device Bindings**.
+_Avoid_: Area, Floor, Camera preset, Viewpoint
+
 **Control Dock（悬浮控制坞）**:
-The compact floating bar at the bottom of a **Hakoniwa Card** for switching viewpoints and **Viewport Mode** (`3D` / `2D`) without adding permanent vertical chrome.
+The compact floating bar at the bottom of a **Hakoniwa Card** for switching between the full **Diorama** overview, individual **Rooms**, and **Viewport Mode** (`3D` / `2D`) without adding permanent vertical chrome.
 _Avoid_: Toolbar, Bottom bar, Nav bar
 
 **Status Drawer（实时状态抽屉）**:

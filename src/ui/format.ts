@@ -1,4 +1,4 @@
-import type { DeviceBindingConfig, EnvironmentConfig } from '../schema/diorama.ts';
+import type { DeviceBindingConfig, EnvironmentConfig, RoomConfig } from '../schema/diorama.ts';
 import {
   describeBindingState,
   isEntityAvailable,
@@ -33,6 +33,38 @@ export interface LiveBindingOverview {
   offlineCount: number;
   totalCount: number;
   summaryText: string;
+}
+
+export interface RoomBindingGroup {
+  roomId: string | null;
+  roomName: string;
+  bindings: DeviceBindingConfig[];
+}
+
+export function groupBindingsByRoom(
+  rooms: readonly RoomConfig[],
+  bindings: readonly DeviceBindingConfig[],
+): RoomBindingGroup[] {
+  if (bindings.length === 0) return [];
+  if (rooms.length === 0 || !bindings.some((b) => b.room !== undefined)) {
+    return [{ roomId: null, roomName: '设备', bindings: [...bindings] }];
+  }
+
+  const matchedRoomIds = new Set(rooms.map((r) => r.id));
+  const groups: RoomBindingGroup[] = [];
+  for (const room of rooms) {
+    const matched = bindings.filter((b) => b.room === room.id);
+    if (matched.length > 0) {
+      groups.push({ roomId: room.id, roomName: room.name, bindings: matched });
+    }
+  }
+  const unassigned = bindings.filter(
+    (b) => b.room === undefined || !matchedRoomIds.has(b.room),
+  );
+  if (unassigned.length > 0) {
+    groups.push({ roomId: null, roomName: '其他设备', bindings: unassigned });
+  }
+  return groups;
 }
 
 const WEATHER_ZH: Record<string, string> = {

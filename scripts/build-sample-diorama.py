@@ -742,8 +742,8 @@ def build_studio(assets_dir: Path | None, max_tex_size: int) -> None:
         )
 
     # --- Soft Rounded-Corner Woven Area Rug with Sage Border ---
-    add_rounded_slab("Rug_Border", 2.74, 2.26, 0.014, 0.28, (-0.30, -0.34, 0.007), m_rug_border, bevel=0.005)
-    add_rounded_slab("Rug_Main", 2.52, 2.04, 0.018, 0.22, (-0.30, -0.34, 0.010), m_rug, bevel=0.006, box_uv_scale=1.2)
+    rug_border = add_rounded_slab("Rug_Border", 2.74, 2.26, 0.014, 0.28, (-0.30, -0.34, 0.007), m_rug_border, bevel=0.005)
+    rug_main = add_rounded_slab("Rug_Main", 2.52, 2.04, 0.018, 0.22, (-0.30, -0.34, 0.010), m_rug, bevel=0.006, box_uv_scale=1.2)
 
     # --- Sleeping Nook (North-West Corner: Warm Maple Cozy Bed) ---
     bed = add_empty("Bed_Main", (-1.52, 1.32, 0.0))
@@ -800,7 +800,7 @@ def build_studio(assets_dir: Path | None, max_tex_size: int) -> None:
     add_cylinder("CT_Mug", 0.036, 0.038, 0.072, (-0.42, -0.54, 0.42), m_terracotta, parent=table)
 
     # --- Cozy Knitted Pouf / Reading Ottoman ---
-    add_pillow_cushion("Reading_Pouf", (0.64, 0.64, 0.36), (0.48, -0.96, 0.19), m_sage, puffiness=0.22, subsurf_level=2)
+    pouf = add_pillow_cushion("Reading_Pouf", (0.64, 0.64, 0.36), (0.48, -0.96, 0.19), m_sage, puffiness=0.22, subsurf_level=2)
 
     # --- Real Sculpted Botanical Potted Plants (ZERO ball trees!) ---
     plant = add_empty("Plant_Corner", (-2.26, -1.82, 0.0))
@@ -940,6 +940,17 @@ def build_studio(assets_dir: Path | None, max_tex_size: int) -> None:
     add_cylinder("Purifier_Body", 0.155, 0.15, 0.50, (2.34, 0.74, 0.30), m_cream_ceramic, parent=purifier)
     add_cylinder("Purifier_Grille", 0.125, 0.125, 0.022, (2.34, 0.74, 0.555), m_charcoal, parent=purifier)
     add_cylinder("Purifier_Indicator", 0.142, 0.142, 0.016, (2.34, 0.74, 0.545), m_purifier_ring, parent=purifier)
+
+    # --- Named Spatial Room Nodes (glTF bounding-box anchors for Room framing) ---
+    room_lounge = add_empty("Room_Lounge", (0.0, 0.0, 0.0))
+    room_sleep = add_empty("Room_Sleep", (0.0, 0.0, 0.0))
+    room_study = add_empty("Room_Study", (0.0, 0.0, 0.0))
+    bpy.context.view_layer.update()
+    for obj in (rug_border, rug_main, sofa, table, pouf, plant, shelf, lamp_floor):
+        attach_parent(obj, room_lounge)
+    attach_parent(bed, room_sleep)
+    for obj in (desk, chair, lamp_desk, purifier):
+        attach_parent(obj, room_study)
 
     downscale_images(max_tex_size)
 

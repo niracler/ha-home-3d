@@ -87,8 +87,12 @@ card.addEventListener('hakoniwa-ready', () => {
     card.triggerBindingAction('workstation');
   } else if (shotParam === 'mobile') {
     card.showMarkers = true;
-  } else if (shotParam === 'back') {
-    card.setViewpoint('back', false);
+  } else if (shotParam === 'room-study') {
+    card.focusRoom('study', false);
+  } else if (shotParam === 'room-sleep') {
+    card.focusRoom('sleep', false);
+  } else if (shotParam === 'room-lounge') {
+    card.focusRoom('lounge', false);
   }
   document.body.dataset.hakoniwaReady = 'true';
   window.__hakoniwaReady = true;

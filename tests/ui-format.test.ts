@@ -8,6 +8,7 @@ import {
   formatBindingStatus,
   formatConfirmPrompt,
   formatEnvironmentSummary,
+  groupBindingsByRoom,
   isNightSurface,
   summarizeLiveBindings,
 } from '../src/ui/format.ts';
@@ -121,4 +122,36 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
   assert.equal(prompt.heading, '关闭「电脑工位插座」？');
   assert.equal(prompt.confirmLabel, '确认关闭');
   assert.equal(formatActionFeedback(workstation.name, action), '电脑工位插座 · 已关闭');
+});
+
+test('groupBindingsByRoom groups devices by configured room order and falls back cleanly when ungrouped', () => {
+  const grouped = groupBindingsByRoom(SAMPLE_STUDIO_DIORAMA.rooms, SAMPLE_STUDIO_DIORAMA.bindings);
+  assert.deepEqual(
+    grouped.map((g) => [g.roomId, g.roomName, g.bindings.length]),
+    [
+      ['lounge', '客厅', 1],
+      ['sleep', '卧室', 1],
+      ['study', '书房', 5],
+    ],
+  );
+
+  const flat = groupBindingsByRoom(
+    [],
+    SAMPLE_STUDIO_DIORAMA.bindings.map(({ room: _room, ...rest }) => rest),
+  );
+  assert.equal(flat.length, 1);
+  assert.equal(flat[0]?.roomName, '设备');
+  assert.equal(flat[0]?.bindings.length, 7);
+
+  const mixed = groupBindingsByRoom(SAMPLE_STUDIO_DIORAMA.rooms, [
+    SAMPLE_STUDIO_DIORAMA.bindings[0]!,
+    { id: 'extra', object: 'Extra', entity: 'light.extra', name: '走廊灯' },
+  ]);
+  assert.deepEqual(
+    mixed.map((g) => [g.roomId, g.roomName]),
+    [
+      ['study', '书房'],
+      [null, '其他设备'],
+    ],
+  );
 });

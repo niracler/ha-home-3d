@@ -11,6 +11,7 @@ export {
   hakoniwaCardConfigSchema,
   parseCardConfig,
   parseDioramaConfig,
+  roomConfigSchema,
   serviceNameSchema,
   tapActionSchema,
   type DeviceBindingConfig,
@@ -20,6 +21,8 @@ export {
   type EnvironmentConfig,
   type HakoniwaCardConfig,
   type HakoniwaCardConfigInput,
+  type RoomConfig,
+  type RoomConfigInput,
   type TapAction,
 } from './schema/diorama.ts';
 
@@ -83,12 +86,14 @@ export {
   formatConfirmPrompt,
   formatEnvironmentSummary,
   formatTelemetryLine,
+  groupBindingsByRoom,
   isNightSurface,
   summarizeLiveBindings,
   type EnvironmentSummary,
   type FormattedBindingStatus,
   type IndicatorTone,
   type LiveBindingOverview,
+  type RoomBindingGroup,
 } from './ui/format.ts';
 
 export {
@@ -102,7 +107,6 @@ export {
   HakoniwaCardElement,
   registerHakoniwaCard,
   type HomeAssistantLike,
-  type ViewpointPresetId,
 } from './ui/hakoniwa-card.ts';
 
 import { registerHakoniwaCard } from './ui/hakoniwa-card.ts';
