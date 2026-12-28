@@ -537,8 +537,14 @@ export class HakoniwaCardElement extends LitElement {
     this.inspectorReturnFocusEl = null;
     await this.updateComplete;
     if (!this.isConnected || this._inspectedTarget) return;
-    if (returnEl && returnEl.isConnected) {
+    if (returnEl && returnEl.isConnected && !returnEl.closest('[inert]')) {
       returnEl.focus({ preventScroll: true });
+      if (this.shadowRoot?.activeElement === returnEl) {
+        return;
+      }
+    }
+    if (returnEl?.closest('#hakoniwa-status-drawer')) {
+      this.renderRoot.querySelector<HTMLElement>('.live-trigger')?.focus({ preventScroll: true });
       return;
     }
     this.renderRoot.querySelector<HTMLElement>('.stage')?.focus({ preventScroll: true });

@@ -603,6 +603,103 @@ function renderSwitchControls(
   `;
 }
 
+function renderCoverControls(
+  binding: DeviceBindingConfig,
+  state: Extract<BindingState, { kind: 'cover' }>,
+  cb: InspectorCallbacks,
+): TemplateResult {
+  const position = state.position;
+  const handlePosition = (ev: Event, commit: boolean) => {
+    const input = ev.currentTarget as HTMLInputElement;
+    const nextPos = Math.max(0, Math.min(100, Number(input.value) || 0));
+    cb.onSliderInput(
+      binding.entity,
+      'cover',
+      'set_cover_position',
+      { entity_id: binding.entity, position: nextPos },
+      { state: nextPos > 0 ? 'open' : 'closed', attributes: { current_position: nextPos } },
+      commit,
+    );
+  };
+
+  return html`
+    <div class="inspector-controls">
+      <div class="pill-rail" role="group" aria-label="窗帘控制">
+        <button
+          type="button"
+          class="insp-pill"
+          aria-pressed=${state.coverState === 'open' || state.coverState === 'opening' ? 'true' : 'false'}
+          @click=${() =>
+            cb.onInvokeService(
+              binding.entity,
+              'cover',
+              'open_cover',
+              { entity_id: binding.entity },
+              `${binding.name} · 正在打开`,
+              { state: 'opening' },
+            )}
+        >
+          打开
+        </button>
+        <button
+          type="button"
+          class="insp-pill"
+          @click=${() =>
+            cb.onInvokeService(
+              binding.entity,
+              'cover',
+              'stop_cover',
+              { entity_id: binding.entity },
+              `${binding.name} · 已停止`,
+            )}
+        >
+          停止
+        </button>
+        <button
+          type="button"
+          class="insp-pill"
+          aria-pressed=${state.coverState === 'closed' || state.coverState === 'closing' ? 'true' : 'false'}
+          @click=${() =>
+            cb.onInvokeService(
+              binding.entity,
+              'cover',
+              'close_cover',
+              { entity_id: binding.entity },
+              `${binding.name} · 正在关闭`,
+              { state: 'closing' },
+            )}
+        >
+          关闭
+        </button>
+      </div>
+
+      ${position !== null
+        ? html`
+            <label class="slider-field">
+              <span class="slider-label-row">
+                <span>开合度</span>
+                <span class="slider-value">${position}%</span>
+              </span>
+              <input
+                type="range"
+                class="hakoniwa-slider"
+                min="0"
+                max="100"
+                step="1"
+                .value=${String(position)}
+                style=${sliderStyle(position, 0, 100)}
+                aria-label=${`${binding.name}开合度`}
+                aria-valuetext=${`开合度 ${position}%`}
+                @input=${(ev: Event) => handlePosition(ev, false)}
+                @change=${(ev: Event) => handlePosition(ev, true)}
+              />
+            </label>
+          `
+        : nothing}
+    </div>
+  `;
+}
+
 function renderVacuumControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'vacuum' }>,
@@ -949,6 +1046,9 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
         break;
       case 'vacuum':
         controls = renderVacuumControls(binding, state, callbacks);
+        break;
+      case 'cover':
+        controls = renderCoverControls(binding, state, callbacks);
         break;
       case 'media_player':
         controls = renderMediaControls(
