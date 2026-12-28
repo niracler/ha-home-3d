@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Hakoniwa · 3D/2D Scene Engine Preview</title>
+    <title>Hakoniwa Card · Local Preview</title>
     <style>
       * {
         box-sizing: border-box;
@@ -11,77 +11,101 @@
       html,
       body {
         margin: 0;
-        width: 100%;
-        height: 100%;
-        overflow: hidden;
-        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
-        background: #171b24;
+        min-height: 100vh;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+          'Hiragino Sans GB', 'Segoe UI', sans-serif;
+        background: #eceae4;
+        color: #1f1d1a;
       }
-      #stage {
-        position: fixed;
-        inset: 0;
+      html:has(body.ha-dark),
+      body.ha-dark {
+        background: #141413;
+        color: #f2efe9;
+      }
+      .preview-shell {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
       }
       .dev-bar {
-        position: fixed;
-        top: 14px;
-        left: 14px;
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
-        padding: 8px 10px;
-        border-radius: 10px;
-        background: rgba(20, 24, 32, 0.78);
-        color: #f4f1ea;
-        backdrop-filter: blur(8px);
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.78);
+        border: 1px solid rgba(31, 29, 26, 0.1);
         font-size: 12px;
-        z-index: 10;
+      }
+      body.ha-dark .dev-bar {
+        background: rgba(34, 32, 29, 0.85);
+        border-color: rgba(242, 239, 233, 0.12);
+      }
+      .dev-bar-label {
+        font-weight: 600;
+        opacity: 0.65;
+        margin-right: 4px;
       }
       .dev-bar button {
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(31, 29, 26, 0.14);
+        background: transparent;
         color: inherit;
-        border-radius: 6px;
-        padding: 4px 9px;
+        border-radius: 7px;
+        padding: 5px 10px;
         cursor: pointer;
         font-size: 12px;
       }
+      body.ha-dark .dev-bar button {
+        border-color: rgba(242, 239, 233, 0.16);
+      }
       .dev-bar button.active {
-        background: #d8a25e;
-        color: #181715;
+        background: #1f1d1a;
+        color: #fdfbf7;
         border-color: transparent;
-        font-weight: 600;
       }
-      .dev-status {
-        position: fixed;
-        left: 14px;
-        bottom: 14px;
-        padding: 6px 10px;
-        border-radius: 8px;
-        background: rgba(20, 24, 32, 0.72);
-        color: #e7e2d8;
-        font-size: 12px;
-        z-index: 10;
+      body.ha-dark .dev-bar button.active {
+        background: #f2efe9;
+        color: #1f1d1a;
       }
-      body.clean-shot .dev-bar,
-      body.clean-shot .dev-status {
+      .dev-log {
+        margin-left: auto;
+        opacity: 0.72;
+        font-family: ui-monospace, Menlo, monospace;
+        font-size: 11.5px;
+      }
+      body.clean-shot .dev-bar {
         display: none;
+      }
+      body.clean-shot .preview-shell {
+        padding: 16px;
+        max-width: 1240px;
+      }
+      @media (max-width: 560px) {
+        .preview-shell {
+          padding: 12px;
+        }
       }
     </style>
   </head>
   <body>
-    <div id="stage"></div>
-    <div class="dev-bar" id="controls">
-      <button data-mode="3d" class="active">3D</button>
-      <button data-mode="2d">2D</button>
-      <button data-time="day" class="active">白天</button>
-      <button data-time="golden">黄昏</button>
-      <button data-time="night">夜晚</button>
-      <button data-pose="front">正面视角</button>
-      <button data-pose="back">背面剖切</button>
-      <button data-pose="overview">高俯角全墙</button>
-      <button data-toggle-door>开关入户门</button>
-    </div>
-    <div class="dev-status" id="status">正在加载 Sample Diorama…</div>
+    <main class="preview-shell">
+      <div class="dev-bar" id="dev-bar">
+        <span class="dev-bar-label">HA 模拟</span>
+        <button data-time="day" class="active">白天</button>
+        <button data-time="golden">黄昏</button>
+        <button data-time="night">夜晚</button>
+        <button data-toggle-door>开关入户门</button>
+        <button data-toggle-markers>触屏标点</button>
+        <button data-open-confirm>插座确认弹窗</button>
+        <button data-simulate-error>配置报错态</button>
+        <span class="dev-log" id="dev-log">就绪</span>
+      </div>
+      <div id="card-mount"></div>
+    </main>
     <script type="module" src="/src/dev/preview.ts"></script>
   </body>
 </html>

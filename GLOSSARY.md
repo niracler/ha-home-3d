@@ -1,41 +1,57 @@
 # Hakoniwa
 
-A personal open-source 3D/2D miniature home model for Home Assistant dashboards and read-only public showcases.
+面向 Home Assistant 仪表盘与只读公开展示的个人开源 3D / 2D 微缩家居模型。
 
-## Language
+## 领域词表
 
-**Diorama（景箱）**:
-A self-contained 3D/2D miniature representation of a living space that includes only the physical architecture, objects, and ambient states belonging to that space (excluding non-spatial dashboard widgets such as remote office metrics, calendars, or global alert banners).
-_Avoid_: Scene, Home, Floorplan, Dashboard
+**景箱（Diorama）**：
+一个自包含的 3D / 2D 居住空间微缩模型，只包含归属于该空间的物理建筑、物品与环境状态（不包含远程工位指标、日历、全局告警横幅等非空间仪表盘组件）。
+_避免使用_：Scene、Home、Floorplan、Dashboard
 
-**Sample Diorama（示例景箱）**:
-A fictional **Diorama** committed to the public repository with no real residential layout, personal media, or private identifiers, used for demos, previews, and verification.
-_Avoid_: Mock, Fixture, Test data
+**示例景箱（Sample Diorama）**：
+提交到公开仓库中的虚构**景箱**，不含任何真实住宅户型、个人照片或私密标识，用于演示、预览与验证。
+_避免使用_：Mock、Fixture、Test data
 
-**Personal Diorama（私人景箱）**:
-The author's real **Diorama** and personal assets kept strictly on local machines or private environments, never committed to public version control.
-_Avoid_: Local Override, Local patch
+**私人景箱（Personal Diorama）**：
+作者本人的真实**景箱**及个人资产，仅保留在本地设备或私有环境中，绝不提交到公开版本控制。
+_避免使用_：Local Override、Local patch
 
-**Hakoniwa Card（箱庭卡片）**:
-The interactive Home Assistant dashboard host that presents a **Diorama** and connects its in-space devices to live Home Assistant state and control.
-_Avoid_: Card bundle, Bundle, HA plugin
+**箱庭卡片（Hakoniwa Card）**：
+Home Assistant 仪表盘中的交互宿主卡片，负责呈现**景箱**并将空间内的设备连接到 Home Assistant 实时状态与控制能力。
+_避免使用_：Card bundle、Bundle、HA plugin
 
-**Model Asset（模型资产）**:
-An external 3D architectural and furnishing model file that provides the physical geometry and appearance of a **Diorama**.
-_Avoid_: Scene file, Floorplan JSON, Mesh config
+**模型资产（Model Asset）**：
+外部制作的 3D 建筑与家居模型文件，为**景箱**提供物理几何形态与外观材质。
+_避免使用_：Scene file、Floorplan JSON、Mesh config
 
-**Device Binding（设备绑定）**:
-A mapping that connects one named spatial node in a **Model Asset** to a Home Assistant entity (plus optional companion telemetry entities) so the node reflects live state and accepts control.
-_Avoid_: Device kind, Device role, Widget
+**设备绑定（Device Binding）**：
+将**模型资产**中的一个命名空间节点映射到 Home Assistant 实体（及可选的伴随遥测实体）的对应关系，使该节点能实时呈现状态并响应控制操作。
+_避免使用_：Device kind、Device role、Widget
 
-**Environment（景箱环境）**:
-The global external inputs—sun position, weather, and resident presence—that drive lighting, atmosphere, and occupancy across an entire **Diorama**.
-_Avoid_: Weather widget, Status bar
+**景箱环境（Environment）**：
+驱动整个**景箱**光照、氛围与在住状态的全局外部输入，包括太阳位置、天气与住户在家状态。
+_避免使用_：Weather widget、Status bar
 
-**Viewport Mode（视图模式）**:
-The two viewing projections of a **Diorama**: an interactive `3D` perspective orbit view and a top-down `2D` orthographic floorplan view.
-_Avoid_: Camera mode, Perspective/Ortho
+**视图模式（Viewport Mode）**：
+**景箱**的两种投影观察方式：可交互的 `3D` 透视环绕视图与俯视 `2D` 正交平面视图。
+_避免使用_：Camera mode、Perspective/Ortho
 
-**Wall Cutaway（外墙剖切）**:
-The mechanism that slices camera-facing exterior walls down to baseboard height with solid cross-section caps in low-angle `3D` views while restoring full walls in high overview and `2D` views.
-_Avoid_: Wall hide, Clip plane
+**外墙剖切（Wall Cutaway）**：
+在低角度 `3D` 视图中将朝向镜头的近侧外墙平滑切低至踢脚线高度并封出实心截面，在高俯视和 `2D` 视图中自动还原完整墙体的机制。
+_避免使用_：Wall hide、Clip plane
+
+**房间（Room）**：
+**景箱**内按**模型资产**命名节点确定物理边界的空间分区，用于聚焦构图与对**设备绑定**进行空间分组。
+_避免使用_：Area、Floor、Camera preset、Viewpoint
+
+**悬浮控制坞（Control Dock）**：
+位于**箱庭卡片**底部的紧凑悬浮控制条，用于在全屋全景、各**房间**与**视图模式**（`3D` / `2D`）之间切换，不增加常驻竖向占空界面。
+_避免使用_：Toolbar、Bottom bar、Nav bar
+
+**实时状态抽屉（Status Drawer）**：
+点击**箱庭卡片**实时状态入口后按需展开的面板，汇总**景箱环境**读数与全部**设备绑定**清单，并兼顾触屏便捷操作。
+_避免使用_：Sidebar、Device list、Info modal
+
+**设备标点（Device Marker）**：
+附着在**景箱**绑定节点上的空间视觉提示——在指针设备上为锚定悬停展签，在触屏设备上为精致微光圆点——在不遮挡微缩空间的前提下传达交互状态。
+_避免使用_：Pin、Hotspot、Badge、Tooltip

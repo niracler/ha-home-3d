@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import CameraControls from 'camera-controls';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { DeviceBindingConfig, DioramaConfig } from '../schema/diorama.ts';
+import type { DeviceBindingConfig, DioramaConfig, RoomConfig } from '../schema/diorama.ts';
 import {
   describeBindingState,
   type BindingState,
@@ -27,9 +27,21 @@ import {
 
 CameraControls.install({ THREE });
 
+export interface ProjectedBindingMarker {
+  bindingId: string;
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
 export interface SceneEngineCallbacks {
   onSelectBinding?: (bindingId: string, state: BindingState) => void;
+  onLongPressBinding?: (bindingId: string, state: BindingState) => void;
   onHoverBinding?: (bindingId: string | null) => void;
+  onLightingChange?: (plan: SunLightingPlan) => void;
+  onViewModeChange?: (mode: ViewportMode) => void;
+  onRoomChange?: (roomId: string | null) => void;
+  onFrameRendered?: (markers: readonly ProjectedBindingMarker[]) => void;
   onLoaded?: (info: LoadedDioramaInfo) => void;
   onError?: (error: Error) => void;
 }
@@ -37,6 +49,8 @@ export interface SceneEngineCallbacks {
 export interface LoadedDioramaInfo {
   modelUrl: string;
   cutawayWallIds: string[];
+  roomIds: string[];
+  missingRoomObjects: string[];
   boundNodeIds: string[];
   missingBindingObjects: string[];
 }
@@ -65,18 +79,51 @@ interface AuthoredLightRef {
 
 interface EmissiveMaterialRef {
   material: THREE.MeshStandardMaterial;
+  baseColor: THREE.Color;
   baseEmissive: THREE.Color;
   baseIntensity: number;
+  isScreenLike: boolean;
+}
+
+interface EffectElement {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  basePosition: THREE.Vector3;
+  phaseOffset: number;
+}
+
+interface DeviceEffectRig {
+  kind: 'airflow' | 'rings';
+  group: THREE.Group;
+  elements: EffectElement[];
+  accentLight: THREE.PointLight | null;
+  active: boolean;
+  speed: number;
+  maxOpacity: number;
+}
+
+interface RoomRig {
+  config: RoomConfig;
+  center: THREE.Vector3;
+  radius: number;
+  width: number;
+  depth: number;
 }
 
 interface BoundNodeRig {
   binding: DeviceBindingConfig;
   root: THREE.Object3D;
   parentWall: CutawayWallRig | null;
+  localAnchor: THREE.Vector3;
+  localCenter: THREE.Vector3;
   meshes: THREE.Mesh[];
   lights: AuthoredLightRef[];
   emissives: EmissiveMaterialRef[];
   indicatorEmissives: EmissiveMaterialRef[];
+  louverMesh: THREE.Object3D | null;
+  louverRestX: number;
+  effectRig: DeviceEffectRig | null;
+  screenSpillLight: THREE.PointLight | null;
   doorRestY: number;
   doorOpenAngleRad: number;
   doorCurrentProgress: number;
@@ -86,11 +133,17 @@ interface BoundNodeRig {
 
 const MAX_DPR = 2;
 const SECTION_CAP_COLOR = 0x5c5043;
-const HOVER_EMISSIVE = new THREE.Color(0x6b8aa6);
+const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
+const SCREEN_OFF_COLOR = new THREE.Color(0x1b1f25);
 const POINTER_CLICK_MAX_PX = 6;
+const LONG_PRESS_MS = 420;
+const MAGNETIC_PICK_RADIUS_FINE_PX = 28;
+const MAGNETIC_PICK_RADIUS_TOUCH_PX = 36;
+const OCCLUSION_EPSILON_M = 0.05;
 const DOOR_SMOOTH_TIME_SEC = 0.08;
 const DEFAULT_FOV_DEG = 28;
 const DEFAULT_DISTANCE_SCALE = 3.15;
+const DEFAULT_ROOM_DISTANCE_SCALE = 2.35;
 
 function isCutawayWallNode(obj: THREE.Object3D): boolean {
   if (obj.userData?.hakoniwa_cutaway === true) return true;
@@ -167,6 +220,82 @@ export function resolvePickedBinding(
     if (isOpaque) return null;
   }
   return null;
+}
+
+export interface MagneticPickCandidate {
+  bindingId: string;
+  screenX: number;
+  screenY: number;
+  cameraDistance: number;
+  occluded: boolean;
+}
+
+/**
+ * Checks whether an opaque unbound mesh blocks line-of-sight between the camera and a bound node's
+ * world target point before reaching that binding.
+ */
+export function isTargetOccludedByHits(
+  hits: readonly THREE.Intersection[],
+  meshToBindingId: ReadonlyMap<THREE.Object3D, string>,
+  targetBindingId: string,
+  targetDistance: number,
+): boolean {
+  for (const hit of hits) {
+    if (!isObjectVisibleInHierarchy(hit.object)) continue;
+    const mesh = hit.object as THREE.Mesh;
+    const mat = Array.isArray(mesh.material)
+      ? (mesh.material[hit.face?.materialIndex ?? 0] ?? mesh.material[0])
+      : mesh.material;
+
+    if (mat?.clippingPlanes && mat.clippingPlanes.length > 0) {
+      const clipped = mat.clippingPlanes.some((plane) => plane.distanceToPoint(hit.point) < -0.005);
+      if (clipped) continue;
+    }
+
+    if (meshToBindingId.get(mesh) === targetBindingId) {
+      return false;
+    }
+
+    if (hit.distance >= targetDistance - OCCLUSION_EPSILON_M) {
+      return false;
+    }
+
+    const isOpaque = !mat || !mat.transparent || mat.opacity >= 0.95;
+    if (isOpaque) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the nearest unoccluded bound node within a screen-space tolerance radius when an exact
+ * mesh raycast misses small or narrow 3D devices (such as desk lamps or wall sconces).
+ */
+export function resolveMagneticBinding(
+  pointerX: number,
+  pointerY: number,
+  candidates: readonly MagneticPickCandidate[],
+  maxRadiusPx: number,
+): string | null {
+  let bestId: string | null = null;
+  let bestDistPx = maxRadiusPx;
+  let bestCamDist = Number.POSITIVE_INFINITY;
+
+  for (const candidate of candidates) {
+    if (candidate.occluded) continue;
+    const distPx = Math.hypot(candidate.screenX - pointerX, candidate.screenY - pointerY);
+    if (distPx > maxRadiusPx) continue;
+    if (
+      distPx < bestDistPx - 0.5 ||
+      (Math.abs(distPx - bestDistPx) <= 0.5 && candidate.cameraDistance < bestCamDist)
+    ) {
+      bestId = candidate.bindingId;
+      bestDistPx = distPx;
+      bestCamDist = candidate.cameraDistance;
+    }
+  }
+  return bestId;
 }
 
 interface ClosableBitmapSource {
@@ -257,8 +386,13 @@ export class HakoniwaSceneEngine {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
+  private readonly tmpLosNdc = new THREE.Vector2();
   private readonly tmpCamPos = new THREE.Vector3();
   private readonly tmpTarget = new THREE.Vector3();
+  private readonly tmpAnchor = new THREE.Vector3();
+  private readonly tmpCenter = new THREE.Vector3();
+  private readonly tmpProjectedAnchor = new THREE.Vector3();
+  private readonly tmpProjectedCenter = new THREE.Vector3();
 
   private readonly resizeObserver: ResizeObserver;
   private readonly disposableGeometries = new Set<THREE.BufferGeometry>();
@@ -276,9 +410,14 @@ export class HakoniwaSceneEngine {
   private modelFootprint = { width: 5.4, depth: 4.4 };
   private lastOrbitPreset = { azimuthDeg: 36, polarDeg: 52, distanceScale: DEFAULT_DISTANCE_SCALE };
   private hasCustom3DCamera = false;
+  private hasCustom2DCamera = false;
+  private activeRoomId: string | null = null;
+  private reducedMotion = false;
+  private reducedMotionQuery: MediaQueryList | null = null;
 
   private cutawayWalls: CutawayWallRig[] = [];
   private cutawayActive = false;
+  private roomRigs = new Map<string, RoomRig>();
   private boundRigs = new Map<string, BoundNodeRig>();
   private meshToBindingId = new Map<THREE.Object3D, string>();
   private pickableMeshes: THREE.Mesh[] = [];
@@ -286,6 +425,11 @@ export class HakoniwaSceneEngine {
 
   private hoveredBindingId: string | null = null;
   private pointerDownPos: { x: number; y: number } | null = null;
+  private activePointerId: number | null = null;
+  private readonly activePointerIds = new Set<number>();
+  private longPressTimer: number | null = null;
+  private longPressFired = false;
+  private effectClockSec = 0;
 
   private lastWidth = 0;
   private lastHeight = 0;
@@ -321,6 +465,7 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.setAttribute('aria-hidden', 'true');
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -351,7 +496,7 @@ export class HakoniwaSceneEngine {
     this.perspControls.smoothTime = 0.16;
     this.perspControls.minPolarAngle = 0.08;
     this.perspControls.maxPolarAngle = Math.PI / 2 - 0.08;
-    this.perspControls.minDistance = 2.8;
+    this.perspControls.minDistance = 1.2;
     this.perspControls.maxDistance = 28;
 
     this.orthoControls = new CameraControls(this.orthoCamera, this.renderer.domElement);
@@ -377,12 +522,26 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.addEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.addEventListener('pointerleave', this.onPointerLeave);
+    this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotion = this.reducedMotionQuery.matches;
+      this.reducedMotionQuery.addEventListener?.('change', this.onReducedMotionChange);
+    }
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
     this.handleResize();
   }
+
+  private onReducedMotionChange = (ev: MediaQueryListEvent): void => {
+    this.reducedMotion = ev.matches;
+    this.updateDeviceEffects(0);
+    this.requestRender();
+  };
 
   private get activeCamera(): THREE.PerspectiveCamera | THREE.OrthographicCamera {
     return this.viewMode === '2d' ? this.orthoCamera : this.perspCamera;
@@ -401,18 +560,25 @@ export class HakoniwaSceneEngine {
     this.renderer.shadowMap.needsUpdate = true;
   }
 
-  private bindControlEvents(controls: CameraControls, trackCustom3D: boolean): void {
+  private bindControlEvents(controls: CameraControls, isPerspective: boolean): void {
     controls.addEventListener('update', () => {
       if (!this.inTick) this.requestRender();
     });
     controls.addEventListener('control', () => {
       if (!this.inTick) this.requestRender();
     });
-    if (trackCustom3D) {
-      controls.addEventListener('controlstart', () => {
+    controls.addEventListener('controlstart', () => {
+      if (isPerspective) {
         this.hasCustom3DCamera = true;
-      });
-    }
+      } else {
+        this.hasCustom2DCamera = true;
+      }
+    });
+  }
+
+  /** Supersedes any in-flight `loadDiorama` request so it disposes cleanly instead of replacing the rendered model. */
+  cancelPendingLoad(): void {
+    this.loadSeq += 1;
   }
 
   async loadDiorama(config: DioramaConfig, initialStates?: EntityStateMap): Promise<LoadedDioramaInfo> {
@@ -467,6 +633,7 @@ export class HakoniwaSceneEngine {
     this.configureSunShadowFrustum(this.dioramaRadius * 1.6);
 
     this.setupCutawayWalls(gltf.scene, center);
+    const { roomIds, missingRoomObjects } = this.setupRooms(gltf.scene, config.rooms);
     const { boundNodeIds, missingBindingObjects } = this.setupDeviceBindings(gltf.scene, config.bindings);
 
     this.pickableMeshes = [];
@@ -481,17 +648,67 @@ export class HakoniwaSceneEngine {
     this.updateStates(this.latestStates);
     this.updateCutaways(0, true);
     this.updateDoorAnimations(0, true);
+    this.updateDeviceEffects(0);
     this.invalidateShadows();
     this.renderFrame();
 
     const info: LoadedDioramaInfo = {
       modelUrl: config.model,
       cutawayWallIds: this.cutawayWalls.map((w) => w.descriptor.id),
+      roomIds,
+      missingRoomObjects,
       boundNodeIds,
       missingBindingObjects,
     };
     this.callbacks.onLoaded?.(info);
     return info;
+  }
+
+  private setupRooms(
+    sceneRoot: THREE.Object3D,
+    rooms: readonly RoomConfig[],
+  ): { roomIds: string[]; missingRoomObjects: string[] } {
+    sceneRoot.updateMatrixWorld(true);
+    const roomIds: string[] = [];
+    const missingRoomObjects: string[] = [];
+
+    for (const room of rooms) {
+      const node = sceneRoot.getObjectByName(room.object);
+      if (!node) {
+        missingRoomObjects.push(room.object);
+        continue;
+      }
+
+      const box = new THREE.Box3().setFromObject(node);
+      let center: THREE.Vector3;
+      let width: number;
+      let depth: number;
+
+      if (box.isEmpty()) {
+        center = node.getWorldPosition(new THREE.Vector3());
+        center.y = Math.max(0.55, center.y);
+        width = 1.8;
+        depth = 1.8;
+      } else {
+        const size = box.getSize(new THREE.Vector3());
+        center = box.getCenter(new THREE.Vector3());
+        center.y = Math.max(0.45, Math.min(1.2, box.min.y + Math.max(0.55, size.y * 0.42)));
+        width = Math.max(1.2, size.x);
+        depth = Math.max(1.2, size.z);
+      }
+
+      const radius = Math.max(0.95, Math.hypot(width, depth) * 0.5);
+      this.roomRigs.set(room.id, {
+        config: room,
+        center,
+        radius,
+        width,
+        depth,
+      });
+      roomIds.push(room.id);
+    }
+
+    return { roomIds, missingRoomObjects };
   }
 
   private configureSunShadowFrustum(extent: number): void {
@@ -681,9 +898,14 @@ export class HakoniwaSceneEngine {
       const lights: AuthoredLightRef[] = [];
       const emissives: EmissiveMaterialRef[] = [];
       const indicatorEmissives: EmissiveMaterialRef[] = [];
+      let louverMesh: THREE.Object3D | null = null;
 
       node.traverse((child) => {
         if (child.userData.hakoniwaInternal) return;
+
+        if (!louverMesh && /(?:louver|flap|vane)/i.test(child.name)) {
+          louverMesh = child;
+        }
 
         if (child instanceof THREE.PointLight || child instanceof THREE.SpotLight) {
           const calibrated = normalizePunctualLightIntensity(child.intensity);
@@ -714,32 +936,36 @@ export class HakoniwaSceneEngine {
           this.meshToBindingId.set(child, binding.id);
 
           const mats = Array.isArray(child.material) ? child.material : [child.material];
-          const isIndicator = /(?:led|indicator|ring|glow|bulb|shade|emitter)/i.test(child.name);
+          const isScreenLike = /(?:screen|monitor|display|tv|panel)/i.test(child.name);
+          const isIndicator =
+            isScreenLike || /(?:led|indicator|ring|glow|bulb|shade|emitter)/i.test(child.name);
           for (const mat of mats) {
             if (mat instanceof THREE.MeshStandardMaterial) {
               const hasEmissive = mat.emissiveIntensity > 0 && mat.emissive.getHex() !== 0;
               if (hasEmissive || isIndicator) {
                 const ref: EmissiveMaterialRef = {
                   material: mat,
+                  baseColor: mat.color.clone(),
                   baseEmissive: hasEmissive ? mat.emissive.clone() : new THREE.Color(0xffd296),
                   baseIntensity: hasEmissive ? mat.emissiveIntensity : 1.6,
+                  isScreenLike,
                 };
                 emissives.push(ref);
-                if (isIndicator) {
-                  indicatorEmissives.push(ref);
-                }
+                indicatorEmissives.push(ref);
               }
             }
           }
         }
       });
 
+      const nodeBox = new THREE.Box3().setFromObject(node);
+      const boxSize = nodeBox.getSize(new THREE.Vector3());
+      const boxCenterWorld = nodeBox.getCenter(new THREE.Vector3());
+
       if (binding.entity.startsWith('light.') && lights.length === 0) {
-        const box = new THREE.Box3().setFromObject(node);
-        const center = box.getCenter(new THREE.Vector3());
-        node.worldToLocal(center);
+        const centerLocal = node.worldToLocal(boxCenterWorld.clone());
         const fallback = new THREE.PointLight(0xffd494, 5.5, 5.5, 2);
-        fallback.position.copy(center);
+        fallback.position.copy(centerLocal);
         node.add(fallback);
         lights.push({
           light: fallback,
@@ -747,6 +973,54 @@ export class HakoniwaSceneEngine {
           baseColor: fallback.color.clone(),
         });
       }
+
+      // Attach subtle physical state visualizers for AC airflow, fan/humidifier rings, and powered screens.
+      let effectRig: DeviceEffectRig | null = null;
+      let screenSpillLight: THREE.PointLight | null = null;
+
+      if (binding.entity.startsWith('climate.') && !nodeBox.isEmpty()) {
+        effectRig = this.createAirflowEffectRig(node, nodeBox, boxSize, boxCenterWorld, parentWall);
+      } else if (
+        (binding.entity.startsWith('fan.') || binding.entity.startsWith('humidifier.')) &&
+        !nodeBox.isEmpty()
+      ) {
+        effectRig = this.createRisingRingsEffectRig(
+          node,
+          nodeBox,
+          boxSize,
+          boxCenterWorld,
+          binding.entity.startsWith('humidifier.') ? 0x66c7f0 : 0x6ec996,
+          parentWall,
+        );
+      } else if (
+        (binding.entity.startsWith('switch.') || binding.entity.startsWith('media_player.')) &&
+        indicatorEmissives.some((e) => e.isScreenLike) &&
+        !nodeBox.isEmpty()
+      ) {
+        const inward = new THREE.Vector3(
+          this.dioramaCenter.x - boxCenterWorld.x,
+          0,
+          this.dioramaCenter.z - boxCenterWorld.z,
+        );
+        if (inward.lengthSq() > 1e-4) {
+          inward.normalize();
+        } else {
+          inward.set(0, 0, 1);
+        }
+        const lightPosWorld = boxCenterWorld.clone().addScaledVector(inward, 0.24);
+        const spill = new THREE.PointLight(0x96c5f5, 0, 2.1, 2);
+        spill.position.copy(node.worldToLocal(lightPosWorld));
+        spill.visible = false;
+        spill.userData.hakoniwaInternal = true;
+        node.add(spill);
+        screenSpillLight = spill;
+      }
+
+      const anchorWorld = boxCenterWorld.clone();
+      anchorWorld.y = nodeBox.isEmpty() ? 0.6 : nodeBox.max.y + 0.06;
+      const localAnchor = node.worldToLocal(anchorWorld.clone());
+      const centerTargetWorld = nodeBox.isEmpty() ? anchorWorld.clone() : boxCenterWorld.clone();
+      const localCenter = node.worldToLocal(centerTargetWorld);
 
       const rawOpenAngle = node.userData?.hakoniwa_open_angle;
       const openAngleDeg = typeof rawOpenAngle === 'number' && Number.isFinite(rawOpenAngle) ? rawOpenAngle : 75;
@@ -756,10 +1030,16 @@ export class HakoniwaSceneEngine {
         binding,
         root: node,
         parentWall,
+        localAnchor,
+        localCenter,
         meshes,
         lights,
         emissives,
         indicatorEmissives,
+        louverMesh,
+        louverRestX: louverMesh ? (louverMesh as THREE.Object3D).rotation.x : 0,
+        effectRig,
+        screenSpillLight,
         doorRestY: node.rotation.y,
         doorOpenAngleRad: THREE.MathUtils.degToRad(openAngleDeg),
         doorCurrentProgress: 0,
@@ -787,6 +1067,122 @@ export class HakoniwaSceneEngine {
     this.requestRender();
   }
 
+  private createAirflowEffectRig(
+    node: THREE.Object3D,
+    nodeBox: THREE.Box3,
+    boxSize: THREE.Vector3,
+    boxCenterWorld: THREE.Vector3,
+    parentWall: CutawayWallRig | null,
+  ): DeviceEffectRig {
+    const group = new THREE.Group();
+    group.userData.hakoniwaInternal = true;
+    group.visible = false;
+
+    const inward = new THREE.Vector3(
+      this.dioramaCenter.x - boxCenterWorld.x,
+      0,
+      this.dioramaCenter.z - boxCenterWorld.z,
+    );
+    if (inward.lengthSq() > 1e-4) {
+      inward.normalize();
+    } else {
+      inward.set(0, 0, 1);
+    }
+
+    const originWorld = new THREE.Vector3(
+      boxCenterWorld.x + inward.x * (Math.min(boxSize.x, boxSize.z) * 0.5 + 0.04),
+      nodeBox.min.y + 0.02,
+      boxCenterWorld.z + inward.z * (Math.min(boxSize.x, boxSize.z) * 0.5 + 0.04),
+    );
+    group.position.copy(node.worldToLocal(originWorld));
+    const invWorldQuat = node.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const localInward = inward.clone().applyQuaternion(invWorldQuat);
+    group.rotation.y = Math.atan2(localInward.x, localInward.z);
+
+    const span = Math.max(0.32, Math.max(boxSize.x, boxSize.z) * 0.68);
+    const bladeGeo = new THREE.PlaneGeometry(0.11, 0.44);
+    this.disposableGeometries.add(bladeGeo);
+
+    const elements: EffectElement[] = [];
+    for (let i = 0; i < 3; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x62d0f5,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
+      });
+      this.disposableMaterials.add(mat);
+      const mesh = new THREE.Mesh(bladeGeo, mat);
+      const offsetX = (i - 1) * (span * 0.34);
+      const basePos = new THREE.Vector3(offsetX, -0.14, 0.12);
+      mesh.position.copy(basePos);
+      mesh.rotation.x = -0.72;
+      mesh.userData.hakoniwaInternal = true;
+      group.add(mesh);
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
+    }
+
+    const accentLight = new THREE.PointLight(0x62d0f5, 0, 2.2, 2);
+    accentLight.position.set(0, -0.1, 0.24);
+    accentLight.visible = false;
+    accentLight.userData.hakoniwaInternal = true;
+    group.add(accentLight);
+
+    node.add(group);
+    return { kind: 'airflow', group, elements, accentLight, active: false, speed: 0.9, maxOpacity: 0.34 };
+  }
+
+  private createRisingRingsEffectRig(
+    node: THREE.Object3D,
+    nodeBox: THREE.Box3,
+    boxSize: THREE.Vector3,
+    boxCenterWorld: THREE.Vector3,
+    colorHex: number,
+    parentWall: CutawayWallRig | null,
+  ): DeviceEffectRig {
+    const group = new THREE.Group();
+    group.userData.hakoniwaInternal = true;
+    group.visible = false;
+
+    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.02, boxCenterWorld.z);
+    group.position.copy(node.worldToLocal(topWorld));
+
+    const radius = Math.max(0.08, Math.min(boxSize.x, boxSize.z) * 0.36);
+    const ringGeo = new THREE.RingGeometry(radius * 0.72, radius, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.disposableGeometries.add(ringGeo);
+
+    const elements: EffectElement[] = [];
+    for (let i = 0; i < 2; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
+      });
+      this.disposableMaterials.add(mat);
+      const mesh = new THREE.Mesh(ringGeo, mat);
+      const basePos = new THREE.Vector3(0, 0.02, 0);
+      mesh.position.copy(basePos);
+      mesh.userData.hakoniwaInternal = true;
+      group.add(mesh);
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i * 0.5 });
+    }
+
+    const accentLight = new THREE.PointLight(colorHex, 0, 1.8, 2);
+    accentLight.position.set(0, 0.14, 0);
+    accentLight.visible = false;
+    accentLight.userData.hakoniwaInternal = true;
+    group.add(accentLight);
+
+    node.add(group);
+    return { kind: 'rings', group, elements, accentLight, active: false, speed: 0.75, maxOpacity: 0.45 };
+  }
+
   private applyBindingStateVisuals(rig: BoundNodeRig, state: BindingState): void {
     if (state.kind === 'light') {
       const brightnessScale = state.on ? (state.brightnessPercent ?? 100) / 100 : 0;
@@ -806,7 +1202,9 @@ export class HakoniwaSceneEngine {
 
       for (const em of rig.emissives) {
         em.material.emissive.copy(resolvedColor ?? em.baseEmissive);
-        em.material.emissiveIntensity = state.on ? em.baseIntensity * Math.max(0.4, brightnessScale) : 0;
+        em.material.emissiveIntensity = state.on
+          ? Math.max(1.25, em.baseIntensity * 1.45) * Math.max(0.55, brightnessScale)
+          : 0;
       }
       return;
     }
@@ -819,24 +1217,66 @@ export class HakoniwaSceneEngine {
     if (state.kind === 'climate') {
       const colorHex =
         state.hvacAction === 'heating'
-          ? 0xf08c4b
+          ? 0xff9b54
           : state.hvacAction === 'cooling'
-            ? 0x5cc8e6
+            ? 0x5cccf2
             : state.hvacAction === 'drying'
-              ? 0x8b9be8
-              : 0x5cc89c;
+              ? 0x9aa6f0
+              : 0x62cc9a;
       for (const em of rig.indicatorEmissives) {
         em.material.emissive.setHex(colorHex);
-        em.material.emissiveIntensity = state.on ? (state.active ? 1.5 : 0.45) : 0;
+        em.material.emissiveIntensity = state.on ? (state.active ? 3.2 : 1.6) : 0;
+      }
+      if (rig.louverMesh) {
+        rig.louverMesh.rotation.x = state.on ? rig.louverRestX + 0.52 : rig.louverRestX;
+      }
+      if (rig.effectRig) {
+        rig.effectRig.active = state.on;
+        rig.effectRig.group.visible = state.on;
+        rig.effectRig.maxOpacity = state.active ? 0.38 : 0.22;
+        rig.effectRig.speed = state.active ? 1.0 : 0.6;
+        for (const el of rig.effectRig.elements) {
+          el.material.color.setHex(colorHex);
+        }
+        if (rig.effectRig.accentLight) {
+          rig.effectRig.accentLight.color.setHex(colorHex);
+          rig.effectRig.accentLight.intensity = state.on ? (state.active ? 1.8 : 0.9) : 0;
+          rig.effectRig.accentLight.visible = state.on;
+        }
       }
       return;
     }
 
-    if (state.kind === 'fan' || state.kind === 'humidifier' || state.kind === 'switch') {
-      const level = state.kind === 'fan' ? Math.max(0.4, (state.percentage ?? 100) / 100) : 1;
+    if (state.kind === 'fan' || state.kind === 'humidifier') {
+      const level = state.kind === 'fan' ? Math.max(0.45, (state.percentage ?? 100) / 100) : 1;
+      const colorHex = state.kind === 'humidifier' ? 0x66c7f0 : 0x6ec996;
       for (const em of rig.indicatorEmissives) {
+        em.material.emissive.setHex(colorHex);
+        em.material.emissiveIntensity = state.on ? Math.max(2.6, em.baseIntensity * 1.6) * level : 0;
+      }
+      if (rig.effectRig) {
+        rig.effectRig.active = state.on;
+        rig.effectRig.group.visible = state.on;
+        rig.effectRig.speed = 0.55 + level * 0.65;
+        if (rig.effectRig.accentLight) {
+          rig.effectRig.accentLight.intensity = state.on ? 1.4 * level : 0;
+          rig.effectRig.accentLight.visible = state.on;
+        }
+      }
+      return;
+    }
+
+    if (state.kind === 'switch' || state.kind === 'media_player') {
+      for (const em of rig.indicatorEmissives) {
+        if (em.isScreenLike) {
+          em.material.color.copy(state.on ? em.baseColor : SCREEN_OFF_COLOR);
+        }
         em.material.emissive.copy(em.baseEmissive);
-        em.material.emissiveIntensity = state.on ? em.baseIntensity * level : 0;
+        em.material.emissiveIntensity = state.on ? Math.max(1.35, em.baseIntensity * 2.8) : 0;
+      }
+      if (rig.screenSpillLight) {
+        rig.screenSpillLight.intensity = state.on ? 1.8 : 0;
+        rig.screenSpillLight.visible = state.on;
       }
       return;
     }
@@ -847,9 +1287,62 @@ export class HakoniwaSceneEngine {
         lightRef.light.visible = false;
       }
       for (const em of rig.emissives) {
+        if (em.isScreenLike) em.material.color.copy(SCREEN_OFF_COLOR);
         em.material.emissiveIntensity = 0;
       }
+      if (rig.louverMesh) {
+        rig.louverMesh.rotation.x = rig.louverRestX;
+      }
+      if (rig.effectRig) {
+        rig.effectRig.active = false;
+        rig.effectRig.group.visible = false;
+      }
+      if (rig.screenSpillLight) {
+        rig.screenSpillLight.visible = false;
+      }
     }
+  }
+
+  getViewMode(): ViewportMode {
+    return this.viewMode;
+  }
+
+  getActiveRoomId(): string | null {
+    return this.activeRoomId;
+  }
+
+  getLightingPlan(): SunLightingPlan {
+    return this.lastLightingPlan;
+  }
+
+  setHoveredBinding(bindingId: string | null): void {
+    this.applyHoverHighlight(bindingId);
+  }
+
+  getBindingMarkers(): ProjectedBindingMarker[] {
+    if (this.boundRigs.size === 0 || this.lastWidth <= 0 || this.lastHeight <= 0) {
+      return [];
+    }
+    const markers: ProjectedBindingMarker[] = [];
+    for (const rig of this.boundRigs.values()) {
+      this.tmpAnchor.copy(rig.localAnchor);
+      rig.root.localToWorld(this.tmpAnchor);
+      const clipped =
+        rig.parentWall !== null && this.tmpAnchor.y > rig.parentWall.clipPlane.constant + 0.01;
+      this.tmpAnchor.project(this.activeCamera);
+      const x = (this.tmpAnchor.x * 0.5 + 0.5) * this.lastWidth;
+      const y = (-this.tmpAnchor.y * 0.5 + 0.5) * this.lastHeight;
+      const visible =
+        !clipped &&
+        this.tmpAnchor.z >= -1 &&
+        this.tmpAnchor.z <= 1 &&
+        x >= -48 &&
+        x <= this.lastWidth + 48 &&
+        y >= -48 &&
+        y <= this.lastHeight + 48;
+      markers.push({ bindingId: rig.binding.id, x, y, visible });
+    }
+    return markers;
   }
 
   setViewMode(mode: ViewportMode, animate = true): void {
@@ -857,19 +1350,15 @@ export class HakoniwaSceneEngine {
     this.viewMode = mode;
     this.syncControlsEnabled();
     this.updateOrthographicFrustum();
+    this.callbacks.onViewModeChange?.(mode);
+
+    const shouldAnimate = animate && !this.reducedMotion;
+    const activeRoom = this.activeRoomId ? this.roomRigs.get(this.activeRoomId) ?? null : null;
 
     if (mode === '2d') {
-      void this.orthoControls.setLookAt(
-        this.dioramaCenter.x,
-        18,
-        this.dioramaCenter.z + 0.001,
-        this.dioramaCenter.x,
-        0,
-        this.dioramaCenter.z,
-        animate,
-      );
-      void this.orthoControls.zoomTo(1, animate);
-      if (!animate) {
+      this.hasCustom2DCamera = false;
+      this.positionOrthographicCameraForRoom(activeRoom, shouldAnimate);
+      if (!shouldAnimate) {
         this.orthoControls.update(0);
         this.updateCutaways(0, true);
         this.invalidateShadows();
@@ -877,9 +1366,102 @@ export class HakoniwaSceneEngine {
         return;
       }
     } else {
-      this.applyDefault3DCamera(animate);
+      this.hasCustom3DCamera = false;
+      this.positionPerspectiveCameraForRoom(activeRoom, shouldAnimate);
+      if (!shouldAnimate) {
+        this.perspControls.update(0);
+        this.updateCutaways(0, true);
+        this.invalidateShadows();
+        this.renderFrame();
+        return;
+      }
     }
     this.requestRender();
+  }
+
+  /**
+   * Smoothly frames a configured Room in the current Viewport Mode (3D or 2D), or returns to the
+   * full Diorama overview when `roomId` is `null`.
+   */
+  focusRoom(roomId: string | null, animate = true): boolean {
+    const shouldAnimate = animate && !this.reducedMotion;
+    let roomRig: RoomRig | null = null;
+    if (roomId !== null) {
+      roomRig = this.roomRigs.get(roomId) ?? null;
+      if (!roomRig) return false;
+    }
+
+    this.activeRoomId = roomId;
+    this.hasCustom3DCamera = false;
+    this.hasCustom2DCamera = false;
+    this.callbacks.onRoomChange?.(roomId);
+
+    if (this.viewMode === '2d') {
+      this.positionOrthographicCameraForRoom(roomRig, shouldAnimate);
+    } else {
+      this.positionPerspectiveCameraForRoom(roomRig, shouldAnimate);
+    }
+
+    if (!shouldAnimate) {
+      this.activeControls.update(0);
+      this.updateCutaways(0, true);
+      this.invalidateShadows();
+      this.renderFrame();
+    } else {
+      this.requestRender();
+    }
+    return true;
+  }
+
+  /**
+   * Keyboard-accessible camera orbit (3D) or pan (2D) step.
+   */
+  nudgeView(dx: number, dy: number): void {
+    if (!this.modelGroup) return;
+    const shouldAnimate = !this.reducedMotion;
+    if (this.viewMode === '2d') {
+      const step = Math.max(0.35, this.dioramaRadius * 0.16) / Math.max(0.5, this.orthoCamera.zoom);
+      void this.orthoControls.truck(dx * step, dy * step, shouldAnimate);
+      this.hasCustom2DCamera = true;
+    } else {
+      void this.perspControls.rotate(
+        dx * THREE.MathUtils.degToRad(16),
+        dy * THREE.MathUtils.degToRad(12),
+        shouldAnimate,
+      );
+      this.hasCustom3DCamera = true;
+    }
+    if (!shouldAnimate) {
+      this.activeControls.update(0);
+      this.updateCutaways(0, true);
+      this.invalidateShadows();
+      this.renderFrame();
+    } else {
+      this.requestRender();
+    }
+  }
+
+  /**
+   * Keyboard-accessible zoom step for both 3D perspective and 2D orthographic modes.
+   */
+  zoomView(direction: 'in' | 'out'): void {
+    if (!this.modelGroup) return;
+    const shouldAnimate = !this.reducedMotion;
+    if (this.viewMode === '2d') {
+      void this.orthoControls.zoom(direction === 'in' ? 0.3 : -0.3, shouldAnimate);
+      this.hasCustom2DCamera = true;
+    } else {
+      void this.perspControls.dolly(direction === 'in' ? 0.75 : -0.75, shouldAnimate);
+      this.hasCustom3DCamera = true;
+    }
+    if (!shouldAnimate) {
+      this.activeControls.update(0);
+      this.updateCutaways(0, true);
+      this.invalidateShadows();
+      this.renderFrame();
+    } else {
+      this.requestRender();
+    }
   }
 
   setThemeMode(themeMode: 'auto' | 'day' | 'night'): void {
@@ -901,14 +1483,25 @@ export class HakoniwaSceneEngine {
    * Polar 0 = straight down (+Y), 90 = horizon.
    */
   setOrbitPose(azimuthDeg: number, polarDeg: number, distanceScale = DEFAULT_DISTANCE_SCALE, animate = true): void {
+    const shouldAnimate = animate && !this.reducedMotion;
     if (this.viewMode !== '3d') {
       this.viewMode = '3d';
       this.syncControlsEnabled();
+      this.callbacks.onViewModeChange?.('3d');
     }
+    this.activeRoomId = null;
+    this.callbacks.onRoomChange?.(null);
     this.lastOrbitPreset = { azimuthDeg, polarDeg, distanceScale };
     this.hasCustom3DCamera = false;
-    this.positionPerspectiveCamera(azimuthDeg, polarDeg, distanceScale, animate);
-    if (!animate) {
+    this.positionPerspectiveCamera(
+      this.dioramaCenter,
+      this.dioramaRadius,
+      azimuthDeg,
+      polarDeg,
+      distanceScale,
+      shouldAnimate,
+    );
+    if (!shouldAnimate) {
       this.perspControls.update(0);
       this.updateCutaways(0, true);
       this.invalidateShadows();
@@ -922,34 +1515,30 @@ export class HakoniwaSceneEngine {
     return Math.max(0.2, this.lastWidth / Math.max(1, this.lastHeight));
   }
 
-  private positionPerspectiveCamera(
-    azimuthDeg: number,
-    polarDeg: number,
-    distanceScale: number,
-    animate: boolean,
-  ): void {
-    const az = THREE.MathUtils.degToRad(azimuthDeg);
-    const pol = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(polarDeg, 8, 82));
-    const dist = computePerspectiveFitDistance(
-      this.dioramaRadius,
-      this.perspCamera.fov,
-      this.getViewportAspect(),
-      distanceScale,
-    );
-    this.perspControls.maxDistance = Math.max(28, dist * 2.2);
-    const requiredFar = Math.max(120, dist * 4);
-    if (this.perspCamera.far < requiredFar) {
-      this.perspCamera.far = requiredFar;
-      this.perspCamera.updateProjectionMatrix();
+  private positionPerspectiveCameraForRoom(roomRig: RoomRig | null, animate: boolean): void {
+    if (roomRig) {
+      this.positionPerspectiveCamera(
+        roomRig.center,
+        roomRig.radius,
+        roomRig.config.azimuth ?? this.lastOrbitPreset.azimuthDeg,
+        roomRig.config.polar ?? 48,
+        roomRig.config.distance_scale ?? DEFAULT_ROOM_DISTANCE_SCALE,
+        animate,
+      );
+      return;
     }
-    const x = this.dioramaCenter.x + dist * Math.sin(pol) * Math.sin(az);
-    const y = this.dioramaCenter.y + dist * Math.cos(pol);
-    const z = this.dioramaCenter.z + dist * Math.sin(pol) * Math.cos(az);
-    void this.perspControls.setLookAt(x, y, z, this.dioramaCenter.x, this.dioramaCenter.y, this.dioramaCenter.z, animate);
+    this.positionPerspectiveCamera(
+      this.dioramaCenter,
+      this.dioramaRadius,
+      this.lastOrbitPreset.azimuthDeg,
+      this.lastOrbitPreset.polarDeg,
+      this.lastOrbitPreset.distanceScale,
+      animate,
+    );
   }
 
-  resetView(animate = true): void {
-    if (this.viewMode === '2d') {
+  private positionOrthographicCameraForRoom(roomRig: RoomRig | null, animate: boolean): void {
+    if (!roomRig) {
       void this.orthoControls.setLookAt(
         this.dioramaCenter.x,
         18,
@@ -960,21 +1549,64 @@ export class HakoniwaSceneEngine {
         animate,
       );
       void this.orthoControls.zoomTo(1, animate);
-    } else {
-      this.applyDefault3DCamera(animate);
+      return;
     }
-    if (!animate) {
-      this.activeControls.update(0);
-      this.updateCutaways(0, true);
-      this.invalidateShadows();
-      this.renderFrame();
-    } else {
-      this.requestRender();
-    }
+
+    const aspect = this.getViewportAspect();
+    const fullHalfHeight = computeOrthoHalfHeight(
+      this.modelFootprint.width,
+      this.modelFootprint.depth,
+      aspect,
+    );
+    const roomHalfHeight = computeOrthoHalfHeight(roomRig.width, roomRig.depth, aspect, 1.32);
+    const targetZoom = THREE.MathUtils.clamp(
+      fullHalfHeight / Math.max(0.25, roomHalfHeight),
+      1,
+      this.orthoControls.maxZoom,
+    );
+    void this.orthoControls.setLookAt(
+      roomRig.center.x,
+      18,
+      roomRig.center.z + 0.001,
+      roomRig.center.x,
+      0,
+      roomRig.center.z,
+      animate,
+    );
+    void this.orthoControls.zoomTo(targetZoom, animate);
   }
 
-  private applyDefault3DCamera(animate: boolean): void {
-    this.setOrbitPose(36, 52, DEFAULT_DISTANCE_SCALE, animate);
+  private positionPerspectiveCamera(
+    targetCenter: THREE.Vector3,
+    targetRadius: number,
+    azimuthDeg: number,
+    polarDeg: number,
+    distanceScale: number,
+    animate: boolean,
+  ): void {
+    const az = THREE.MathUtils.degToRad(azimuthDeg);
+    const pol = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(polarDeg, 8, 82));
+    const dist = computePerspectiveFitDistance(
+      targetRadius,
+      this.perspCamera.fov,
+      this.getViewportAspect(),
+      distanceScale,
+    );
+    this.perspControls.maxDistance = Math.max(28, dist * 2.2);
+    const requiredFar = Math.max(120, dist * 4);
+    if (this.perspCamera.far < requiredFar) {
+      this.perspCamera.far = requiredFar;
+      this.perspCamera.updateProjectionMatrix();
+    }
+    const x = targetCenter.x + dist * Math.sin(pol) * Math.sin(az);
+    const y = targetCenter.y + dist * Math.cos(pol);
+    const z = targetCenter.z + dist * Math.sin(pol) * Math.cos(az);
+    void this.perspControls.setLookAt(x, y, z, targetCenter.x, targetCenter.y, targetCenter.z, animate);
+  }
+
+  resetView(animate = true): void {
+    this.lastOrbitPreset = { azimuthDeg: 36, polarDeg: 52, distanceScale: DEFAULT_DISTANCE_SCALE };
+    this.focusRoom(null, animate);
   }
 
   private refreshLighting(): void {
@@ -1004,6 +1636,7 @@ export class HakoniwaSceneEngine {
     this.hemiLight.color.setHex(plan.hemiSkyColor);
     this.hemiLight.groundColor.setHex(plan.hemiGroundColor);
     this.hemiLight.intensity = plan.hemiIntensity;
+    this.callbacks.onLightingChange?.(plan);
   }
 
   private updateCutaways(dtSec: number, immediate: boolean): boolean {
@@ -1131,20 +1764,18 @@ export class HakoniwaSceneEngine {
     this.updateOrthographicFrustum();
 
     if (this.modelGroup) {
+      const activeRoom = this.activeRoomId ? this.roomRigs.get(this.activeRoomId) ?? null : null;
       const fitDist = computePerspectiveFitDistance(
-        this.dioramaRadius,
+        activeRoom?.radius ?? this.dioramaRadius,
         this.perspCamera.fov,
         this.getViewportAspect(),
-        this.lastOrbitPreset.distanceScale,
+        activeRoom?.config.distance_scale ?? this.lastOrbitPreset.distanceScale,
       );
       this.perspControls.maxDistance = Math.max(28, fitDist * 2.2);
       if (this.viewMode === '3d' && !this.hasCustom3DCamera) {
-        this.positionPerspectiveCamera(
-          this.lastOrbitPreset.azimuthDeg,
-          this.lastOrbitPreset.polarDeg,
-          this.lastOrbitPreset.distanceScale,
-          false,
-        );
+        this.positionPerspectiveCameraForRoom(activeRoom, false);
+      } else if (this.viewMode === '2d' && !this.hasCustom2DCamera) {
+        this.positionOrthographicCameraForRoom(activeRoom, false);
       }
     }
 
@@ -1172,12 +1803,14 @@ export class HakoniwaSceneEngine {
     let controlsUpdated = false;
     let wallsAnimating = false;
     let doorsAnimating = false;
+    let effectsAnimating = false;
     try {
       controlsUpdated = this.activeControls.update(dtSec);
-      wallsAnimating = this.updateCutaways(dtSec, false);
-      doorsAnimating = this.updateDoorAnimations(dtSec, false);
+      wallsAnimating = this.updateCutaways(dtSec, this.reducedMotion);
+      doorsAnimating = this.updateDoorAnimations(dtSec, this.reducedMotion);
+      effectsAnimating = this.updateDeviceEffects(dtSec);
 
-      if (this.needsRender || controlsUpdated || wallsAnimating || doorsAnimating) {
+      if (this.needsRender || controlsUpdated || wallsAnimating || doorsAnimating || effectsAnimating) {
         this.needsRender = false;
         this.renderFrame();
       }
@@ -1185,14 +1818,54 @@ export class HakoniwaSceneEngine {
       this.inTick = false;
     }
 
-    if (controlsUpdated || wallsAnimating || doorsAnimating) {
+    if (controlsUpdated || wallsAnimating || doorsAnimating || effectsAnimating) {
       this.requestRender();
     }
   };
 
+  private updateDeviceEffects(dtSec: number): boolean {
+    let anyActive = false;
+    if (!this.reducedMotion) {
+      this.effectClockSec += dtSec;
+    }
+    for (const rig of this.boundRigs.values()) {
+      const fx = rig.effectRig;
+      if (!fx || !fx.active) continue;
+      if (!this.reducedMotion) {
+        anyActive = true;
+      }
+      for (const el of fx.elements) {
+        const p = this.reducedMotion
+          ? 0.38 + el.phaseOffset * 0.28
+          : (this.effectClockSec * fx.speed + el.phaseOffset) % 1;
+        const alpha = this.reducedMotion
+          ? fx.maxOpacity * 0.72
+          : Math.sin(p * Math.PI) * fx.maxOpacity;
+        el.material.opacity = alpha;
+        if (fx.kind === 'airflow') {
+          el.mesh.position.set(
+            el.basePosition.x,
+            el.basePosition.y - p * 0.34,
+            el.basePosition.z + p * 0.30,
+          );
+          const scale = 0.78 + p * 0.38;
+          el.mesh.scale.set(scale, scale, 1);
+        } else {
+          el.mesh.position.set(el.basePosition.x, el.basePosition.y + p * 0.34, el.basePosition.z);
+          const scale = 0.85 + p * 0.48;
+          el.mesh.scale.set(scale, 1, scale);
+        }
+      }
+    }
+    return anyActive;
+  }
+
   private renderFrame(): void {
     if (this.disposed || this.lastWidth <= 0 || this.lastHeight <= 0) return;
     this.renderer.render(this.scene, this.activeCamera);
+    if (this.callbacks.onFrameRendered) {
+      this.callbacks.onFrameRendered(this.getBindingMarkers());
+    }
   }
 
   private pickBindingAtEvent(ev: PointerEvent): string | null {
@@ -1200,12 +1873,81 @@ export class HakoniwaSceneEngine {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
-    this.pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    const pointerX = ev.clientX - rect.left;
+    const pointerY = ev.clientY - rect.top;
+
+    this.pointerNdc.x = (pointerX / rect.width) * 2 - 1;
+    this.pointerNdc.y = -(pointerY / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
     const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
-    return resolvePickedBinding(hits, this.meshToBindingId);
+    const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
+    if (exactMatch) return exactMatch;
+
+    // Fall back to occlusion-aware magnetic proximity picking so small devices remain easy to click.
+    const maxRadiusPx =
+      ev.pointerType === 'touch' ? MAGNETIC_PICK_RADIUS_TOUCH_PX : MAGNETIC_PICK_RADIUS_FINE_PX;
+    const candidates: MagneticPickCandidate[] = [];
+
+    for (const rig of this.boundRigs.values()) {
+      this.tmpCenter.copy(rig.localCenter);
+      rig.root.localToWorld(this.tmpCenter);
+      if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
+        continue;
+      }
+
+      this.tmpAnchor.copy(rig.localAnchor);
+      rig.root.localToWorld(this.tmpAnchor);
+
+      this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
+      this.tmpProjectedAnchor.copy(this.tmpAnchor).project(this.activeCamera);
+
+      const centerValid = this.tmpProjectedCenter.z >= -1 && this.tmpProjectedCenter.z <= 1;
+      const anchorValid = this.tmpProjectedAnchor.z >= -1 && this.tmpProjectedAnchor.z <= 1;
+      if (!centerValid && !anchorValid) continue;
+
+      const centerX = (this.tmpProjectedCenter.x * 0.5 + 0.5) * rect.width;
+      const centerY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
+      const anchorX = (this.tmpProjectedAnchor.x * 0.5 + 0.5) * rect.width;
+      const anchorY = (-this.tmpProjectedAnchor.y * 0.5 + 0.5) * rect.height;
+
+      const centerDist = centerValid
+        ? Math.hypot(centerX - pointerX, centerY - pointerY)
+        : Number.POSITIVE_INFINITY;
+      const anchorDist = anchorValid
+        ? Math.hypot(anchorX - pointerX, anchorY - pointerY)
+        : Number.POSITIVE_INFINITY;
+
+      const useCenter = centerDist <= anchorDist;
+      const minDist = useCenter ? centerDist : anchorDist;
+      if (minDist > maxRadiusPx) continue;
+
+      const screenX = useCenter ? centerX : anchorX;
+      const screenY = useCenter ? centerY : anchorY;
+      const targetWorld = useCenter ? this.tmpCenter : this.tmpAnchor;
+      const targetNdc = useCenter ? this.tmpProjectedCenter : this.tmpProjectedAnchor;
+
+      this.tmpLosNdc.set(targetNdc.x, targetNdc.y);
+      this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
+      const losHits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+      const targetDistance = this.raycaster.ray.origin.distanceTo(targetWorld);
+      const occluded = isTargetOccludedByHits(
+        losHits,
+        this.meshToBindingId,
+        rig.binding.id,
+        targetDistance,
+      );
+
+      candidates.push({
+        bindingId: rig.binding.id,
+        screenX,
+        screenY,
+        cameraDistance: targetDistance,
+        occluded,
+      });
+    }
+
+    return resolveMagneticBinding(pointerX, pointerY, candidates, maxRadiusPx);
   }
 
   private applyHoverHighlight(nextId: string | null): void {
@@ -1237,7 +1979,7 @@ export class HakoniwaSceneEngine {
           for (const mat of mats) {
             if (mat instanceof THREE.MeshStandardMaterial && !next.emissives.some((e) => e.material === mat)) {
               mat.emissive.copy(HOVER_EMISSIVE);
-              mat.emissiveIntensity = 0.25;
+              mat.emissiveIntensity = 0.38;
             }
           }
         }
@@ -1248,7 +1990,23 @@ export class HakoniwaSceneEngine {
     this.requestRender();
   }
 
+  private clearLongPress(): void {
+    if (this.longPressTimer !== null) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  }
+
   private onPointerMove = (ev: PointerEvent): void => {
+    if (this.pointerDownPos && this.activePointerId === ev.pointerId) {
+      const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
+      if (dist > POINTER_CLICK_MAX_PX) {
+        this.clearLongPress();
+      }
+    }
+    if (ev.pointerType === 'touch') {
+      return;
+    }
     if (ev.buttons !== 0) {
       this.applyHoverHighlight(null);
       return;
@@ -1257,15 +2015,44 @@ export class HakoniwaSceneEngine {
   };
 
   private onPointerDown = (ev: PointerEvent): void => {
-    if (ev.button !== 0) return;
+    this.activePointerIds.add(ev.pointerId);
+    // Cancel pending tap or long-press immediately when a second finger joins (pinch/two-finger pan).
+    if (this.activePointerIds.size > 1) {
+      this.clearLongPress();
+      this.pointerDownPos = null;
+      this.activePointerId = null;
+      this.longPressFired = false;
+      return;
+    }
+    if (!ev.isPrimary || ev.button !== 0) return;
+    this.clearLongPress();
     this.pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    this.activePointerId = ev.pointerId;
+    this.longPressFired = false;
+
+    const hitBindingId = this.pickBindingAtEvent(ev);
+    if (hitBindingId && this.callbacks.onLongPressBinding) {
+      this.longPressTimer = window.setTimeout(() => {
+        this.longPressTimer = null;
+        if (this.disposed || !this.pointerDownPos || this.activePointerIds.size > 1) return;
+        const rig = this.boundRigs.get(hitBindingId);
+        if (!rig) return;
+        this.longPressFired = true;
+        this.callbacks.onLongPressBinding?.(hitBindingId, rig.lastState);
+      }, LONG_PRESS_MS);
+    }
   };
 
   private onPointerUp = (ev: PointerEvent): void => {
-    if (ev.button !== 0 || !this.pointerDownPos) return;
+    this.activePointerIds.delete(ev.pointerId);
+    if (!ev.isPrimary || ev.button !== 0 || !this.pointerDownPos || ev.pointerId !== this.activePointerId) return;
+    this.clearLongPress();
     const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
+    const consumedByLongPress = this.longPressFired;
     this.pointerDownPos = null;
-    if (dist > POINTER_CLICK_MAX_PX) return;
+    this.activePointerId = null;
+    this.longPressFired = false;
+    if (consumedByLongPress || dist > POINTER_CLICK_MAX_PX) return;
 
     const bindingId = this.pickBindingAtEvent(ev);
     if (!bindingId) return;
@@ -1275,9 +2062,25 @@ export class HakoniwaSceneEngine {
     }
   };
 
-  private onPointerLeave = (): void => {
+  private onPointerCancel = (ev: PointerEvent): void => {
+    this.activePointerIds.delete(ev.pointerId);
+    this.clearLongPress();
     this.pointerDownPos = null;
+    this.activePointerId = null;
+    this.longPressFired = false;
+  };
+
+  private onPointerLeave = (ev: PointerEvent): void => {
+    this.activePointerIds.delete(ev.pointerId);
+    this.clearLongPress();
+    this.pointerDownPos = null;
+    this.activePointerId = null;
+    this.longPressFired = false;
     this.applyHoverHighlight(null);
+  };
+
+  private onContextMenu = (ev: MouseEvent): void => {
+    ev.preventDefault();
   };
 
   private clearLoadedModel(): void {
@@ -1285,6 +2088,8 @@ export class HakoniwaSceneEngine {
       this.scene.remove(wall.capPlaneMesh);
     }
     this.cutawayWalls = [];
+    this.roomRigs.clear();
+    this.activeRoomId = null;
     this.boundRigs.clear();
     this.meshToBindingId.clear();
     this.pickableMeshes = [];
@@ -1316,11 +2121,17 @@ export class HakoniwaSceneEngine {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    this.clearLongPress();
+    this.activePointerIds.clear();
+    this.reducedMotionQuery?.removeEventListener?.('change', this.onReducedMotionChange);
+    this.reducedMotionQuery = null;
     this.resizeObserver.disconnect();
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.removeEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave);
+    this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
 
     this.clearLoadedModel();
     this.perspControls.dispose();

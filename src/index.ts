@@ -11,6 +11,7 @@ export {
   hakoniwaCardConfigSchema,
   parseCardConfig,
   parseDioramaConfig,
+  roomConfigSchema,
   serviceNameSchema,
   tapActionSchema,
   type DeviceBindingConfig,
@@ -20,6 +21,8 @@ export {
   type EnvironmentConfig,
   type HakoniwaCardConfig,
   type HakoniwaCardConfigInput,
+  type RoomConfig,
+  type RoomConfigInput,
   type TapAction,
 } from './schema/diorama.ts';
 
@@ -72,6 +75,40 @@ export {
 export {
   HakoniwaSceneEngine,
   type LoadedDioramaInfo,
+  type ProjectedBindingMarker,
   type SceneEngineCallbacks,
   type SceneEngineOptions,
 } from './scene/engine.ts';
+
+export {
+  formatActionFeedback,
+  formatBindingStatus,
+  formatConfirmPrompt,
+  formatEnvironmentSummary,
+  formatTelemetryLine,
+  groupBindingsByRoom,
+  isNightSurface,
+  summarizeLiveBindings,
+  type EnvironmentSummary,
+  type FormattedBindingStatus,
+  type IndicatorTone,
+  type LiveBindingOverview,
+  type RoomBindingGroup,
+} from './ui/format.ts';
+
+export {
+  EntityServiceQueue,
+  type ServiceCallCommand,
+  type ServiceCaller,
+} from './ui/service-queue.ts';
+
+export {
+  HAKONIWA_CARD_TAG,
+  HakoniwaCardElement,
+  registerHakoniwaCard,
+  type HomeAssistantLike,
+} from './ui/hakoniwa-card.ts';
+
+import { registerHakoniwaCard } from './ui/hakoniwa-card.ts';
+
+registerHakoniwaCard();

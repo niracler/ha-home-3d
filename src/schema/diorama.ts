@@ -45,6 +45,33 @@ export const environmentSchema = z
     description: 'Global external entities driving diorama lighting, atmosphere, and occupancy.',
   });
 
+export const roomConfigSchema = z
+  .object({
+    id: z.string().trim().min(1).meta({
+      description: 'Unique identifier for this Room within a Diorama.',
+    }),
+    name: z.string().trim().min(1).meta({
+      description: 'Human-readable Room name shown in the Control Dock and Status Drawer.',
+    }),
+    object: z.string().trim().min(1).meta({
+      description: 'Exact named 3D node in the glTF Model Asset defining this Room’s spatial bounds.',
+    }),
+    azimuth: z.number().min(-360).max(360).optional().meta({
+      description: 'Optional 3D camera azimuth override in degrees when focusing this Room.',
+    }),
+    polar: z.number().min(8).max(82).optional().meta({
+      description: 'Optional 3D camera polar angle override in degrees (8-82) when focusing this Room.',
+    }),
+    distance_scale: z.number().min(1).max(6).optional().meta({
+      description: 'Optional camera framing margin multiplier when focusing this Room.',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'RoomConfig',
+    description: 'Named spatial Room anchored to a Model Asset node for camera framing and device grouping.',
+  });
+
 export const deviceBindingSchema = z
   .object({
     id: z.string().trim().min(1).meta({
@@ -59,6 +86,9 @@ export const deviceBindingSchema = z
     }),
     name: z.string().trim().min(1).meta({
       description: 'Human-readable display name for this bound device.',
+    }),
+    room: z.string().trim().min(1).optional().meta({
+      description: 'Optional Room id grouping this device in the Status Drawer.',
     }),
     telemetry_entities: z
       .array(
@@ -119,23 +149,47 @@ export const dioramaConfigSchema = z
       description: 'Compass heading of True North clockwise from -Z in degrees (0-360).',
     }),
     environment: environmentSchema.optional(),
+    rooms: z.array(roomConfigSchema).default([]).meta({
+      description: 'Named Rooms anchored to Model Asset nodes for Control Dock switching and Status Drawer grouping.',
+    }),
     bindings: z.array(deviceBindingSchema).default([]).meta({
       description: 'Device bindings mapping Model Asset nodes to Home Assistant entities.',
     }),
   })
   .strict()
   .superRefine((diorama, ctx) => {
+    const seenRoomIds = new Set<string>();
+    for (let i = 0; i < diorama.rooms.length; i++) {
+      const id = diorama.rooms[i].id;
+      if (seenRoomIds.has(id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['rooms', i, 'id'],
+          message: `Duplicate room id "${id}"`,
+        });
+      }
+      seenRoomIds.add(id);
+    }
+
     const seenIds = new Set<string>();
     for (let i = 0; i < diorama.bindings.length; i++) {
-      const id = diorama.bindings[i].id;
-      if (seenIds.has(id)) {
+      const binding = diorama.bindings[i];
+      if (seenIds.has(binding.id)) {
         ctx.addIssue({
           code: 'custom',
           path: ['bindings', i, 'id'],
-          message: `Duplicate binding id "${id}"`,
+          message: `Duplicate binding id "${binding.id}"`,
         });
       }
-      seenIds.add(id);
+      seenIds.add(binding.id);
+
+      if (binding.room !== undefined && !seenRoomIds.has(binding.room)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['bindings', i, 'room'],
+          message: `Unknown room id "${binding.room}"`,
+        });
+      }
     }
   })
   .meta({
@@ -173,6 +227,8 @@ export const hakoniwaCardConfigSchema = z
 
 export type TapAction = z.infer<typeof tapActionSchema>;
 export type EnvironmentConfig = z.infer<typeof environmentSchema>;
+export type RoomConfig = z.infer<typeof roomConfigSchema>;
+export type RoomConfigInput = z.input<typeof roomConfigSchema>;
 export type DeviceBindingConfig = z.infer<typeof deviceBindingSchema>;
 export type DeviceBindingConfigInput = z.input<typeof deviceBindingSchema>;
 export type DioramaConfig = z.infer<typeof dioramaConfigSchema>;

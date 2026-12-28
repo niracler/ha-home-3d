@@ -31,6 +31,7 @@ test('parseDioramaConfig accepts minimal config and applies defaults', () => {
   assert.deepEqual(parsed, {
     model: '/local/hakoniwa/home.glb',
     north_angle: 0,
+    rooms: [],
     bindings: [],
   });
 });
@@ -47,18 +48,33 @@ test('parseCardConfig separates host metadata from nested Diorama config', () =>
         weather_entity: 'weather.home',
         person_entity: 'person.resident',
       },
+      rooms: [
+        {
+          id: 'bedroom',
+          name: '卧室',
+          object: 'Room_Bedroom',
+          azimuth: 40,
+        },
+        {
+          id: 'study',
+          name: '书房',
+          object: 'Room_Study',
+        },
+      ],
       bindings: [
         {
           id: 'bedside_lamp',
           object: 'Lamp_Bedside',
           entity: 'light.bedside_lamp',
           name: 'Bedside Lamp',
+          room: 'bedroom',
         },
         {
           id: 'desktop_pc',
           object: 'PC_Tower',
           entity: 'switch.pc_power',
           name: 'Desktop PC',
+          room: 'study',
           telemetry_entities: ['sensor.pc_cpu'],
           confirm_control: true,
         },
@@ -69,7 +85,9 @@ test('parseCardConfig separates host metadata from nested Diorama config', () =>
   assert.equal(parsed.default_mode, '3d');
   assert.equal(parsed.theme_mode, 'auto');
   assert.equal(parsed.diorama.north_angle, 180);
+  assert.equal(parsed.diorama.rooms.length, 2);
   assert.equal(parsed.diorama.bindings.length, 2);
+  assert.equal(parsed.diorama.bindings[0]?.room, 'bedroom');
 });
 
 test('parseCardConfig rejects unknown keys, invalid entity IDs, duplicate binding IDs, and malformed actions', () => {
@@ -132,6 +150,38 @@ test('parseCardConfig rejects unknown keys, invalid entity IDs, duplicate bindin
       }),
     ['bindings', 0, 'service'],
     /"service" is required/,
+  );
+
+  expectZodIssue(
+    () =>
+      parseDioramaConfig({
+        model: '/local/home.glb',
+        rooms: [
+          { id: 'living', name: '客厅', object: 'Room_Living' },
+          { id: 'living', name: '客厅 2', object: 'Room_Living_2' },
+        ],
+      }),
+    ['rooms', 1, 'id'],
+    /Duplicate room id "living"/,
+  );
+
+  expectZodIssue(
+    () =>
+      parseDioramaConfig({
+        model: '/local/home.glb',
+        rooms: [{ id: 'living', name: '客厅', object: 'Room_Living' }],
+        bindings: [
+          {
+            id: 'lamp',
+            object: 'Lamp',
+            entity: 'light.a',
+            name: 'Lamp',
+            room: 'bedroom',
+          },
+        ],
+      }),
+    ['bindings', 0, 'room'],
+    /Unknown room id "bedroom"/,
   );
 
   expectZodIssue(

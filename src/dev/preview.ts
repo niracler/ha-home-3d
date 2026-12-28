@@ -1,15 +1,23 @@
+import '../index.ts';
 import { createSampleStudioStates, SAMPLE_STUDIO_DIORAMA } from '../sample/studio.ts';
-import { HakoniwaSceneEngine } from '../scene/engine.ts';
-import { resolveBindingAction, type EntityStateMap } from '../state/entity-state.ts';
+import type { EntityStateMap } from '../state/entity-state.ts';
+import {
+  HAKONIWA_CARD_TAG,
+  type HakoniwaCardElement,
+  type HomeAssistantLike,
+} from '../ui/hakoniwa-card.ts';
 
-const stage = document.getElementById('stage') as HTMLElement;
-const statusEl = document.getElementById('status') as HTMLElement;
-const controlsEl = document.getElementById('controls') as HTMLElement;
+const mountEl = document.getElementById('card-mount') as HTMLElement;
+const devBar = document.getElementById('dev-bar') as HTMLElement;
+const devLog = document.getElementById('dev-log') as HTMLElement;
 
 const params = new URLSearchParams(window.location.search);
 const shotParam = params.get('shot');
 if (params.get('clean') === '1') {
   document.body.classList.add('clean-shot');
+}
+if (shotParam === 'night') {
+  document.body.classList.add('ha-dark');
 }
 
 let states: EntityStateMap = createSampleStudioStates(
@@ -25,108 +33,141 @@ if (shotParam === 'day-door') {
   };
 }
 
-let currentMode: '3d' | '2d' = shotParam === '2d' ? '2d' : '3d';
+const card = document.createElement(HAKONIWA_CARD_TAG) as HakoniwaCardElement;
+mountEl.appendChild(card);
 
-const engine = new HakoniwaSceneEngine(stage, {
-  initialMode: currentMode,
-  themeMode: 'auto',
-  callbacks: {
-    onLoaded(info) {
-      if (shotParam === 'back') {
-        engine.setOrbitPose(-142, 52, 3.15, false);
-      } else if (shotParam === 'overview') {
-        engine.setOrbitPose(36, 20, 3.25, false);
+const isMobileShot = shotParam === 'mobile';
+const cardHeight = isMobileShot ? '640px' : '680px';
+
+const validCardConfig = {
+  type: `custom:${HAKONIWA_CARD_TAG}`,
+  title: '箱庭示例工作室',
+  subtitle: '23.8 ㎡ · 西窗采光',
+  height: cardHeight,
+  default_mode: shotParam === '2d' ? '2d' : '3d',
+  theme_mode: 'auto',
+  diorama: SAMPLE_STUDIO_DIORAMA,
+};
+
+function createMockHass(): HomeAssistantLike {
+  return {
+    states,
+    async callService(domain, service, serviceData) {
+      const entityId = typeof serviceData?.entity_id === 'string' ? serviceData.entity_id : null;
+      devLog.textContent = `callService: ${domain}.${service}${entityId ? ` (${entityId})` : ''}`;
+      if (!entityId) return;
+      const prev = states[entityId];
+      if (!prev) return;
+      let nextState = prev.state;
+      if (service === 'turn_on') {
+        nextState = domain === 'climate' ? 'cool' : 'on';
+      } else if (service === 'turn_off') {
+        nextState = 'off';
       }
-      statusEl.textContent = `已加载 ${info.modelUrl} · 外墙剖切 ${info.cutawayWallIds.length} 面 · 绑定设备 ${info.boundNodeIds.length} 个`;
-      document.body.dataset.hakoniwaReady = 'true';
-      window.__hakoniwaReady = true;
+      states = {
+        ...states,
+        [entityId]: { ...prev, state: nextState },
+      };
+      card.hass = createMockHass();
     },
-    onHoverBinding(bindingId) {
-      if (!bindingId) return;
-      const binding = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === bindingId);
-      if (binding) {
-        statusEl.textContent = `悬停：${binding.name}（${binding.entity}）`;
-      }
-    },
-    onSelectBinding(bindingId) {
-      const binding = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === bindingId);
-      if (!binding) return;
-      const action = resolveBindingAction(binding, states);
-      if (action.kind === 'call-service' && (action.intent === 'turn_on' || action.intent === 'turn_off')) {
-        const nextState = action.intent === 'turn_on' ? 'on' : 'off';
-        const prev = states[binding.entity];
-        if (prev) {
-          states = {
-            ...states,
-            [binding.entity]: { ...prev, state: nextState },
-          };
-          engine.updateStates(states);
-          statusEl.textContent = `执行 ${action.domain}.${action.service} → ${binding.name}：${nextState}`;
-        }
-      } else {
-        statusEl.textContent = `点击：${binding.name}（动作：${action.kind}）`;
-      }
-    },
-  },
+  };
+}
+
+card.addEventListener('hass-more-info', (ev: Event) => {
+  const detail = (ev as CustomEvent<{ entityId?: string }>).detail;
+  devLog.textContent = `hass-more-info → ${detail?.entityId ?? 'unknown'}`;
 });
 
-function setTimePreset(preset: 'day' | 'golden' | 'night'): void {
-  const doorOpen = states['binary_sensor.sample_entry_door']?.state === 'on';
-  const next = createSampleStudioStates(preset);
-  states = {
-    ...next,
-    'binary_sensor.sample_entry_door': {
-      ...next['binary_sensor.sample_entry_door']!,
-      state: doorOpen ? 'on' : 'off',
+card.addEventListener('hakoniwa-ready', () => {
+  if (shotParam === 'hover') {
+    card.setHoveredBinding('floor_lamp');
+  } else if (shotParam === 'drawer') {
+    card.setDrawerOpen(true);
+  } else if (shotParam === 'confirm') {
+    card.triggerBindingAction('workstation');
+  } else if (shotParam === 'mobile') {
+    card.showMarkers = true;
+  } else if (shotParam === 'room-study') {
+    card.focusRoom('study', false);
+  } else if (shotParam === 'room-sleep') {
+    card.focusRoom('sleep', false);
+  } else if (shotParam === 'room-lounge') {
+    card.focusRoom('lounge', false);
+  }
+  document.body.dataset.hakoniwaReady = 'true';
+  window.__hakoniwaReady = true;
+});
+
+if (shotParam === 'error') {
+  card.setConfig({
+    type: `custom:${HAKONIWA_CARD_TAG}`,
+    height: cardHeight,
+    diorama: {
+      model: '',
+      bindings: [{ id: 'bad', object: 'Lamp_Floor', entity: 'not_an_entity', name: '错误示例' }],
     },
-  };
-  engine.updateStates(states);
-  for (const btn of controlsEl.querySelectorAll<HTMLButtonElement>('[data-time]')) {
-    btn.classList.toggle('active', btn.dataset.time === preset);
+  });
+  document.body.dataset.hakoniwaReady = 'true';
+  window.__hakoniwaReady = true;
+} else {
+  if (isMobileShot) {
+    card.showMarkers = true;
   }
+  card.setConfig(validCardConfig);
+  card.hass = createMockHass();
 }
 
-function syncModeButtons(mode: '3d' | '2d'): void {
-  currentMode = mode;
-  for (const btn of controlsEl.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
-    btn.classList.toggle('active', btn.dataset.mode === mode);
-  }
-}
+let errorMode = shotParam === 'error';
 
-function setMode(mode: '3d' | '2d', animate = true): void {
-  syncModeButtons(mode);
-  engine.setViewMode(mode, animate);
-}
-
-function toggleDoor(forceOpen?: boolean): void {
-  const prev = states['binary_sensor.sample_entry_door']!;
-  const open = forceOpen ?? prev.state !== 'on';
-  states = {
-    ...states,
-    'binary_sensor.sample_entry_door': { ...prev, state: open ? 'on' : 'off' },
-  };
-  engine.updateStates(states);
-  statusEl.textContent = `入户门：${open ? '已打开' : '已关闭'}`;
-}
-
-controlsEl.addEventListener('click', (ev) => {
+devBar.addEventListener('click', (ev) => {
   const btn = (ev.target as HTMLElement).closest('button');
   if (!btn) return;
-  if (btn.dataset.mode === '3d' || btn.dataset.mode === '2d') {
-    setMode(btn.dataset.mode);
-  } else if (btn.dataset.time === 'day' || btn.dataset.time === 'golden' || btn.dataset.time === 'night') {
-    setTimePreset(btn.dataset.time);
-  } else if (btn.dataset.pose === 'front') {
-    syncModeButtons('3d');
-    engine.setOrbitPose(36, 52, 3.15, true);
-  } else if (btn.dataset.pose === 'back') {
-    syncModeButtons('3d');
-    engine.setOrbitPose(-142, 52, 3.15, true);
-  } else if (btn.dataset.pose === 'overview') {
-    syncModeButtons('3d');
-    engine.setOrbitPose(36, 20, 3.25, true);
+
+  if (btn.dataset.time === 'day' || btn.dataset.time === 'golden' || btn.dataset.time === 'night') {
+    const preset = btn.dataset.time;
+    const doorOpen = states['binary_sensor.sample_entry_door']?.state === 'on';
+    const next = createSampleStudioStates(preset);
+    states = {
+      ...next,
+      'binary_sensor.sample_entry_door': {
+        ...next['binary_sensor.sample_entry_door']!,
+        state: doorOpen ? 'on' : 'off',
+      },
+    };
+    document.body.classList.toggle('ha-dark', preset === 'night');
+    card.hass = createMockHass();
+    for (const tBtn of devBar.querySelectorAll<HTMLButtonElement>('[data-time]')) {
+      tBtn.classList.toggle('active', tBtn.dataset.time === preset);
+    }
   } else if (btn.hasAttribute('data-toggle-door')) {
-    toggleDoor();
+    const prev = states['binary_sensor.sample_entry_door']!;
+    const open = prev.state !== 'on';
+    states = {
+      ...states,
+      'binary_sensor.sample_entry_door': { ...prev, state: open ? 'on' : 'off' },
+    };
+    card.hass = createMockHass();
+  } else if (btn.hasAttribute('data-toggle-markers')) {
+    card.showMarkers = !card.showMarkers;
+    btn.classList.toggle('active', card.showMarkers);
+  } else if (btn.hasAttribute('data-open-confirm')) {
+    card.triggerBindingAction('workstation');
+  } else if (btn.hasAttribute('data-simulate-error')) {
+    errorMode = !errorMode;
+    btn.classList.toggle('active', errorMode);
+    if (errorMode) {
+      card.setConfig({
+        type: `custom:${HAKONIWA_CARD_TAG}`,
+        height: cardHeight,
+        diorama: {
+          model: '',
+          bindings: [{ id: 'bad', object: 'Lamp_Floor', entity: 'not_an_entity', name: '错误示例' }],
+        },
+      });
+    } else {
+      card.setConfig(validCardConfig);
+      card.hass = createMockHass();
+    }
   }
 });
 
@@ -135,5 +176,3 @@ declare global {
     __hakoniwaReady?: boolean;
   }
 }
-
-void engine.loadDiorama(SAMPLE_STUDIO_DIORAMA, states);

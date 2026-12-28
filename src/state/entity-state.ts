@@ -134,6 +134,57 @@ export type BindingAction =
     };
 
 const POWER_DOMAINS = new Set(['light', 'switch', 'fan', 'humidifier']);
+const CLIMATE_FEATURE_TURN_OFF = 128;
+const CLIMATE_FEATURE_TURN_ON = 256;
+
+function resolveClimatePowerAction(
+  binding: DeviceBindingConfig,
+  entity: EntityStateSnapshot | undefined,
+  isOn: boolean,
+  confirm: boolean,
+): BindingAction {
+  const features = parseNumericValue(entity?.attributes?.supported_features);
+  if (isOn) {
+    if (features === null || (Math.trunc(features) & CLIMATE_FEATURE_TURN_OFF) !== 0) {
+      return {
+        kind: 'call-service',
+        domain: 'climate',
+        service: 'turn_off',
+        target: { entity_id: binding.entity },
+        ...(binding.service_data ? { serviceData: binding.service_data } : {}),
+        intent: 'turn_off',
+        confirm,
+      };
+    }
+    const hvacModes = Array.isArray(entity?.attributes?.hvac_modes) ? entity.attributes.hvac_modes : [];
+    if (hvacModes.some((m) => typeof m === 'string' && m.toLowerCase() === 'off')) {
+      return {
+        kind: 'call-service',
+        domain: 'climate',
+        service: 'set_hvac_mode',
+        target: { entity_id: binding.entity },
+        serviceData: { ...binding.service_data, hvac_mode: 'off' },
+        intent: 'turn_off',
+        confirm,
+      };
+    }
+    return { kind: 'more-info', entityId: binding.entity };
+  }
+
+  if (features === null || (Math.trunc(features) & CLIMATE_FEATURE_TURN_ON) !== 0) {
+    return {
+      kind: 'call-service',
+      domain: 'climate',
+      service: 'turn_on',
+      target: { entity_id: binding.entity },
+      ...(binding.service_data ? { serviceData: binding.service_data } : {}),
+      intent: 'turn_on',
+      confirm,
+    };
+  }
+
+  return { kind: 'more-info', entityId: binding.entity };
+}
 const NUMERIC_WITH_UNIT_RE =
   /^([-+]?\d+(?:\.\d+)?)\s*(%|°[cf]|[cf]|ppm|ppb|µg\/m³|ug\/m3|w|kw|v|a|hz|mb|gb)?$/i;
 
@@ -574,7 +625,9 @@ export function resolveBindingAction(
   }
 
   const domain = state.domain;
-  const tapAction = binding.tap_action ?? (POWER_DOMAINS.has(domain) ? 'toggle' : 'more-info');
+  const entity = states?.[binding.entity];
+  const supportsDefaultPower = POWER_DOMAINS.has(domain) || domain === 'climate';
+  const tapAction = binding.tap_action ?? (supportsDefaultPower ? 'toggle' : 'more-info');
 
   if (tapAction === 'more-info') {
     return {
@@ -594,6 +647,9 @@ export function resolveBindingAction(
     const confirm = requiresControlConfirmation(binding);
 
     if (svcName === 'toggle') {
+      if (domain === 'climate' && (svcDomain === 'climate' || svcDomain === 'homeassistant')) {
+        return resolveClimatePowerAction(binding, entity, state.on, confirm);
+      }
       const resolvedDomain = POWER_DOMAINS.has(svcDomain)
         ? svcDomain
         : svcDomain === 'homeassistant' && POWER_DOMAINS.has(domain)
@@ -623,6 +679,10 @@ export function resolveBindingAction(
       intent: 'custom',
       confirm,
     };
+  }
+
+  if (domain === 'climate') {
+    return resolveClimatePowerAction(binding, entity, state.on, requiresControlConfirmation(binding));
   }
 
   if (POWER_DOMAINS.has(domain)) {

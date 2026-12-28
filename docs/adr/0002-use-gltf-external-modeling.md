@@ -1,8 +1,8 @@
-# Use External glTF 2.0 Modeling Instead of Procedural Geometry
+# 采用外部 glTF 2.0 建模替代程序化几何拼装
 
-Maintaining procedural Three.js furniture geometry, synthetic textures, and an in-card layout editor recreates mature 3D authoring software poorly and created ~10,000 lines of maintenance debt in early prototypes. We instead author **Model Assets** externally in Blender or Sweet Home 3D, export them as glTF 2.0 (`.glb`), and keep `hakoniwa` configuration focused on **Device Bindings** that map named 3D nodes to Home Assistant entities.
+在 Three.js 里手写程序化家具几何体、合成贴图与卡片内拖拽编辑器，既难以比肩成熟的 3D 建模软件，也在早期原型阶段累积了约 10,000 行维护债。因此我们改为在 Blender 或 Sweet Home 3D 中制作**模型资产（Model Asset）**并导出为 glTF 2.0（`.glb`），让 `hakoniwa` 配置只聚焦于将命名 3D 节点映射到 Home Assistant 实体的**设备绑定（Device Binding）**。
 
-## Consequences
+## 影响
 
-- Floorplan and furniture changes are edited in Blender/Sweet Home 3D and re-exported as `.glb` rather than dragged inside the Lovelace card.
-- Visual features that target specific architectural parts (such as dynamic exterior wall cutaway) rely on explicit node naming conventions in the `.glb` asset.
+- 户型与家具摆设调整在 Blender / Sweet Home 3D 中完成并重新导出 `.glb`，不在 Lovelace 卡片内提供拖拽编辑。
+- 需要定位特定建筑构件的视觉能力（例如动态**外墙剖切（Wall Cutaway）**）依赖 `.glb` 资产中的显式节点命名约定。

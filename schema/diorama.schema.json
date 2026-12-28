@@ -49,6 +49,57 @@
       "title": "EnvironmentConfig",
       "description": "Global external entities driving diorama lighting, atmosphere, and occupancy."
     },
+    "rooms": {
+      "default": [],
+      "description": "Named Rooms anchored to Model Asset nodes for Control Dock switching and Status Drawer grouping.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique identifier for this Room within a Diorama."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Human-readable Room name shown in the Control Dock and Status Drawer."
+          },
+          "object": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact named 3D node in the glTF Model Asset defining this Room’s spatial bounds."
+          },
+          "azimuth": {
+            "description": "Optional 3D camera azimuth override in degrees when focusing this Room.",
+            "type": "number",
+            "minimum": -360,
+            "maximum": 360
+          },
+          "polar": {
+            "description": "Optional 3D camera polar angle override in degrees (8-82) when focusing this Room.",
+            "type": "number",
+            "minimum": 8,
+            "maximum": 82
+          },
+          "distance_scale": {
+            "description": "Optional camera framing margin multiplier when focusing this Room.",
+            "type": "number",
+            "minimum": 1,
+            "maximum": 6
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "object"
+        ],
+        "additionalProperties": false,
+        "title": "RoomConfig",
+        "description": "Named spatial Room anchored to a Model Asset node for camera framing and device grouping."
+      }
+    },
     "bindings": {
       "default": [],
       "description": "Device bindings mapping Model Asset nodes to Home Assistant entities.",
@@ -79,6 +130,11 @@
             "type": "string",
             "minLength": 1,
             "description": "Human-readable display name for this bound device."
+          },
+          "room": {
+            "description": "Optional Room id grouping this device in the Status Drawer.",
+            "type": "string",
+            "minLength": 1
           },
           "telemetry_entities": {
             "description": "Optional companion telemetry entities attached to the same physical device.",
