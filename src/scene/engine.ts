@@ -137,7 +137,6 @@ const TOUCH_INTERACTION_DPR = 1.15;
 const DPR_RESTORE_DELAY_MS = 180;
 const HOVER_PICK_THROTTLE_MS = 32;
 const NON_SHADOW_MESH_RE = /(?:floor|plinth|rug|mat|ao|poster|scroll|led|screen|indicator|bounds)/i;
-const NON_OCCLUDER_MESH_RE = /(?:floor|plinth|rug|mat|ao|bounds)/i;
 const SECTION_CAP_COLOR = 0x26221f;
 const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
 const SCREEN_OFF_COLOR = new THREE.Color(0x1b1f25);
@@ -619,6 +618,9 @@ export class HakoniwaSceneEngine {
       if (!this.inTick) this.requestRender();
     });
     controls.addEventListener('control', () => {
+      if (this.controlsDragging) {
+        this.beginTouchInteraction();
+      }
       if (!this.inTick) this.requestRender();
     });
     controls.addEventListener('controlstart', () => {
@@ -628,7 +630,6 @@ export class HakoniwaSceneEngine {
       } else {
         this.hasCustom2DCamera = true;
       }
-      this.beginTouchInteraction();
     });
     controls.addEventListener('controlend', () => {
       this.controlsDragging = false;
@@ -649,6 +650,7 @@ export class HakoniwaSceneEngine {
     const targetDpr = Math.min(this.lastDpr || MAX_DPR, TOUCH_INTERACTION_DPR);
     if (targetDpr > 0 && this.renderer.getPixelRatio() !== targetDpr) {
       this.renderer.setPixelRatio(targetDpr);
+      this.requestRender();
     }
   }
 
@@ -756,15 +758,8 @@ export class HakoniwaSceneEngine {
         return;
       }
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      const isOpaque = mats.every((m) => !m || !m.transparent || m.opacity >= 0.95);
-      if (!isOpaque || NON_OCCLUDER_MESH_RE.test(obj.name)) return;
-      if (this.findAncestorWall(obj) !== null || obj.userData?.hakoniwa_structural === true) {
-        this.pickableMeshes.push(obj);
-        return;
-      }
-      meshBox.setFromObject(obj);
-      meshBox.getSize(meshSize);
-      if (meshSize.y >= 0.35) {
+      const hasOpaqueFace = mats.some((m) => !m || !m.transparent || m.opacity >= 0.95);
+      if (hasOpaqueFace) {
         this.pickableMeshes.push(obj);
       }
     });

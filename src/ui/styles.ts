@@ -591,9 +591,8 @@ export const hakoniwaCardStyles = css`
     }
 
     /* Pause live backdrop blur during touch camera gestures so mobile WebGL stays 60fps. */
-    .card-shell.is-interacting .control-dock,
-    .card-shell.is-interacting .hover-tag,
-    .card-shell.is-interacting .toast {
+    .shell.is-interacting .control-dock,
+    .shell.is-interacting .hover-tag-card {
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
       background: var(--_surface-solid);

@@ -404,7 +404,7 @@ export class HakoniwaCardElement extends LitElement {
           this._activeRoomId = roomId;
         },
         onInteractionChange: (interacting: boolean) => {
-          const shell = this.renderRoot.querySelector<HTMLElement>('.card-shell');
+          const shell = this.renderRoot.querySelector<HTMLElement>('.shell');
           shell?.classList.toggle('is-interacting', interacting);
         },
         onFrameRendered: (markers) => {
