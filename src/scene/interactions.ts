@@ -19,6 +19,13 @@ interface FloatingParticle {
   life: number;
 }
 
+interface GlowHalo {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  maxOpacity: number;
+  baseScale: number;
+}
+
 interface ActiveInteraction {
   id: string;
   target: THREE.Object3D;
@@ -30,7 +37,7 @@ interface ActiveInteraction {
   particles: FloatingParticle[];
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
-  light: THREE.PointLight | null;
+  halo: GlowHalo | null;
   beamGroup: THREE.Group | null;
   waveMesh: THREE.Mesh | null;
   waveBaseCenterX: number;
@@ -349,6 +356,35 @@ export class InteractionEffectManager {
     this.activeById.delete(id);
   }
 
+  /**
+   * Spawns a billboarded additive soft halo sprite instead of a dynamic `THREE.PointLight`,
+   * guaranteeing zero WebGL `NUM_POINT_LIGHTS` shader recompilation stalls on click.
+   */
+  private spawnGlowHalo(
+    active: ActiveInteraction,
+    position: THREE.Vector3,
+    colorHex: number,
+    baseScale: number,
+    maxOpacity = 0.58,
+  ): void {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.getParticleTexture('glow_dot'),
+      color: colorHex,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    active.materials.push(mat);
+    const mesh = new THREE.Mesh(this.sharedQuadGeo, mat);
+    mesh.position.copy(position);
+    mesh.scale.setScalar(baseScale);
+    mesh.userData.hakoniwaInternal = true;
+    active.group.add(mesh);
+    active.halo = { mesh, material: mat, maxOpacity, baseScale };
+  }
+
   private spawnParticles(
     active: ActiveInteraction,
     origin: THREE.Vector3,
@@ -490,7 +526,7 @@ export class InteractionEffectManager {
       particles: [],
       geometries: [],
       materials: [],
-      light: null,
+      halo: null,
       beamGroup: null,
       waveMesh: null,
       waveBaseCenterX: center.x,
@@ -504,10 +540,13 @@ export class InteractionEffectManager {
     if (effect === 'marisa') {
       const pool = quotes && quotes.length > 0 ? quotes : MARISA_DEFAULT_QUOTES;
       bubbleText = secretBurst ? '恋符「Master Spark」!! ★' : pool[(streak - 1) % pool.length] ?? pool[0]!;
-      const glow = new THREE.PointLight(secretBurst ? 0xffe478 : 0xffd268, secretBurst ? 2.4 : 1.1, 2.2, 2);
-      glow.position.copy(center).addScaledVector(inwardDir, 0.16);
-      group.add(glow);
-      active.light = glow;
+      this.spawnGlowHalo(
+        active,
+        center.clone().addScaledVector(inwardDir, 0.14).add(new THREE.Vector3(0, 0.08, 0)),
+        secretBurst ? 0xffe478 : 0xffd268,
+        secretBurst ? 0.92 : 0.56,
+        secretBurst ? 0.72 : 0.48,
+      );
 
       if (!reducedMotion) {
         this.spawnParticles(active, topPos, 'star', secretBurst ? 10 : 5, {
@@ -595,10 +634,13 @@ export class InteractionEffectManager {
       const tint = effect === 'scroll_chess' ? 0xc2e0ff : effect === 'scroll_starlight' ? 0xc69eff : 0xffc6dc;
       const particleKind =
         effect === 'scroll_chess' ? 'chess' : effect === 'scroll_starlight' ? 'starlight' : 'paw';
-      const spot = new THREE.PointLight(tint, 1.35, 1.9, 2);
-      spot.position.copy(center).addScaledVector(inwardDir, 0.26).add(new THREE.Vector3(0, 0.12, 0));
-      group.add(spot);
-      active.light = spot;
+      this.spawnGlowHalo(
+        active,
+        center.clone().addScaledVector(inwardDir, 0.16).add(new THREE.Vector3(0, 0.06, 0)),
+        tint,
+        0.78,
+        0.46,
+      );
       if (!reducedMotion) {
         this.spawnParticles(active, center.clone().addScaledVector(inwardDir, 0.1), particleKind, 4, {
           spreadX: 0.28,
@@ -611,10 +653,7 @@ export class InteractionEffectManager {
       }
     } else if (effect === 'switch_dock') {
       bubbleText = quotes?.[0] ?? 'Pokopia 启动！';
-      const glow = new THREE.PointLight(0x58c4ff, 1.1, 1.2, 2);
-      glow.position.copy(topPos).add(new THREE.Vector3(0, 0.08, 0));
-      group.add(glow);
-      active.light = glow;
+      this.spawnGlowHalo(active, topPos.clone().add(new THREE.Vector3(0, 0.06, 0)), 0x58c4ff, 0.48, 0.52);
     } else if (effect === 'key_wave') {
       const waveGeo = new THREE.PlaneGeometry(0.12, Math.max(0.11, Math.min(size.x, size.z) + 0.02));
       waveGeo.rotateX(-Math.PI / 2);
@@ -635,25 +674,19 @@ export class InteractionEffectManager {
       active.waveMesh = waveMesh;
       active.waveSpan = Math.max(0.36, size.x);
     } else if (effect === 'mouse_glide') {
-      const glow = new THREE.PointLight(0xdbe8ff, 0.7, 0.75, 2);
-      glow.position.copy(topPos);
-      group.add(glow);
-      active.light = glow;
+      this.spawnGlowHalo(active, topPos, 0xdbe8ff, 0.34, 0.42);
     } else if (effect === 'mag_snap') {
-      const glow = new THREE.PointLight(0x66d2ff, 1.15, 0.9, 2);
-      glow.position.copy(topPos);
-      group.add(glow);
-      active.light = glow;
+      this.spawnGlowHalo(active, topPos, 0x66d2ff, 0.36, 0.55);
     } else if (effect === 'fridge_peek') {
-      const coolLight = new THREE.PointLight(0xe0f2ff, 1.8, 1.85, 2);
-      coolLight.position.copy(center).addScaledVector(inwardDir, size.x * 0.45 + 0.14);
-      group.add(coolLight);
-      active.light = coolLight;
+      this.spawnGlowHalo(
+        active,
+        center.clone().addScaledVector(inwardDir, size.x * 0.42 + 0.1),
+        0xe0f2ff,
+        0.72,
+        0.54,
+      );
     } else if (effect === 'steam_puff') {
-      const warmGlow = new THREE.PointLight(0xffa452, 1.05, 1.25, 2);
-      warmGlow.position.copy(topPos).add(new THREE.Vector3(0, 0.08, 0));
-      group.add(warmGlow);
-      active.light = warmGlow;
+      this.spawnGlowHalo(active, topPos.clone().add(new THREE.Vector3(0, 0.04, 0)), 0xffb366, 0.52, 0.42);
       if (!reducedMotion) {
         this.spawnParticles(active, topPos.clone().add(new THREE.Vector3(0, 0.04, 0)), 'steam', 5, {
           spreadX: 0.24,
@@ -676,10 +709,7 @@ export class InteractionEffectManager {
         });
       }
     } else if (effect === 'waves') {
-      const warmGlow = new THREE.PointLight(0xffbe7b, 1.15, 1.5, 2);
-      warmGlow.position.copy(topPos).add(new THREE.Vector3(0, 0.06, 0));
-      group.add(warmGlow);
-      active.light = warmGlow;
+      this.spawnGlowHalo(active, topPos.clone().add(new THREE.Vector3(0, 0.04, 0)), 0xffbe7b, 0.48, 0.48);
       if (!reducedMotion) {
         this.spawnParticles(active, topPos, 'note', 3, {
           spreadX: 0.18,
@@ -691,16 +721,16 @@ export class InteractionEffectManager {
         });
       }
     } else if (effect === 'blink') {
-      const glow = new THREE.PointLight(0x6fe89a, 1.2, 1.1, 2);
-      glow.position.copy(topPos);
-      group.add(glow);
-      active.light = glow;
+      this.spawnGlowHalo(active, topPos, 0x6fe89a, 0.38, 0.58);
     } else if (effect === 'pulse') {
       const isBolt = id.includes('charger');
-      const glow = new THREE.PointLight(isBolt ? 0x7fd8ff : 0xb59aff, 1.25, 1.6, 2);
-      glow.position.copy(topPos).add(new THREE.Vector3(0, 0.06, 0));
-      group.add(glow);
-      active.light = glow;
+      this.spawnGlowHalo(
+        active,
+        topPos.clone().add(new THREE.Vector3(0, 0.04, 0)),
+        isBolt ? 0x7fd8ff : 0xb59aff,
+        0.54,
+        0.48,
+      );
       if (isBolt && !reducedMotion) {
         this.spawnParticles(active, topPos, 'bolt', 2, {
           spreadX: 0.1,
@@ -847,12 +877,14 @@ export class InteractionEffectManager {
         }
       }
 
-      if (active.light) {
+      if (active.halo) {
         const pulse =
           effect === 'blink'
             ? Math.max(0, Math.sin(t * Math.PI * 4))
             : Math.sin(t * Math.PI);
-        active.light.intensity = pulse * (active.secretBurst ? 2.6 : 1.35);
+        active.halo.material.opacity = pulse * active.halo.maxOpacity;
+        active.halo.mesh.scale.setScalar(active.halo.baseScale * (0.85 + pulse * 0.25));
+        active.halo.mesh.quaternion.copy(camera.quaternion);
       }
 
       for (const p of active.particles) {

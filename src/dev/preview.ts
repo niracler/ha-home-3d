@@ -136,8 +136,7 @@ card.addEventListener('hakoniwa-ready', () => {
   } else if (shotParam === 'inspector-climate') {
     card.inspectTarget({ kind: 'binding', id: 'ac' });
   } else if (shotParam === 'exhibit') {
-    card.focusObject('sample_sofa', false);
-    card.triggerExhibit('sample_sofa');
+    card.setHoveredTarget('sample_sofa');
   } else if (shotParam === 'exhibit-bed') {
     card.triggerExhibit('sample_bed');
     card.triggerExhibit('sample_bed');

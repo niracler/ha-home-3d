@@ -29,7 +29,7 @@ _避免使用_：Scene file、Floorplan JSON、Mesh config
 _避免使用_：Device kind、Device role、Widget
 
 **空间展品（Exhibit）**：
-**景箱**中不绑定 Home Assistant 实体的非物联网可点击物件（如收藏玩偶、挂轴、桌搭外设或日常家电），锚定在**模型资产**的命名节点上，用于承载单击 3D 互动彩蛋、双击特写与个人点评。
+**景箱**中不绑定 Home Assistant 实体的非物联网可点击物件（如收藏玩偶、挂轴、桌搭外设或日常家电），锚定在**模型资产**的命名节点上，用于承载悬停个人点评、单击 3D 互动彩蛋与双击特写。
 _避免使用_：Prop、Furniture item、Museum item
 
 **景箱环境（Environment）**：
@@ -53,7 +53,7 @@ _避免使用_：Area、Floor、Camera preset、Viewpoint
 _避免使用_：Toolbar、Bottom bar、Nav bar
 
 **聚焦控制条（Inspector Sheet）**：
-长按或右键**设备绑定**（或单击**空间展品**）时在底部原地替换**悬浮控制坞**展开的非遮挡轻浮层，集中呈现高频微调控件、个人点评与可选的原生详情入口，同时保留上方 3D 景箱视野可实时观察与旋转。
+长按或右键物联网**设备绑定**时展开的非遮挡极简浮卡（桌面端浮于右上角不替换**悬浮控制坞**，窄屏自动回落到底部），只保留高频微调控件与个人点评，同时保持 3D 景箱视野可实时观察与旋转。
 _避免使用_：Modal、Popup、More-info dialog
 
 **实时状态抽屉（Status Drawer）**：

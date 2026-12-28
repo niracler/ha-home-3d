@@ -67,6 +67,7 @@ interface ToastState {
 
 interface SpeechBubbleState {
   targetId: string;
+  title?: string;
   text: string;
   open: boolean;
 }
@@ -86,8 +87,8 @@ interface SliderThrottleEntry {
   } | null;
 }
 
-const TOAST_DURATION_MS = 2600;
-const BUBBLE_DURATION_MS = 2600;
+const TOAST_DURATION_MS = 2400;
+const BUBBLE_DURATION_MS = 3200;
 const SLIDER_THROTTLE_MS = 120;
 const OPTIMISTIC_TIMEOUT_MS = 6000;
 const MARKER_LONG_PRESS_MS = 420;
@@ -411,6 +412,20 @@ export class HakoniwaCardElement extends LitElement {
     this.syncMarkerDomTransforms();
   }
 
+  /** Programmatic helper for dev preview & testing harnesses (supports Bindings and Exhibits). */
+  setHoveredTarget(targetId: string | null): void {
+    if (!targetId) {
+      this._hoveredTarget = null;
+      this.engine?.setHoveredTarget(null);
+      this.syncMarkerDomTransforms();
+      return;
+    }
+    const isExhibit = Boolean(this._config?.diorama.exhibits.some((e) => e.id === targetId));
+    this._hoveredTarget = { kind: isExhibit ? 'exhibit' : 'binding', id: targetId };
+    this.engine?.setHoveredTarget(targetId);
+    this.syncMarkerDomTransforms();
+  }
+
   /** Programmatic helper for dev preview & testing harnesses. */
   inspectTarget(target: InspectedTarget | null): void {
     this._inspectedTarget = target;
@@ -717,8 +732,8 @@ export class HakoniwaCardElement extends LitElement {
         ? (this.engine?.getTargetScreenAnchor(hoveredId) ?? this.latestMarkers.get(hoveredId))
         : undefined;
       if (m && m.visible && stageWidth > 0 && stageHeight > 0) {
-        const clampedX = Math.max(88, Math.min(stageWidth - 88, m.x));
-        const clampedY = Math.max(76, Math.min(stageHeight - 76, m.y));
+        const clampedX = Math.max(138, Math.min(stageWidth - 138, m.x));
+        const clampedY = Math.max(108, Math.min(stageHeight - 76, m.y));
         hoverTag.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
         hoverTag.dataset.visible = 'true';
       } else {
@@ -732,8 +747,8 @@ export class HakoniwaCardElement extends LitElement {
       const bubbleId = this._speechBubble.open ? this._speechBubble.targetId : '';
       const anchor = bubbleId ? this.engine?.getTargetScreenAnchor(bubbleId) : null;
       if (anchor && anchor.visible && stageWidth > 0 && stageHeight > 0) {
-        const clampedX = Math.max(96, Math.min(stageWidth - 96, anchor.x));
-        const clampedY = Math.max(84, Math.min(stageHeight - 108, anchor.y));
+        const clampedX = Math.max(138, Math.min(stageWidth - 138, anchor.x));
+        const clampedY = Math.max(116, Math.min(stageHeight - 96, anchor.y));
         bubbleEl.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
         bubbleEl.dataset.visible = 'true';
       } else {
@@ -742,12 +757,12 @@ export class HakoniwaCardElement extends LitElement {
     }
   }
 
-  private showSpeechBubble(targetId: string, text: string): void {
+  private showSpeechBubble(targetId: string, text: string, title?: string): void {
     if (this.bubbleTimer !== null) {
       window.clearTimeout(this.bubbleTimer);
     }
-    this._speechBubble = { targetId, text, open: true };
-    this.announce(text, false);
+    this._speechBubble = { targetId, title, text, open: true };
+    this.announce(title ? `${title}，${text}` : text, false);
     this.syncMarkerDomTransforms();
     this.bubbleTimer = window.setTimeout(() => {
       this.bubbleTimer = null;
@@ -758,11 +773,12 @@ export class HakoniwaCardElement extends LitElement {
   private handleExhibitSelected(exhibitId: string, bubbleText: string | null): void {
     const exhibit = this._config?.diorama.exhibits.find((e) => e.id === exhibitId);
     if (!exhibit) return;
+    // Single tap never pops up a bottom card: play the 3D micro-animation and show an anchored
+    // 3D bubble (quote line if present; otherwise title + note so touch/keyboard users see notes).
     if (bubbleText) {
       this.showSpeechBubble(exhibitId, bubbleText);
-    }
-    if (exhibit.note || exhibit.brand || exhibit.model) {
-      this.inspectTarget({ kind: 'exhibit', id: exhibit.id });
+    } else if (exhibit.note) {
+      this.showSpeechBubble(exhibitId, exhibit.note, exhibit.name);
     }
   }
 
@@ -806,7 +822,7 @@ export class HakoniwaCardElement extends LitElement {
         return;
       }
       this._maLoading = false;
-      this._maError = '歌单加载失败，可点右上角 HA 详情查看';
+      this._maError = '歌单加载失败，请稍后重试';
     }
   }
 
@@ -1097,10 +1113,10 @@ export class HakoniwaCardElement extends LitElement {
     const states = this.getEffectiveStates();
     const state = describeBindingState(binding, states);
 
-    // Read-only showcase mode never mutates HA entities; tapping opens the read-only note card.
+    // Single tap never pops up a bottom card: in read-only mode, show anchored status + note bubble.
     if (this._config?.read_only) {
-      this.showSpeechBubble(binding.id, formatAnimateBubble(binding, state));
-      this.inspectTarget({ kind: 'binding', id: binding.id });
+      const bubble = binding.note ?? formatAnimateBubble(binding, state);
+      this.showSpeechBubble(binding.id, bubble, binding.note ? formatAnimateBubble(binding, state) : undefined);
       return;
     }
 
@@ -1112,13 +1128,13 @@ export class HakoniwaCardElement extends LitElement {
       return;
     }
 
-    if (action.kind === 'animate') {
-      this.showSpeechBubble(binding.id, formatAnimateBubble(binding, state));
-      return;
-    }
-
-    if (action.kind === 'more-info') {
-      this.inspectTarget({ kind: 'binding', id: binding.id });
+    if (action.kind === 'animate' || action.kind === 'more-info') {
+      const statusHeader = formatAnimateBubble(binding, state);
+      if (binding.note) {
+        this.showSpeechBubble(binding.id, binding.note, statusHeader);
+      } else {
+        this.showSpeechBubble(binding.id, statusHeader);
+      }
       return;
     }
 
@@ -1510,6 +1526,10 @@ export class HakoniwaCardElement extends LitElement {
 
   private renderHoverTag(states: EntityStateMap) {
     const hovered = this._hoveredTarget;
+    // Avoid overlapping a hover tooltip directly over an active 3D bubble on the same object.
+    if (hovered && this._speechBubble.open && this._speechBubble.targetId === hovered.id) {
+      return html`<div class="hover-tag" data-visible="false" aria-hidden="true"></div>`;
+    }
     const binding =
       hovered?.kind === 'binding'
         ? this._config?.diorama.bindings.find((b) => b.id === hovered.id)
@@ -1533,6 +1553,9 @@ export class HakoniwaCardElement extends LitElement {
                 ${formatted.detail
                   ? html`<div class="hover-tag-detail">${formatted.detail}</div>`
                   : nothing}
+                ${binding.note
+                  ? html`<p class="hover-tag-note">${binding.note}</p>`
+                  : nothing}
               </div>
             `
           : exhibit
@@ -1540,10 +1563,10 @@ export class HakoniwaCardElement extends LitElement {
                 <div class="hover-tag-card">
                   <div class="hover-tag-row">
                     <span class="hover-tag-name">${exhibit.name}</span>
-                    ${exhibit.category
-                      ? html`<span class="hover-tag-state">${exhibit.category}</span>`
-                      : nothing}
                   </div>
+                  ${exhibit.note
+                    ? html`<p class="hover-tag-note">${exhibit.note}</p>`
+                    : nothing}
                 </div>
               `
             : nothing}
@@ -1555,7 +1578,14 @@ export class HakoniwaCardElement extends LitElement {
     return html`
       <div class="speech-bubble" data-visible="false" aria-hidden="true">
         ${this._speechBubble.open
-          ? html`<div class="speech-bubble-card">${this._speechBubble.text}</div>`
+          ? html`
+              <div class="speech-bubble-card">
+                ${this._speechBubble.title
+                  ? html`<div class="speech-bubble-title">${this._speechBubble.title}</div>`
+                  : nothing}
+                <div class="speech-bubble-body">${this._speechBubble.text}</div>
+              </div>
+            `
           : nothing}
       </div>
     `;
@@ -1712,12 +1742,8 @@ export class HakoniwaCardElement extends LitElement {
                             <span class="status-dot" data-tone="idle" aria-hidden="true"></span>
                             <span class="device-text">
                               <span class="device-name">${exhibit.name}</span>
-                              ${exhibit.brand || exhibit.model
-                                ? html`<div class="device-sub">${[exhibit.brand, exhibit.model].filter(Boolean).join(' ')}</div>`
-                                : nothing}
                             </span>
                           </span>
-                          <span class="device-state">${exhibit.category ?? '展品'}</span>
                         </button>
                       </li>
                     `,
@@ -1807,6 +1833,7 @@ export class HakoniwaCardElement extends LitElement {
           class="shell"
           data-surface=${surface}
           data-show-markers=${this.showMarkers ? 'true' : 'false'}
+          data-inspected=${this._inspectedTarget ? 'true' : 'false'}
           style=${heightStyle}
         >
           <div
@@ -1920,8 +1947,6 @@ export class HakoniwaCardElement extends LitElement {
             class="control-dock"
             part="dock"
             aria-label="房间与视图模式"
-            data-hidden=${this._inspectedTarget ? 'true' : 'false'}
-            ?inert=${Boolean(this._inspectedTarget)}
           >
             <div class="dock-group dock-rooms" role="group" aria-label="房间与全景">
               <button
@@ -1976,10 +2001,6 @@ export class HakoniwaCardElement extends LitElement {
               this._inspectedTarget?.kind === 'binding'
                 ? (config.diorama.bindings.find((b) => b.id === this._inspectedTarget?.id) ?? null)
                 : null,
-            exhibit:
-              this._inspectedTarget?.kind === 'exhibit'
-                ? (config.diorama.exhibits.find((e) => e.id === this._inspectedTarget?.id) ?? null)
-                : null,
             states,
             readOnly: config.read_only,
             playlists: this._maPlaylists,
@@ -1987,8 +2008,6 @@ export class HakoniwaCardElement extends LitElement {
             playlistsError: this._maError,
             callbacks: {
               onClose: () => this.inspectTarget(null),
-              onFocus: (targetId) => this.engine?.focusObject(targetId, true),
-              onOpenMoreInfo: (entityId) => this.dispatchMoreInfo(entityId),
               onTogglePower: this.handleInspectorTogglePower,
               onSliderInput: this.handleInspectorSliderInput,
               onInvokeService: this.handleInspectorInvokeService,
@@ -2001,7 +2020,6 @@ export class HakoniwaCardElement extends LitElement {
             class="toast"
             data-open=${this._toast.open ? 'true' : 'false'}
             data-error=${this._toast.isError ? 'true' : 'false'}
-            data-lifted=${this._inspectedTarget ? 'true' : 'false'}
             ?inert=${!this._toast.open}
           >
             ${this._toast.open
@@ -2010,23 +2028,6 @@ export class HakoniwaCardElement extends LitElement {
                     ? html`<span class="toast-icon" aria-hidden="true">⚠</span>`
                     : nothing}
                   <span>${this._toast.text}</span>
-                  ${this._toast.bindingId || this._toast.entityId
-                    ? html`
-                        <button
-                          type="button"
-                          class="toast-link"
-                          @click=${() => {
-                            if (this._toast.bindingId) {
-                              this.inspectTarget({ kind: 'binding', id: this._toast.bindingId });
-                            } else if (this._toast.entityId) {
-                              this.dispatchMoreInfo(this._toast.entityId);
-                            }
-                          }}
-                        >
-                          控制
-                        </button>
-                      `
-                    : nothing}
                 `
               : nothing}
           </div>

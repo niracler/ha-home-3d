@@ -1,9 +1,9 @@
 import type { DeviceBindingConfig } from '../schema/diorama.ts';
 import { getEntityDomain } from '../state/entity-state.ts';
 
-export const SINGLE_TAP_DISAMBIGUATION_MS = 220;
-export const DOUBLE_TAP_MAX_INTERVAL_MS = 220;
-export const DOUBLE_TAP_MAX_DISTANCE_PX = 20;
+export const SINGLE_TAP_DISAMBIGUATION_MS = 180;
+export const DOUBLE_TAP_MAX_INTERVAL_MS = 180;
+export const DOUBLE_TAP_MAX_DISTANCE_PX = 6;
 
 export interface TapRecord {
   x: number;

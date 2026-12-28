@@ -1,7 +1,6 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import type {
   DeviceBindingConfig,
-  ExhibitConfig,
   QuickActionConfig,
 } from '../schema/diorama.ts';
 import {
@@ -17,14 +16,10 @@ import {
 } from './format.ts';
 import { isRenderableArtworkUrl, type MusicAssistantPlaylist } from './music-assistant.ts';
 
-export type InspectedTarget =
-  | { kind: 'binding'; id: string }
-  | { kind: 'exhibit'; id: string };
+export type InspectedTarget = { kind: 'binding'; id: string };
 
 export interface InspectorCallbacks {
   onClose: () => void;
-  onFocus: (targetId: string) => void;
-  onOpenMoreInfo: (entityId: string) => void;
   onTogglePower: (binding: DeviceBindingConfig) => void;
   onSliderInput: (
     entityId: string,
@@ -49,7 +44,6 @@ export interface InspectorCallbacks {
 export interface InspectorRenderContext {
   target: InspectedTarget | null;
   binding: DeviceBindingConfig | null;
-  exhibit: ExhibitConfig | null;
   states: EntityStateMap;
   readOnly: boolean;
   playlists: readonly MusicAssistantPlaylist[];
@@ -95,30 +89,6 @@ function rgbMatches(
     Math.abs(current[1] - target[1]) <= 24 &&
     Math.abs(current[2] - target[2]) <= 24
   );
-}
-
-function renderFocusIcon(): TemplateResult {
-  return html`
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.6"
-      stroke-linecap="round"
-      aria-hidden="true"
-    >
-      <circle cx="8" cy="8" r="4.2" />
-      <path d="M8 1.5v2.2M8 12.3v2.2M1.5 8h2.2M12.3 8h2.2" />
-    </svg>
-  `;
-}
-
-function renderMetadataLine(brand?: string, model?: string, category?: string): TemplateResult | typeof nothing {
-  const parts = [category, [brand, model].filter(Boolean).join(' ')].filter(Boolean);
-  if (parts.length === 0) return nothing;
-  return html`<div class="inspector-meta">${parts.join(' · ')}</div>`;
 }
 
 function renderNoteBlock(note: string | undefined): TemplateResult | typeof nothing {
@@ -347,7 +317,6 @@ function renderClimateControls(
                   <button
                     type="button"
                     class="insp-pill"
-                    data-compact="true"
                     aria-pressed=${state.fanMode === fanMode ? 'true' : 'false'}
                     @click=${() =>
                       cb.onInvokeService(
@@ -682,7 +651,6 @@ function renderMediaControls(
 ): TemplateResult {
   const maConfig = binding.music_assistant;
   if (maConfig) {
-    // Prefer the MA player's live playback metadata when active; otherwise reflect the primary speaker.
     const maEntityId = maConfig.player_entity;
     const maBinding: DeviceBindingConfig | null = maEntityId
       ? { id: `${binding.id}:ma`, object: binding.object, entity: maEntityId, name: binding.name }
@@ -739,7 +707,7 @@ function renderMediaControls(
 
           <div class="turntable-track">
             <div class="turntable-title">
-              ${activePlayerState.mediaTitle ?? '待机 · 点下方封面播放歌单'}
+              ${activePlayerState.mediaTitle ?? '待机 · 点下方封面播放'}
             </div>
             <div class="turntable-artist">
               ${activePlayerState.mediaArtist ?? 'Music Assistant'}
@@ -817,7 +785,7 @@ function renderMediaControls(
         </label>
 
         ${playlistsLoading
-          ? html`<div class="playlist-status">正在加载 Music Assistant 歌单…</div>`
+          ? html`<div class="playlist-status">正在加载歌单…</div>`
           : playlistsError
             ? html`<div class="playlist-status">${playlistsError}</div>`
             : playlists.length > 0
@@ -862,7 +830,6 @@ function renderMediaControls(
     `;
   }
 
-  // Standard media player (e.g. Apple TV)
   const isPlaying = state.playbackState === 'playing' || state.playbackState === 'buffering';
   return html`
     <div class="inspector-controls">
@@ -901,7 +868,7 @@ function renderMediaControls(
           ${isPlaying ? '⏸ 暂停' : '▶ 播放 / 暂停'}
         </button>
 
-        ${state.source ? html`<span class="telemetry-chip">当前 · ${state.source}</span>` : nothing}
+        ${state.source ? html`<span class="telemetry-chip">${state.source}</span>` : nothing}
       </div>
 
       ${state.sourceList.length > 0
@@ -934,11 +901,16 @@ function renderMediaControls(
   `;
 }
 
+/**
+ * Renders the minimalist `heyanpo.com`-aligned Inspector Sheet for IoT Device Bindings:
+ * title + live status + close button, compact domain controls, and soft breathing personal note
+ * with zero redundant subtitles, category pills, focus crosshair, or HA more-info clutter.
+ */
 export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResult {
-  const { target, binding, exhibit, states, readOnly, playlists, playlistsLoading, playlistsError, callbacks } = ctx;
-  const open = Boolean(target && (binding || exhibit));
+  const { target, binding, states, readOnly, playlists, playlistsLoading, playlistsError, callbacks } = ctx;
+  const open = Boolean(target && binding);
 
-  if (!open || !target) {
+  if (!open || !target || !binding) {
     return html`
       <section
         class="inspector-sheet"
@@ -948,55 +920,6 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
         aria-label="聚焦控制条"
       ></section>
     `;
-  }
-
-  if (target.kind === 'exhibit' && exhibit) {
-    return html`
-      <section
-        class="inspector-sheet"
-        part="inspector"
-        role="region"
-        aria-labelledby="hakoniwa-inspector-title"
-        data-open="true"
-        data-kind="exhibit"
-      >
-        <div class="inspector-header">
-          <div class="inspector-title-group">
-            <div class="inspector-title-row">
-              <h3 id="hakoniwa-inspector-title" class="inspector-title">${exhibit.name}</h3>
-              ${exhibit.category ? html`<span class="inspector-badge">${exhibit.category}</span>` : nothing}
-            </div>
-            ${renderMetadataLine(exhibit.brand, exhibit.model)}
-          </div>
-          <div class="inspector-header-actions">
-            <button
-              type="button"
-              class="inspector-icon-btn"
-              aria-label="镜头聚焦查看"
-              title="聚焦查看"
-              @click=${() => callbacks.onFocus(exhibit.id)}
-            >
-              ${renderFocusIcon()}
-            </button>
-            <button
-              type="button"
-              class="inspector-icon-btn"
-              aria-label="关闭展品卡片"
-              @click=${callbacks.onClose}
-            >
-              ×
-            </button>
-          </div>
-        </div>
-        <div class="inspector-body">
-          ${renderNoteBlock(exhibit.note)}
-        </div>
-      </section>
-    `;
-  }
-
-  if (!binding) {
-    return html`<section class="inspector-sheet" part="inspector" data-open="false" ?inert=${true}></section>`;
   }
 
   const state = describeBindingState(binding, states);
@@ -1057,7 +980,7 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
           <div class="inspector-row">
             <span class="telemetry-chip">${formatted.label}</span>
             ${formatted.detail ? html`<span class="telemetry-chip">${formatted.detail}</span>` : nothing}
-            ${relativeChanged ? html`<span class="telemetry-chip">最近变更 · ${relativeChanged}</span>` : nothing}
+            ${relativeChanged ? html`<span class="telemetry-chip">${relativeChanged}</span>` : nothing}
           </div>
         `;
         break;
@@ -1075,50 +998,24 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
       role="region"
       aria-labelledby="hakoniwa-inspector-title"
       data-open="true"
-      data-kind="binding"
     >
       <div class="inspector-header">
-        <div class="inspector-title-group">
-          <div class="inspector-title-row">
-            <span class="status-dot" data-tone=${formatted.tone} aria-hidden="true"></span>
-            <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
-            <span class="inspector-state-pill">${formatted.label}</span>
-            ${formatted.detail && state.kind !== 'sensor' && state.kind !== 'binary_sensor'
-              ? html`<span class="inspector-detail-inline">${formatted.detail}</span>`
-              : nothing}
-          </div>
-          ${renderMetadataLine(binding.brand, binding.model, binding.category)}
-        </div>
-        <div class="inspector-header-actions">
-          <button
-            type="button"
-            class="inspector-icon-btn"
-            aria-label="镜头聚焦查看"
-            title="聚焦查看"
-            @click=${() => callbacks.onFocus(binding.id)}
-          >
-            ${renderFocusIcon()}
-          </button>
-          ${!readOnly
-            ? html`
-                <button
-                  type="button"
-                  class="inspector-text-btn"
-                  @click=${() => callbacks.onOpenMoreInfo(binding.entity)}
-                >
-                  HA 详情 ↗
-                </button>
-              `
+        <div class="inspector-title-row">
+          <span class="status-dot" data-tone=${formatted.tone} aria-hidden="true"></span>
+          <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
+          <span class="inspector-state-pill">${formatted.label}</span>
+          ${formatted.detail && state.kind !== 'sensor' && state.kind !== 'binary_sensor'
+            ? html`<span class="inspector-detail-inline">${formatted.detail}</span>`
             : nothing}
-          <button
-            type="button"
-            class="inspector-icon-btn"
-            aria-label="关闭控制条"
-            @click=${callbacks.onClose}
-          >
-            ×
-          </button>
         </div>
+        <button
+          type="button"
+          class="inspector-icon-btn"
+          aria-label="关闭控制条"
+          @click=${callbacks.onClose}
+        >
+          ×
+        </button>
       </div>
 
       <div class="inspector-body">

@@ -40,11 +40,12 @@ test('shouldDelaySingleTapForDisambiguation delays only direct-power IoT taps in
 test('isDoubleTapMatch validates target identity, interval, and pointer proximity', () => {
   // Single-tap dispatch must never fire inside the accepted double-tap window.
   assert.ok(SINGLE_TAP_DISAMBIGUATION_MS >= DOUBLE_TAP_MAX_INTERVAL_MS);
+  assert.equal(DOUBLE_TAP_MAX_DISTANCE_PX, 6);
   const first = { x: 120, y: 200, timeMs: 1000, targetId: 'lamp' };
   assert.equal(
     isDoubleTapMatch(first, {
-      x: 128,
-      y: 206,
+      x: 123,
+      y: 204,
       timeMs: 1000 + DOUBLE_TAP_MAX_INTERVAL_MS - 10,
       targetId: 'lamp',
     }),
@@ -61,7 +62,7 @@ test('isDoubleTapMatch validates target identity, interval, and pointer proximit
   );
   assert.equal(
     isDoubleTapMatch(first, {
-      x: 120 + DOUBLE_TAP_MAX_DISTANCE_PX + 2,
+      x: 120 + DOUBLE_TAP_MAX_DISTANCE_PX + 1,
       y: 200,
       timeMs: 1120,
       targetId: 'lamp',
@@ -198,4 +199,42 @@ test('InteractionEffectManager captures live rest transforms after device-driven
   manager.dispose();
   door.geometry.dispose();
   (door.material as THREE.Material).dispose();
+});
+
+test('InteractionEffectManager never adds dynamic PointLights to the scene (prevents WebGL shader stalls)', () => {
+  const scene = new THREE.Scene();
+  const manager = new InteractionEffectManager(scene);
+  const target = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), new THREE.MeshStandardMaterial());
+  scene.add(target);
+
+  for (const effect of [
+    'marisa',
+    'scroll_chess',
+    'switch_dock',
+    'fridge_peek',
+    'steam_puff',
+    'waves',
+    'blink',
+    'pulse',
+    'mag_snap',
+    'mouse_glide',
+  ] as const) {
+    manager.trigger({
+      id: `test_${effect}`,
+      target,
+      effect,
+      dioramaCenter: new THREE.Vector3(),
+      reducedMotion: false,
+    });
+  }
+
+  let lightCount = 0;
+  scene.traverse((obj) => {
+    if (obj instanceof THREE.Light) lightCount += 1;
+  });
+  assert.equal(lightCount, 0, 'interaction effects must use billboard halos, never dynamic Lights');
+
+  manager.dispose();
+  target.geometry.dispose();
+  (target.material as THREE.Material).dispose();
 });
