@@ -190,6 +190,7 @@ const HOVER_PICK_THROTTLE_MS = 32;
 const NON_SHADOW_MESH_RE = /(?:floor|plinth|rug|mat|ao|poster|scroll|led|screen|indicator|bounds)/i;
 const SECTION_CAP_COLOR = 0x26221f;
 const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
+const PRESS_EMISSIVE = new THREE.Color(0xaed2ee);
 const SCREEN_OFF_COLOR = new THREE.Color(0x1b1f25);
 const POINTER_CLICK_MAX_PX = 6;
 const LONG_PRESS_MS = 420;
@@ -258,6 +259,130 @@ export function findSceneNodeByName(
     return sceneRoot.getObjectByName(sanitized);
   }
   return undefined;
+}
+
+const NAMED_ROTOR_RE = /(?:spin|blade|rotor|impeller|case_fan)/i;
+
+/**
+ * Finds the rotatable fan or PC case-fan rotor inside a bound device node.
+ * Explicit rotor names match BOTH direct `THREE.Mesh` blades (e.g. `Fan_Rotor` / `Fan_Blade`)
+ * and group wrappers, while structural child-count heuristics stay scoped to non-Mesh groups.
+ */
+export function findRotorNode(root: THREE.Object3D, entityId: string): THREE.Object3D | null {
+  const isFanEntity = entityId.startsWith('fan.');
+  const isSwitchEntity = entityId.startsWith('switch.');
+  let namedMatch: THREE.Object3D | null = null;
+  let heuristicMatch: THREE.Object3D | null = null;
+
+  root.traverse((child) => {
+    if (child === root || child.userData?.hakoniwaInternal) return;
+    if (!namedMatch && NAMED_ROTOR_RE.test(child.name)) {
+      namedMatch = child;
+      return;
+    }
+    if (namedMatch || heuristicMatch) return;
+    if (child instanceof THREE.Mesh) return;
+
+    if (isFanEntity && child.children.length >= 5) {
+      heuristicMatch = child;
+      return;
+    }
+
+    // Detect compact 3D PC case-fan rotor subgroups (hub + square blade disc in local XY).
+    if (
+      isSwitchEntity &&
+      child.children.length >= 2 &&
+      child.children.length <= 6 &&
+      child.children.every((c) => c instanceof THREE.Mesh)
+    ) {
+      let maxX = 0;
+      let maxY = 0;
+      let maxZ = 0;
+      for (const c of child.children) {
+        const mesh = c as THREE.Mesh;
+        mesh.geometry.computeBoundingBox();
+        const bb = mesh.geometry.boundingBox;
+        if (!bb) continue;
+        maxX = Math.max(maxX, bb.max.x - bb.min.x);
+        maxY = Math.max(maxY, bb.max.y - bb.min.y);
+        maxZ = Math.max(maxZ, bb.max.z - bb.min.z);
+      }
+      if (
+        maxX >= 0.05 &&
+        maxX <= 0.14 &&
+        maxY >= 0.05 &&
+        maxY <= 0.14 &&
+        maxZ <= 0.03 &&
+        Math.abs(maxX - maxY) < 0.02
+      ) {
+        heuristicMatch = child;
+      }
+    }
+  });
+
+  return namedMatch ?? heuristicMatch;
+}
+
+/**
+ * Transforms an AC louver's world position and front orientation cleanly into the AC binding
+ * node's local space so airflow aligns accurately even when the louver lives inside nested or
+ * rotated glTF subgroups.
+ */
+export function computeLocalLouverPose(
+  node: THREE.Object3D,
+  louverMesh: THREE.Object3D,
+  nodeCenterWorld: THREE.Vector3,
+): { position: THREE.Vector3; rotationY: number } {
+  node.updateMatrixWorld(true);
+  louverMesh.updateMatrixWorld(true);
+
+  const louverWorldPos = louverMesh.getWorldPosition(new THREE.Vector3());
+  const louverWorldQuat = louverMesh.getWorldQuaternion(new THREE.Quaternion());
+  const forwardWorld = new THREE.Vector3(0, 0, 1).applyQuaternion(louverWorldQuat);
+  forwardWorld.y = 0;
+
+  const outwardHintWorld = new THREE.Vector3(
+    louverWorldPos.x - nodeCenterWorld.x,
+    0,
+    louverWorldPos.z - nodeCenterWorld.z,
+  );
+  if (forwardWorld.lengthSq() < 1e-4) {
+    if (outwardHintWorld.lengthSq() > 1e-4) {
+      forwardWorld.copy(outwardHintWorld).normalize();
+    } else {
+      forwardWorld.set(0, 0, 1).applyQuaternion(node.getWorldQuaternion(new THREE.Quaternion()));
+      forwardWorld.y = 0;
+      if (forwardWorld.lengthSq() > 1e-4) {
+        forwardWorld.normalize();
+      } else {
+        forwardWorld.set(0, 0, 1);
+      }
+    }
+  } else {
+    forwardWorld.normalize();
+    // Ensure airflow always streams outward from the AC body rather than back into the casing.
+    if (outwardHintWorld.lengthSq() > 1e-4 && forwardWorld.dot(outwardHintWorld) < 0) {
+      forwardWorld.negate();
+    }
+  }
+
+  const invNodeQuat = node.getWorldQuaternion(new THREE.Quaternion()).invert();
+  const localForward = forwardWorld.clone().applyQuaternion(invNodeQuat);
+  localForward.y = 0;
+  if (localForward.lengthSq() > 1e-4) {
+    localForward.normalize();
+  } else {
+    localForward.set(0, 0, 1);
+  }
+
+  const localPos = node.worldToLocal(louverWorldPos.clone());
+  localPos.addScaledVector(localForward, 0.03);
+  localPos.y -= 0.02;
+
+  return {
+    position: localPos,
+    rotationY: Math.atan2(localForward.x, localForward.z),
+  };
 }
 
 function isObjectVisibleInHierarchy(obj: THREE.Object3D): boolean {
@@ -519,6 +644,7 @@ export class HakoniwaSceneEngine {
   private latestStates: EntityStateMap = {};
 
   private hoveredBindingId: string | null = null;
+  private pressedTargetId: string | null = null;
   private pointerDownPos: { x: number; y: number; pointerType: string } | null = null;
   private activePointerId: number | null = null;
   private readonly activePointerIds = new Set<number>();
@@ -855,8 +981,9 @@ export class HakoniwaSceneEngine {
     this.updateSmoothDeviceVisuals(0, true);
     this.updateDeviceEffects(0);
     this.invalidateShadows();
-    // Pre-compile all WebGL shaders once on load while all static lights remain visible=true
-    // so runtime light toggles and 3D interactions never stall the main thread.
+    // Pre-warm interaction glow/particle material variants and compile all WebGL shaders once on
+    // load while static lights stay visible=true so runtime taps never stall shader compilation.
+    this.interactionManager.prewarm();
     this.renderer.compile(this.scene, this.perspCamera);
     this.renderFrame();
 
@@ -1110,7 +1237,7 @@ export class HakoniwaSceneEngine {
       const emissives: EmissiveMaterialRef[] = [];
       const indicatorEmissives: EmissiveMaterialRef[] = [];
       let louverMesh: THREE.Object3D | null = null;
-      let rotorNode: THREE.Object3D | null = null;
+      const rotorNode = findRotorNode(node, binding.entity);
       const isFanEntity = binding.entity.startsWith('fan.');
       const isSwitchEntity = binding.entity.startsWith('switch.');
 
@@ -1119,48 +1246,6 @@ export class HakoniwaSceneEngine {
 
         if (!louverMesh && /(?:louver|flap|vane)/i.test(child.name)) {
           louverMesh = child;
-        }
-        if (
-          !rotorNode &&
-          child !== node &&
-          !(child instanceof THREE.Mesh) &&
-          (/(?:spin|blade|rotor|impeller|case_fan)/i.test(child.name) ||
-            (isFanEntity && child.children.length >= 5))
-        ) {
-          rotorNode = child;
-        }
-        // Detect compact 3D PC case-fan rotor subgroups (hub + square blade disc in local XY).
-        if (
-          isSwitchEntity &&
-          !rotorNode &&
-          child !== node &&
-          !(child instanceof THREE.Mesh) &&
-          child.children.length >= 2 &&
-          child.children.length <= 6 &&
-          child.children.every((c) => c instanceof THREE.Mesh)
-        ) {
-          let maxX = 0;
-          let maxY = 0;
-          let maxZ = 0;
-          for (const c of child.children) {
-            const mesh = c as THREE.Mesh;
-            mesh.geometry.computeBoundingBox();
-            const bb = mesh.geometry.boundingBox;
-            if (!bb) continue;
-            maxX = Math.max(maxX, bb.max.x - bb.min.x);
-            maxY = Math.max(maxY, bb.max.y - bb.min.y);
-            maxZ = Math.max(maxZ, bb.max.z - bb.min.z);
-          }
-          if (
-            maxX >= 0.05 &&
-            maxX <= 0.14 &&
-            maxY >= 0.05 &&
-            maxY <= 0.14 &&
-            maxZ <= 0.03 &&
-            Math.abs(maxX - maxY) < 0.02
-          ) {
-            rotorNode = child;
-          }
         }
 
         if (child instanceof THREE.PointLight || child instanceof THREE.SpotLight) {
@@ -1424,16 +1509,12 @@ export class HakoniwaSceneEngine {
     group.userData.hakoniwaInternal = true;
     group.visible = false;
 
-    // Anchor strictly to the AC's actual front louver face so airflow streams straight out of
-    // the physical vent instead of skewing diagonally toward the apartment center.
+    // Anchor strictly to the AC's actual front louver face transformed into `node` local space
+    // so airflow aligns accurately even inside nested or rotated glTF hierarchies.
     if (louverMesh) {
-      const forwardSign = louverMesh.position.z < -0.01 ? -1 : 1;
-      group.position.set(
-        louverMesh.position.x,
-        louverMesh.position.y - 0.02,
-        louverMesh.position.z + forwardSign * 0.03,
-      );
-      group.rotation.y = forwardSign < 0 ? Math.PI : 0;
+      const pose = computeLocalLouverPose(node, louverMesh, boxCenterWorld);
+      group.position.copy(pose.position);
+      group.rotation.y = pose.rotationY;
     } else {
       const inward = new THREE.Vector3(
         this.dioramaCenter.x - boxCenterWorld.x,
@@ -1497,7 +1578,10 @@ export class HakoniwaSceneEngine {
     const group = new THREE.Group();
     group.userData.hakoniwaInternal = true;
     group.visible = false;
-    group.position.set(rotorNode.position.x, rotorNode.position.y, rotorNode.position.z + 0.08);
+    node.updateMatrixWorld(true);
+    rotorNode.updateMatrixWorld(true);
+    const localRotorPos = node.worldToLocal(rotorNode.getWorldPosition(new THREE.Vector3()));
+    group.position.set(localRotorPos.x, localRotorPos.y, localRotorPos.z + 0.08);
 
     const wispGeo = new THREE.PlaneGeometry(0.08, 0.34);
     wispGeo.rotateX(Math.PI / 2);
@@ -1978,13 +2062,21 @@ export class HakoniwaSceneEngine {
         az = THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg);
       }
       const pol = THREE.MathUtils.degToRad(44);
+      const aspect = this.getViewportAspect();
+      const vFovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
+      const halfV = Math.tan(vFovRad / 2);
+      const halfH = halfV * aspect;
+      // Reserve vertical safe margin for top HUD and bottom dock so slender objects (e.g. floor
+      // lamps) keep both their shade and base comfortably framed.
+      const fitVerticalDist = (Math.max(size.y, 0.45) * 0.5) / (halfV * 0.58);
+      const fitHorizontalDist = (Math.max(size.x, size.z, 0.45) * 0.5) / (halfH * 0.62);
+      const fitRadiusDist = computePerspectiveFitDistance(objRadius, this.perspCamera.fov, aspect, 3.15);
       const dist = THREE.MathUtils.clamp(
-        computePerspectiveFitDistance(objRadius, this.perspCamera.fov, this.getViewportAspect(), 3.15),
-        1.75,
-        4.8,
+        Math.max(fitRadiusDist, fitVerticalDist, fitHorizontalDist),
+        2.05,
+        5.8,
       );
-      // Keep focused object comfortably centered with slight breathing room above mobile bottom dock.
-      const lookY = Math.max(0.12, center.y - objRadius * 0.1);
+      const lookY = Math.max(0.15, center.y);
       const x = center.x + dist * Math.sin(pol) * Math.sin(az);
       const y = lookY + dist * Math.cos(pol);
       const z = center.z + dist * Math.sin(pol) * Math.cos(az);
@@ -2000,6 +2092,82 @@ export class HakoniwaSceneEngine {
       this.requestRender();
     }
     return true;
+  }
+
+  /**
+   * When a bottom-docked Inspector Sheet opens on a narrow viewport and covers the target device,
+   * smoothly pans the camera downward in view-plane space so the device stays visible above the
+   * sheet while adjusting sliders.
+   */
+  ensureTargetVisibleAboveBottomSheet(
+    targetId: string,
+    sheetHeightPx: number,
+    animate = true,
+  ): void {
+    if (this.disposed || this.lastHeight <= 0 || sheetHeightPx <= 0) return;
+    const rig = this.boundRigs.get(targetId) ?? this.exhibitRigs.get(targetId);
+    if (!rig) return;
+
+    const safeTopY = 82;
+    const safeBottomY = this.lastHeight - sheetHeightPx - 28;
+    if (safeBottomY <= safeTopY + 32) return;
+
+    this.tmpCenter.copy(rig.localCenter);
+    rig.root.localToWorld(this.tmpCenter);
+    this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
+    if (this.tmpProjectedCenter.z < -1 || this.tmpProjectedCenter.z > 1) return;
+
+    const screenY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * this.lastHeight;
+    if (screenY <= safeBottomY) return;
+
+    const desiredY = Math.max(safeTopY + 24, safeTopY + (safeBottomY - safeTopY) * 0.58);
+    const pixelShift = screenY - desiredY;
+    if (pixelShift <= 4) return;
+
+    const shouldAnimate = animate && !this.reducedMotion;
+    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.activeCamera.quaternion).normalize();
+
+    this.activeControls.getPosition(this.tmpCamPos, false);
+    this.activeControls.getTarget(this.tmpTarget, false);
+
+    let metersPerPx: number;
+    if (this.viewMode === '2d') {
+      const visibleWorldH = (this.orthoCamera.top - this.orthoCamera.bottom) / Math.max(0.1, this.orthoCamera.zoom);
+      metersPerPx = visibleWorldH / this.lastHeight;
+    } else {
+      const depth = Math.max(0.5, this.tmpCamPos.distanceTo(this.tmpCenter));
+      const vFovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
+      metersPerPx = (2 * depth * Math.tan(vFovRad / 2)) / this.lastHeight;
+    }
+
+    const shiftVec = camUp.multiplyScalar(-pixelShift * metersPerPx);
+    const nextCam = this.tmpCamPos.clone().add(shiftVec);
+    const nextTarget = this.tmpTarget.clone().add(shiftVec);
+
+    if (this.viewMode === '2d') {
+      this.hasCustom2DCamera = true;
+      void this.orthoControls.setLookAt(
+        nextCam.x,
+        nextCam.y,
+        nextCam.z,
+        nextTarget.x,
+        nextTarget.y,
+        nextTarget.z,
+        shouldAnimate,
+      );
+    } else {
+      this.hasCustom3DCamera = true;
+      void this.perspControls.setLookAt(
+        nextCam.x,
+        nextCam.y,
+        nextCam.z,
+        nextTarget.x,
+        nextTarget.y,
+        nextTarget.z,
+        shouldAnimate,
+      );
+    }
+    this.requestRender();
   }
 
   getBindingMarkers(): ProjectedBindingMarker[] {
@@ -2929,7 +3097,7 @@ export class HakoniwaSceneEngine {
     return resolveMagneticBinding(pointerX, pointerY, candidates, maxRadiusPx);
   }
 
-  private setRigHoverEmissive(targetId: string, highlighted: boolean): void {
+  private setRigVisualFeedback(targetId: string, mode: 'none' | 'hover' | 'press'): void {
     const bindingRig = this.boundRigs.get(targetId);
     if (bindingRig) {
       for (const mesh of bindingRig.meshes) {
@@ -2939,7 +3107,10 @@ export class HakoniwaSceneEngine {
             mat instanceof THREE.MeshStandardMaterial &&
             !bindingRig.emissives.some((e) => e.material === mat)
           ) {
-            if (highlighted) {
+            if (mode === 'press') {
+              mat.emissive.copy(PRESS_EMISSIVE);
+              mat.emissiveIntensity = 0.56;
+            } else if (mode === 'hover') {
               mat.emissive.copy(HOVER_EMISSIVE);
               mat.emissiveIntensity = 0.38;
             } else {
@@ -2958,7 +3129,10 @@ export class HakoniwaSceneEngine {
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mat of mats) {
           if (mat instanceof THREE.MeshStandardMaterial && !exhibitRig.emissiveMaterials.has(mat)) {
-            if (highlighted) {
+            if (mode === 'press') {
+              mat.emissive.copy(PRESS_EMISSIVE);
+              mat.emissiveIntensity = 0.48;
+            } else if (mode === 'hover') {
               mat.emissive.copy(HOVER_EMISSIVE);
               mat.emissiveIntensity = 0.3;
             } else {
@@ -2971,18 +3145,37 @@ export class HakoniwaSceneEngine {
     }
   }
 
+  private setPressedFeedback(nextId: string | null): void {
+    if (this.pressedTargetId === nextId) return;
+    const prevId = this.pressedTargetId;
+    this.pressedTargetId = nextId;
+    if (prevId) {
+      this.setRigVisualFeedback(prevId, this.hoveredBindingId === prevId ? 'hover' : 'none');
+    }
+    if (nextId) {
+      this.setRigVisualFeedback(nextId, 'press');
+    }
+    this.requestRender();
+  }
+
   private applyHoverHighlight(nextId: string | null): void {
     if (this.hoveredBindingId === nextId) return;
 
     if (this.hoveredBindingId) {
-      this.setRigHoverEmissive(this.hoveredBindingId, false);
+      this.setRigVisualFeedback(
+        this.hoveredBindingId,
+        this.pressedTargetId === this.hoveredBindingId ? 'press' : 'none',
+      );
     }
 
     this.hoveredBindingId = nextId;
     this.renderer.domElement.style.cursor = nextId ? 'pointer' : 'grab';
 
     if (nextId) {
-      this.setRigHoverEmissive(nextId, true);
+      this.setRigVisualFeedback(
+        nextId,
+        this.pressedTargetId === nextId ? 'press' : 'hover',
+      );
     }
 
     const nextIsBinding = nextId !== null && this.boundRigs.has(nextId);
@@ -3057,6 +3250,7 @@ export class HakoniwaSceneEngine {
       const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
       if (dist > POINTER_CLICK_MAX_PX) {
         this.clearLongPress();
+        this.setPressedFeedback(null);
       }
     }
     if (ev.pointerType === 'touch') {
@@ -3077,6 +3271,7 @@ export class HakoniwaSceneEngine {
     // Cancel pending tap or long-press immediately when a second finger joins (pinch/two-finger pan).
     if (this.activePointerIds.size > 1) {
       this.clearLongPress();
+      this.setPressedFeedback(null);
       this.pointerDownPos = null;
       this.activePointerId = null;
       this.longPressFired = false;
@@ -3090,17 +3285,25 @@ export class HakoniwaSceneEngine {
     this.activePointerId = ev.pointerId;
     this.longPressFired = false;
 
-    // Defer raycasting until the hold threshold actually elapses so taps and drag starts stay 0-raycast.
+    // Immediate 0ms tactile press highlight so direct-power taps feel responsive during the 260ms
+    // double-tap disambiguation window without causing double clicks.
+    const immediateTarget = this.hoveredBindingId ?? this.pickBindingAtEvent(ev);
+    if (immediateTarget) {
+      this.setPressedFeedback(immediateTarget);
+    }
+
+    // Defer long-press inspection until the hold threshold actually elapses.
     if (this.callbacks.onInspectBinding || this.callbacks.onLongPressBinding) {
       this.longPressTimer = window.setTimeout(() => {
         this.longPressTimer = null;
         if (this.disposed || this.pointerDownPos !== downPos || this.activePointerIds.size > 1) return;
-        const hitTargetId = this.pickBindingAtClientPos(downPos.x, downPos.y, downPos.pointerType);
+        const hitTargetId = immediateTarget ?? this.pickBindingAtClientPos(downPos.x, downPos.y, downPos.pointerType);
         if (!hitTargetId) return;
         // Long-press Inspector Sheet applies strictly to IoT Device Bindings, never Exhibits.
         const rig = this.boundRigs.get(hitTargetId);
         if (!rig) return;
         this.longPressFired = true;
+        this.setPressedFeedback(null);
         this.clearPendingSingleTap();
         this.lastTapRecord = null;
         this.invokeInspectBinding(hitTargetId, rig.lastState);
@@ -3166,6 +3369,7 @@ export class HakoniwaSceneEngine {
     this.scheduleTouchInteractionSettle();
     if (!ev.isPrimary || ev.button !== 0 || !this.pointerDownPos || ev.pointerId !== this.activePointerId) return;
     this.clearLongPress();
+    this.setPressedFeedback(null);
     const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
     const consumedByLongPress = this.longPressFired;
     this.pointerDownPos = null;
@@ -3180,6 +3384,7 @@ export class HakoniwaSceneEngine {
   private onPointerCancel = (ev: PointerEvent): void => {
     this.activePointerIds.delete(ev.pointerId);
     this.clearLongPress();
+    this.setPressedFeedback(null);
     this.pointerDownPos = null;
     this.activePointerId = null;
     this.longPressFired = false;
@@ -3189,6 +3394,7 @@ export class HakoniwaSceneEngine {
   private onPointerLeave = (ev: PointerEvent): void => {
     this.activePointerIds.delete(ev.pointerId);
     this.clearLongPress();
+    this.setPressedFeedback(null);
     this.pointerDownPos = null;
     this.activePointerId = null;
     this.longPressFired = false;
@@ -3203,6 +3409,8 @@ export class HakoniwaSceneEngine {
     if (!hitTargetId) return;
     const rig = this.boundRigs.get(hitTargetId);
     if (!rig) return;
+    this.setPressedFeedback(null);
+    this.applyHoverHighlight(null);
     this.clearPendingSingleTap();
     this.lastTapRecord = null;
     this.invokeInspectBinding(hitTargetId, rig.lastState);
@@ -3212,6 +3420,7 @@ export class HakoniwaSceneEngine {
     this.interactionManager.clearAll();
     this.clearPendingSingleTap();
     this.lastTapRecord = null;
+    this.pressedTargetId = null;
     for (const wall of this.cutawayWalls) {
       this.scene.remove(wall.capPlaneMesh);
     }

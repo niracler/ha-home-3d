@@ -173,6 +173,9 @@ export class InteractionEffectManager {
   private readonly delayedTimers = new Set<number>();
   private readonly textures = new Map<string, THREE.CanvasTexture>();
   private readonly sharedQuadGeo: THREE.PlaneGeometry;
+  private readonly warmupGroup: THREE.Group;
+  private readonly warmupMaterials: THREE.Material[] = [];
+  private warmedUp = false;
   private readonly onWakeup?: () => void;
 
   constructor(scene: THREE.Scene, onWakeup?: () => void) {
@@ -182,6 +185,59 @@ export class InteractionEffectManager {
     this.root.userData.hakoniwaInternal = true;
     scene.add(this.root);
     this.sharedQuadGeo = new THREE.PlaneGeometry(1, 1);
+    this.warmupGroup = new THREE.Group();
+    this.warmupGroup.name = 'HakoniwaInteractionWarmup';
+    this.warmupGroup.userData.hakoniwaInternal = true;
+    this.root.add(this.warmupGroup);
+  }
+
+  /**
+   * Mounts tiny persistent zero-opacity template meshes for every shader variant used by click
+   * halos, particles, and additive beams BEFORE `renderer.compile()` runs on load, and retains
+   * them until `dispose()` so Three.js never evicts or synchronously recompiles those programs on
+   * the first or subsequent clicks.
+   */
+  prewarm(): void {
+    if (this.warmedUp) return;
+    this.warmedUp = true;
+    const glowTex = this.getParticleTexture('glow_dot');
+    const variants: THREE.MeshBasicMaterial[] = [
+      new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+      new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    ];
+
+    for (const mat of variants) {
+      this.warmupMaterials.push(mat);
+      const mesh = new THREE.Mesh(this.sharedQuadGeo, mat);
+      mesh.scale.setScalar(0.0001);
+      mesh.frustumCulled = false;
+      mesh.userData.hakoniwaInternal = true;
+      this.warmupGroup.add(mesh);
+    }
   }
 
   hasActiveAnimations(): boolean {
@@ -927,6 +983,12 @@ export class InteractionEffectManager {
 
   dispose(): void {
     this.clearAll();
+    this.warmupGroup.clear();
+    for (const mat of this.warmupMaterials) {
+      mat.dispose();
+    }
+    this.warmupMaterials.length = 0;
+    this.warmedUp = false;
     this.sharedQuadGeo.dispose();
     for (const tex of this.textures.values()) {
       tex.dispose();

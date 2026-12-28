@@ -17,6 +17,12 @@ import {
   type EntityStateSnapshot,
 } from '../state/entity-state.ts';
 import type { ViewportMode } from '../scene/cutaway-math.ts';
+import {
+  declutterMarkerPositions,
+  resolveClosestMarkerHit,
+  shouldDelaySingleTapForDisambiguation,
+  type ScreenMarkerPoint,
+} from '../scene/gestures.ts';
 import type { SunLightingPlan } from '../scene/lighting.ts';
 import {
   HakoniwaSceneEngine,
@@ -89,9 +95,29 @@ interface SliderThrottleEntry {
 
 const TOAST_DURATION_MS = 2400;
 const BUBBLE_DURATION_MS = 3200;
+const MOBILE_HINT_DURATION_MS = 4200;
 const SLIDER_THROTTLE_MS = 120;
 const OPTIMISTIC_TIMEOUT_MS = 6000;
 const MARKER_LONG_PRESS_MS = 420;
+const GESTURE_HINT_STORAGE_KEY = 'hakoniwa:gesture-hint-learned-v1';
+
+function readGestureHintLearned(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(GESTURE_HINT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeGestureHintLearned(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GESTURE_HINT_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage quota / privacy mode restrictions; in-memory state still hides hints.
+  }
+}
 
 function formatZodIssues(err: ZodError): string {
   return err.issues
@@ -125,6 +151,8 @@ export class HakoniwaCardElement extends LitElement {
     _assertiveAnnouncement: { state: true },
     _pendingConfirm: { state: true },
     _busyEntities: { state: true },
+    _gestureHintLearned: { state: true },
+    _mobileHintOpen: { state: true },
   };
 
   declare showMarkers: boolean;
@@ -146,6 +174,8 @@ export class HakoniwaCardElement extends LitElement {
   declare private _assertiveAnnouncement: string;
   declare private _pendingConfirm: PendingConfirm | null;
   declare private _busyEntities: ReadonlySet<string>;
+  declare private _gestureHintLearned: boolean;
+  declare private _mobileHintOpen: boolean;
 
   private _config: HakoniwaCardConfig | null = null;
   private _hass: HomeAssistantLike | undefined;
@@ -156,15 +186,19 @@ export class HakoniwaCardElement extends LitElement {
   private cardLoadGeneration = 0;
   private engine: HakoniwaSceneEngine | null = null;
   private latestMarkers = new Map<string, ProjectedBindingMarker>();
+  private displayedMarkers = new Map<string, ScreenMarkerPoint>();
 
   private toastTimer: number | null = null;
   private bubbleTimer: number | null = null;
+  private mobileHintTimer: number | null = null;
   private announceRaf: number | null = null;
   private markerLongPressTimer: number | null = null;
   private markerSuppressCleanupTimer: number | null = null;
   private markerPressStartPos: { x: number; y: number } | null = null;
+  private markerPressedBindingId: string | null = null;
   private markerTapCanceled = false;
   private suppressNextMarkerClick = false;
+  private inspectorReturnFocusEl: HTMLElement | null = null;
   private dialogPressedOutside = false;
 
   private readonly serviceQueue = new EntityServiceQueue((busy) => {
@@ -209,6 +243,8 @@ export class HakoniwaCardElement extends LitElement {
     this._assertiveAnnouncement = '';
     this._pendingConfirm = null;
     this._busyEntities = new Set();
+    this._gestureHintLearned = readGestureHintLearned();
+    this._mobileHintOpen = false;
   }
 
   static getStubConfig(): Record<string, unknown> {
@@ -427,17 +463,116 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   /** Programmatic helper for dev preview & testing harnesses. */
-  inspectTarget(target: InspectedTarget | null): void {
-    this._inspectedTarget = target;
+  inspectTarget(
+    target: InspectedTarget | null,
+    options?: { manageFocus?: boolean; restoreFocus?: boolean; fromUser?: boolean },
+  ): void {
+    const prevTarget = this._inspectedTarget;
     if (target) {
+      const sheetEl = this.renderRoot.querySelector<HTMLElement>('.inspector-sheet');
+      const activeEl = this.shadowRoot?.activeElement;
+      if (
+        !prevTarget &&
+        activeEl instanceof HTMLElement &&
+        (!sheetEl || !sheetEl.contains(activeEl))
+      ) {
+        this.inspectorReturnFocusEl = activeEl;
+      } else if (!prevTarget) {
+        this.inspectorReturnFocusEl = options?.manageFocus
+          ? (this.renderRoot.querySelector<HTMLElement>(
+              `.marker-dot-btn[data-binding-id="${target.id}"]`,
+            ) ?? this.renderRoot.querySelector<HTMLElement>('.stage'))
+          : null;
+      }
+
+      this._inspectedTarget = target;
       this._drawerOpen = false;
+      this._mobileHintOpen = false;
+      // Clear any active hover tag immediately so it never overlaps behind the open Inspector Sheet.
+      this._hoveredTarget = null;
+      this.engine?.setHoveredTarget(null);
+      if (options?.fromUser) {
+        this.markGestureHintLearned();
+      }
       if (target.kind === 'binding') {
         const binding = this._config?.diorama.bindings.find((b) => b.id === target.id);
         if (binding?.music_assistant && !this._config?.read_only) {
           void this.ensurePlaylistsLoaded(binding);
         }
       }
+      void this.afterInspectorOpened(target, Boolean(options?.manageFocus));
+      return;
     }
+
+    this._inspectedTarget = null;
+    if (prevTarget && options?.restoreFocus !== false) {
+      void this.restoreInspectorFocus();
+    } else if (!prevTarget) {
+      this.inspectorReturnFocusEl = null;
+    }
+  }
+
+  private async afterInspectorOpened(target: InspectedTarget, manageFocus: boolean): Promise<void> {
+    await this.updateComplete;
+    if (!this.isConnected || this._inspectedTarget?.id !== target.id) return;
+
+    const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
+    const sheet = this.renderRoot.querySelector<HTMLElement>('.inspector-sheet');
+    if (stage && sheet && stage.clientWidth <= 560) {
+      const sheetHeight = sheet.offsetHeight || 300;
+      this.engine?.ensureTargetVisibleAboveBottomSheet(target.id, sheetHeight, true);
+    }
+
+    if (manageFocus && sheet) {
+      const firstControl =
+        sheet.querySelector<HTMLElement>(
+          '.inspector-controls button:not(:disabled), .inspector-controls input:not(:disabled)',
+        ) ?? sheet.querySelector<HTMLElement>('.inspector-icon-btn');
+      firstControl?.focus({ preventScroll: true });
+    }
+  }
+
+  private async restoreInspectorFocus(): Promise<void> {
+    const returnEl = this.inspectorReturnFocusEl;
+    this.inspectorReturnFocusEl = null;
+    await this.updateComplete;
+    if (!this.isConnected || this._inspectedTarget) return;
+    if (returnEl && returnEl.isConnected) {
+      returnEl.focus({ preventScroll: true });
+      return;
+    }
+    this.renderRoot.querySelector<HTMLElement>('.stage')?.focus({ preventScroll: true });
+  }
+
+  private markGestureHintLearned(): void {
+    if (this._gestureHintLearned) return;
+    this._gestureHintLearned = true;
+    this._mobileHintOpen = false;
+    if (this.mobileHintTimer !== null) {
+      window.clearTimeout(this.mobileHintTimer);
+      this.mobileHintTimer = null;
+    }
+    writeGestureHintLearned();
+  }
+
+  private maybeShowMobileHint(): void {
+    if (this._gestureHintLearned || this._config?.read_only || this._inspectedTarget || this._drawerOpen) {
+      return;
+    }
+    const isTouchLike =
+      this.showMarkers ||
+      (typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches);
+    if (!isTouchLike) return;
+    if (this.mobileHintTimer !== null) {
+      window.clearTimeout(this.mobileHintTimer);
+    }
+    this._mobileHintOpen = true;
+    this.mobileHintTimer = window.setTimeout(() => {
+      this.mobileHintTimer = null;
+      this._mobileHintOpen = false;
+    }, MOBILE_HINT_DURATION_MS);
   }
 
   /** Programmatic helper for dev preview & testing harnesses. */
@@ -510,7 +645,7 @@ export class HakoniwaCardElement extends LitElement {
         onSelectBinding: (bindingId) => {
           const binding = this._config?.diorama.bindings.find((b) => b.id === bindingId);
           if (binding) {
-            this.handleBindingActivate(binding);
+            this.handleBindingActivate(binding, { alreadyAnimated: true });
           }
         },
         onSelectExhibit: (exhibitId, result) => {
@@ -519,12 +654,17 @@ export class HakoniwaCardElement extends LitElement {
         onInspectBinding: (bindingId) => {
           const binding = this._config?.diorama.bindings.find((b) => b.id === bindingId);
           if (binding) {
-            this.inspectTarget({ kind: 'binding', id: binding.id });
+            this.inspectTarget({ kind: 'binding', id: binding.id }, { fromUser: true });
           }
         },
         onEmptyCanvasTap: () => {
           if (this._inspectedTarget) {
-            this.inspectTarget(null);
+            this.inspectTarget(null, { restoreFocus: false });
+          }
+        },
+        onFocusTarget: (target) => {
+          if (target) {
+            this.markGestureHintLearned();
           }
         },
         onLightingChange: (plan: SunLightingPlan) => {
@@ -573,6 +713,7 @@ export class HakoniwaCardElement extends LitElement {
       this.loadedDioramaSignature = targetSignature;
       this._loading = false;
       this._loadError = null;
+      this.maybeShowMobileHint();
       this.dispatchEvent(
         new CustomEvent('hakoniwa-ready', {
           bubbles: true,
@@ -608,6 +749,10 @@ export class HakoniwaCardElement extends LitElement {
     if (this.bubbleTimer !== null) {
       window.clearTimeout(this.bubbleTimer);
       this.bubbleTimer = null;
+    }
+    if (this.mobileHintTimer !== null) {
+      window.clearTimeout(this.mobileHintTimer);
+      this.mobileHintTimer = null;
     }
     if (this.announceRaf !== null) {
       window.cancelAnimationFrame(this.announceRaf);
@@ -696,12 +841,18 @@ export class HakoniwaCardElement extends LitElement {
     const stageWidth = stage?.clientWidth ?? 0;
     const stageHeight = stage?.clientHeight ?? 0;
 
-    // Update touch marker dots directly for 60fps orbit tracking without Lit re-renders.
+    // Declutter close touch markers gently and position DOM dots at 60fps without Lit re-renders.
+    const rawPoints: ScreenMarkerPoint[] = [];
+    for (const m of this.latestMarkers.values()) {
+      rawPoints.push({ id: m.bindingId, x: m.x, y: m.y, visible: m.visible });
+    }
+    this.displayedMarkers = declutterMarkerPositions(rawPoints, stageWidth, stageHeight);
+
     const dotNodes = this.renderRoot.querySelectorAll<HTMLElement>('.marker-dot-btn[data-binding-id]');
     for (const dot of dotNodes) {
       const id = dot.dataset.bindingId;
       if (!id) continue;
-      const m = this.latestMarkers.get(id);
+      const m = this.displayedMarkers.get(id);
       if (m && m.visible) {
         dot.style.transform = `translate3d(${m.x.toFixed(1)}px, ${m.y.toFixed(1)}px, 0)`;
         dot.dataset.visible = 'true';
@@ -724,16 +875,23 @@ export class HakoniwaCardElement extends LitElement {
       }
     }
 
-    // Update desktop hover tag position with safe edge clamping (supports both Bindings and Exhibits).
+    // Update desktop hover tag position with safe edge clamping and independent arrow alignment.
     const hoverTag = this.renderRoot.querySelector<HTMLElement>('.hover-tag');
     if (hoverTag) {
       const hoveredId = this._hoveredTarget?.id;
-      const m = hoveredId
-        ? (this.engine?.getTargetScreenAnchor(hoveredId) ?? this.latestMarkers.get(hoveredId))
-        : undefined;
+      const suppressedByInspector =
+        Boolean(this._inspectedTarget) && hoveredId === this._inspectedTarget?.id;
+      const m =
+        hoveredId && !suppressedByInspector
+          ? (this.engine?.getTargetScreenAnchor(hoveredId) ?? this.latestMarkers.get(hoveredId))
+          : undefined;
       if (m && m.visible && stageWidth > 0 && stageHeight > 0) {
-        const clampedX = Math.max(138, Math.min(stageWidth - 138, m.x));
+        const hoverCard = hoverTag.querySelector<HTMLElement>('.hover-tag-card');
+        const halfW = Math.max(92, Math.min(138, (hoverCard?.offsetWidth || 220) * 0.5));
+        const clampedX = Math.max(halfW + 12, Math.min(stageWidth - halfW - 12, m.x));
         const clampedY = Math.max(108, Math.min(stageHeight - 76, m.y));
+        const arrowOffset = Math.max(-(halfW - 18), Math.min(halfW - 18, m.x - clampedX));
+        hoverTag.style.setProperty('--_arrow-offset', `${arrowOffset.toFixed(1)}px`);
         hoverTag.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
         hoverTag.dataset.visible = 'true';
       } else {
@@ -741,14 +899,18 @@ export class HakoniwaCardElement extends LitElement {
       }
     }
 
-    // Track active 3D speech / status bubble right above the tapped Binding or Exhibit.
+    // Track active 3D speech / status bubble with edge-clamped card and target-aligned pointer arrow.
     const bubbleEl = this.renderRoot.querySelector<HTMLElement>('.speech-bubble');
     if (bubbleEl) {
       const bubbleId = this._speechBubble.open ? this._speechBubble.targetId : '';
       const anchor = bubbleId ? this.engine?.getTargetScreenAnchor(bubbleId) : null;
       if (anchor && anchor.visible && stageWidth > 0 && stageHeight > 0) {
-        const clampedX = Math.max(138, Math.min(stageWidth - 138, anchor.x));
+        const bubbleCard = bubbleEl.querySelector<HTMLElement>('.speech-bubble-card');
+        const halfW = Math.max(88, Math.min(132, (bubbleCard?.offsetWidth || 220) * 0.5));
+        const clampedX = Math.max(halfW + 12, Math.min(stageWidth - halfW - 12, anchor.x));
         const clampedY = Math.max(116, Math.min(stageHeight - 96, anchor.y));
+        const arrowOffset = Math.max(-(halfW - 18), Math.min(halfW - 18, anchor.x - clampedX));
+        bubbleEl.style.setProperty('--_arrow-offset', `${arrowOffset.toFixed(1)}px`);
         bubbleEl.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
         bubbleEl.dataset.visible = 'true';
       } else {
@@ -1109,12 +1271,19 @@ export class HakoniwaCardElement extends LitElement {
     void this.executeServiceAction(binding, action);
   };
 
-  private handleBindingActivate(binding: DeviceBindingConfig): void {
+  private handleBindingActivate(
+    binding: DeviceBindingConfig,
+    options?: { alreadyAnimated?: boolean },
+  ): void {
+    this._mobileHintOpen = false;
     const states = this.getEffectiveStates();
     const state = describeBindingState(binding, states);
 
-    // Single tap never pops up a bottom card: in read-only mode, show anchored status + note bubble.
+    // Single tap never pops up a bottom card: in read-only mode, play 3D interaction and show bubble.
     if (this._config?.read_only) {
+      if (!options?.alreadyAnimated) {
+        this.engine?.triggerInteraction(binding.id);
+      }
       const bubble = binding.note ?? formatAnimateBubble(binding, state);
       this.showSpeechBubble(binding.id, bubble, binding.note ? formatAnimateBubble(binding, state) : undefined);
       return;
@@ -1129,6 +1298,9 @@ export class HakoniwaCardElement extends LitElement {
     }
 
     if (action.kind === 'animate' || action.kind === 'more-info') {
+      if (!options?.alreadyAnimated && action.kind === 'animate') {
+        this.engine?.triggerInteraction(binding.id);
+      }
       const statusHeader = formatAnimateBubble(binding, state);
       if (binding.note) {
         this.showSpeechBubble(binding.id, binding.note, statusHeader);
@@ -1316,9 +1488,13 @@ export class HakoniwaCardElement extends LitElement {
   private onKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key === 'Escape' && !this._pendingConfirm) {
       if (this._inspectedTarget) {
-        this.inspectTarget(null);
+        this.inspectTarget(null, { restoreFocus: true });
       } else if (this._drawerOpen) {
         void this.toggleDrawer(false, true);
+      } else if (this._hoveredTarget) {
+        this._hoveredTarget = null;
+        this.engine?.setHoveredTarget(null);
+        this.syncMarkerDomTransforms();
       }
     }
   };
@@ -1419,8 +1595,28 @@ export class HakoniwaCardElement extends LitElement {
     ) {
       ev.preventDefault();
       ev.stopPropagation();
-      this.inspectTarget({ kind: 'binding', id: binding.id });
+      this.inspectTarget({ kind: 'binding', id: binding.id }, { manageFocus: true, fromUser: true });
     }
+  }
+
+  private resolveClosestBindingForPointer(
+    clientX: number,
+    clientY: number,
+    fallback: DeviceBindingConfig,
+  ): DeviceBindingConfig {
+    const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
+    if (!stage || this.displayedMarkers.size === 0) return fallback;
+    const rect = stage.getBoundingClientRect();
+    const localX = clientX - rect.left;
+    const localY = clientY - rect.top;
+    const closestId = resolveClosestMarkerHit(
+      localX,
+      localY,
+      this.displayedMarkers.values(),
+      fallback.id,
+      28,
+    );
+    return this._config?.diorama.bindings.find((b) => b.id === closestId) ?? fallback;
   }
 
   private clearMarkerLongPress(): void {
@@ -1450,13 +1646,15 @@ export class HakoniwaCardElement extends LitElement {
     }
     this.markerTapCanceled = false;
     this.suppressNextMarkerClick = false;
+    const resolved = this.resolveClosestBindingForPointer(ev.clientX, ev.clientY, binding);
+    this.markerPressedBindingId = resolved.id;
     this.markerPressStartPos = { x: ev.clientX, y: ev.clientY };
     this.markerLongPressTimer = window.setTimeout(() => {
       this.markerLongPressTimer = null;
       this.markerPressStartPos = null;
       this.markerTapCanceled = true;
       this.suppressNextMarkerClick = true;
-      this.inspectTarget({ kind: 'binding', id: binding.id });
+      this.inspectTarget({ kind: 'binding', id: resolved.id }, { fromUser: true });
     }, MARKER_LONG_PRESS_MS);
   }
 
@@ -1495,6 +1693,7 @@ export class HakoniwaCardElement extends LitElement {
   private onMarkerPointerCancel(ev: PointerEvent): void {
     ev.stopPropagation();
     this.clearMarkerLongPress();
+    this.markerPressedBindingId = null;
     if (this.markerTapCanceled) {
       this.markerTapCanceled = false;
       this.scheduleSuppressClickReset();
@@ -1505,6 +1704,11 @@ export class HakoniwaCardElement extends LitElement {
     ev.stopPropagation();
     const pointerType = 'pointerType' in ev ? String((ev as PointerEvent).pointerType ?? '') : '';
     const isPointerClick = pointerType !== '' || ev.detail > 0;
+    const resolvedId = isPointerClick
+      ? (this.markerPressedBindingId ??
+          this.resolveClosestBindingForPointer(ev.clientX, ev.clientY, binding).id)
+      : binding.id;
+    this.markerPressedBindingId = null;
     if (this.suppressNextMarkerClick) {
       this.suppressNextMarkerClick = false;
       if (this.markerSuppressCleanupTimer !== null) {
@@ -1518,7 +1722,7 @@ export class HakoniwaCardElement extends LitElement {
     // Route touch/mouse marker clicks through the engine's unified double-tap / disambiguation
     // recognizer so double-tapping a light marker focuses the camera instead of toggling power.
     if (isPointerClick && this.engine) {
-      this.engine.handlePointerTapOnTarget(binding.id, ev.clientX, ev.clientY);
+      this.engine.handlePointerTapOnTarget(resolvedId, ev.clientX, ev.clientY);
       return;
     }
     this.handleBindingActivate(binding);
@@ -1526,8 +1730,12 @@ export class HakoniwaCardElement extends LitElement {
 
   private renderHoverTag(states: EntityStateMap) {
     const hovered = this._hoveredTarget;
-    // Avoid overlapping a hover tooltip directly over an active 3D bubble on the same object.
-    if (hovered && this._speechBubble.open && this._speechBubble.targetId === hovered.id) {
+    // Avoid overlapping a hover tooltip directly over an active 3D bubble or an already-open Inspector.
+    if (
+      hovered &&
+      ((this._speechBubble.open && this._speechBubble.targetId === hovered.id) ||
+        (this._inspectedTarget && this._inspectedTarget.id === hovered.id))
+    ) {
       return html`<div class="hover-tag" data-visible="false" aria-hidden="true"></div>`;
     }
     const binding =
@@ -1539,6 +1747,12 @@ export class HakoniwaCardElement extends LitElement {
         ? this._config?.diorama.exhibits.find((e) => e.id === hovered.id)
         : undefined;
     const formatted = binding ? formatBindingStatus(describeBindingState(binding, states)) : null;
+    const readOnly = Boolean(this._config?.read_only);
+    const bindingHint = binding
+      ? readOnly
+        ? '单击互动 · 双击特写'
+        : `${shouldDelaySingleTapForDisambiguation(binding, false) ? '单击开关' : '单击互动'} · 右键调节 · 双击特写`
+      : null;
 
     return html`
       <div class="hover-tag" data-visible="false" aria-hidden="true">
@@ -1556,6 +1770,9 @@ export class HakoniwaCardElement extends LitElement {
                 ${binding.note
                   ? html`<p class="hover-tag-note">${binding.note}</p>`
                   : nothing}
+                ${!this._gestureHintLearned && bindingHint
+                  ? html`<div class="hover-tag-hint">${bindingHint}</div>`
+                  : nothing}
               </div>
             `
           : exhibit
@@ -1566,6 +1783,9 @@ export class HakoniwaCardElement extends LitElement {
                   </div>
                   ${exhibit.note
                     ? html`<p class="hover-tag-note">${exhibit.note}</p>`
+                    : nothing}
+                  ${!this._gestureHintLearned
+                    ? html`<div class="hover-tag-hint">单击互动 · 双击特写</div>`
                     : nothing}
                 </div>
               `
@@ -1702,7 +1922,11 @@ export class HakoniwaCardElement extends LitElement {
                             type="button"
                             class="device-info-btn"
                             aria-label=${`展开 ${binding.name} 聚焦控制条`}
-                            @click=${() => this.inspectTarget({ kind: 'binding', id: binding.id })}
+                            @click=${() =>
+                              this.inspectTarget(
+                                { kind: 'binding', id: binding.id },
+                                { manageFocus: true, fromUser: true },
+                              )}
                           >
                             <span aria-hidden="true">›</span>
                           </button>
@@ -1912,7 +2136,8 @@ export class HakoniwaCardElement extends LitElement {
                   @contextmenu=${(ev: MouseEvent) => {
                     ev.preventDefault();
                     ev.stopPropagation();
-                    this.inspectTarget({ kind: 'binding', id: binding.id });
+                    const resolved = this.resolveClosestBindingForPointer(ev.clientX, ev.clientY, binding);
+                    this.inspectTarget({ kind: 'binding', id: resolved.id }, { fromUser: true });
                   }}
                 >
                   <span class="marker-dot-core" aria-hidden="true"></span>
@@ -1995,6 +2220,14 @@ export class HakoniwaCardElement extends LitElement {
             </div>
           </nav>
 
+          ${this._mobileHintOpen && !this._inspectedTarget && !this._drawerOpen
+            ? html`
+                <div class="mobile-hint-pill" role="note">
+                  轻点开关 · 长按调节
+                </div>
+              `
+            : nothing}
+
           ${renderInspectorSheet({
             target: this._inspectedTarget,
             binding:
@@ -2007,7 +2240,7 @@ export class HakoniwaCardElement extends LitElement {
             playlistsLoading: this._maLoading,
             playlistsError: this._maError,
             callbacks: {
-              onClose: () => this.inspectTarget(null),
+              onClose: () => this.inspectTarget(null, { restoreFocus: true }),
               onTogglePower: this.handleInspectorTogglePower,
               onSliderInput: this.handleInspectorSliderInput,
               onInvokeService: this.handleInspectorInvokeService,

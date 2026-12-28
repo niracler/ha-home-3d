@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { findSceneNodeByName } from '../src/scene/engine.ts';
+import {
+  computeLocalLouverPose,
+  findRotorNode,
+  findSceneNodeByName,
+} from '../src/scene/engine.ts';
 import { InteractionEffectManager } from '../src/scene/interactions.ts';
 import {
   DOUBLE_TAP_MAX_DISTANCE_PX,
   DOUBLE_TAP_MAX_INTERVAL_MS,
   SINGLE_TAP_DISAMBIGUATION_MS,
+  declutterMarkerPositions,
   isDoubleTapMatch,
+  resolveClosestMarkerHit,
   shouldDelaySingleTapForDisambiguation,
 } from '../src/scene/gestures.ts';
 import {
@@ -40,12 +46,13 @@ test('shouldDelaySingleTapForDisambiguation delays only direct-power IoT taps in
 test('isDoubleTapMatch validates target identity, interval, and pointer proximity', () => {
   // Single-tap dispatch must never fire inside the accepted double-tap window.
   assert.ok(SINGLE_TAP_DISAMBIGUATION_MS >= DOUBLE_TAP_MAX_INTERVAL_MS);
-  assert.equal(DOUBLE_TAP_MAX_DISTANCE_PX, 6);
+  assert.equal(DOUBLE_TAP_MAX_INTERVAL_MS, 260);
+  assert.equal(DOUBLE_TAP_MAX_DISTANCE_PX, 8);
   const first = { x: 120, y: 200, timeMs: 1000, targetId: 'lamp' };
   assert.equal(
     isDoubleTapMatch(first, {
-      x: 123,
-      y: 204,
+      x: 124,
+      y: 205,
       timeMs: 1000 + DOUBLE_TAP_MAX_INTERVAL_MS - 10,
       targetId: 'lamp',
     }),
@@ -76,10 +83,26 @@ test('isDoubleTapMatch validates target identity, interval, and pointer proximit
   assert.equal(
     isDoubleTapMatch(
       { x: 40, y: 40, timeMs: 1000, targetId: null },
-      { x: 42, y: 41, timeMs: 1180, targetId: null },
+      { x: 42, y: 41, timeMs: 1240, targetId: null },
     ),
     true,
   );
+});
+
+test('declutterMarkerPositions separates crowded mobile markers and resolveClosestMarkerHit picks nearest center', () => {
+  const crowded = [
+    { id: 'ac', x: 215, y: 240, visible: true },
+    { id: 'pc_outlet', x: 210, y: 261, visible: true },
+  ];
+  const spread = declutterMarkerPositions(crowded, 390, 640);
+  const ac = spread.get('ac')!;
+  const outlet = spread.get('pc_outlet')!;
+  const separation = Math.hypot(ac.x - outlet.x, ac.y - outlet.y);
+  assert.ok(separation >= 27.5, `expected decluttered markers >= 28px apart, got ${separation}`);
+
+  // Even when tapping near the shared border, the marker whose center is strictly closer wins.
+  assert.equal(resolveClosestMarkerHit(ac.x, ac.y, spread.values(), 'pc_outlet'), 'ac');
+  assert.equal(resolveClosestMarkerHit(outlet.x, outlet.y, spread.values(), 'ac'), 'pc_outlet');
 });
 
 test('Music Assistant artwork sanitizer blocks private LAN and mixed-content URLs while keeping public HTTPS and relative proxy paths', () => {
@@ -201,9 +224,13 @@ test('InteractionEffectManager captures live rest transforms after device-driven
   (door.material as THREE.Material).dispose();
 });
 
-test('InteractionEffectManager never adds dynamic PointLights to the scene (prevents WebGL shader stalls)', () => {
+test('InteractionEffectManager prewarms shader material variants and never adds dynamic Lights', () => {
   const scene = new THREE.Scene();
   const manager = new InteractionEffectManager(scene);
+  manager.prewarm();
+  const warmupMeshCount = manager.root.getObjectByName('HakoniwaInteractionWarmup')?.children.length ?? 0;
+  assert.ok(warmupMeshCount >= 3, 'prewarm must retain template meshes for additive/normal shader variants');
+
   const target = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), new THREE.MeshStandardMaterial());
   scene.add(target);
 
@@ -234,7 +261,65 @@ test('InteractionEffectManager never adds dynamic PointLights to the scene (prev
   });
   assert.equal(lightCount, 0, 'interaction effects must use billboard halos, never dynamic Lights');
 
+  manager.clearAll();
+  assert.equal(
+    manager.root.getObjectByName('HakoniwaInteractionWarmup')?.children.length ?? 0,
+    warmupMeshCount,
+    'clearing finished interactions must preserve prewarmed shader material programs',
+  );
+
   manager.dispose();
   target.geometry.dispose();
   (target.material as THREE.Material).dispose();
+});
+
+test('findRotorNode recognizes direct Mesh named blades as well as multi-child rotor groups', () => {
+  const meshFanRoot = new THREE.Group();
+  const namedBladeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.02), new THREE.MeshStandardMaterial());
+  namedBladeMesh.name = 'Fan_Rotor';
+  meshFanRoot.add(namedBladeMesh);
+  assert.equal(findRotorNode(meshFanRoot, 'fan.living'), namedBladeMesh);
+
+  const groupFanRoot = new THREE.Group();
+  const unnamedHead = new THREE.Group();
+  for (let i = 0; i < 6; i++) {
+    unnamedHead.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.01), new THREE.MeshStandardMaterial()));
+  }
+  groupFanRoot.add(unnamedHead);
+  assert.equal(findRotorNode(groupFanRoot, 'fan.living'), unnamedHead);
+
+  namedBladeMesh.geometry.dispose();
+  (namedBladeMesh.material as THREE.Material).dispose();
+});
+
+test('computeLocalLouverPose transforms nested rotated louver world position and outward direction into AC local space', () => {
+  const scene = new THREE.Scene();
+  const acRoot = new THREE.Group();
+  acRoot.position.set(1, 2, -3);
+  acRoot.rotation.y = Math.PI / 2;
+  scene.add(acRoot);
+
+  // Nested sub-assembly rotated 90 deg around Y placing the louver on AC local +X face
+  const subGroup = new THREE.Group();
+  subGroup.position.set(0.2, -0.1, 0);
+  subGroup.rotation.y = Math.PI / 2;
+  acRoot.add(subGroup);
+
+  const louver = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.04), new THREE.MeshStandardMaterial());
+  louver.name = 'AC_Louver';
+  louver.position.set(0, 0, 0.1);
+  subGroup.add(louver);
+
+  acRoot.updateMatrixWorld(true);
+  const acCenterWorld = acRoot.getWorldPosition(new THREE.Vector3());
+  const pose = computeLocalLouverPose(acRoot, louver, acCenterWorld);
+
+  // Louver sits at AC local (0.3, -0.1, 0) pointing outward along AC local +X (rotationY = +PI/2)
+  assert.ok(Math.abs(pose.position.x - 0.33) < 0.01, `expected local x ~0.33, got ${pose.position.x}`);
+  assert.ok(Math.abs(pose.position.y - -0.12) < 0.01, `expected local y ~-0.12, got ${pose.position.y}`);
+  assert.ok(Math.abs(pose.position.z) < 0.01, `expected local z ~0, got ${pose.position.z}`);
+  assert.ok(Math.abs(pose.rotationY - Math.PI / 2) < 0.01, `expected rotationY ~PI/2, got ${pose.rotationY}`);
+
+  louver.geometry.dispose();
+  (louver.material as THREE.Material).dispose();
 });

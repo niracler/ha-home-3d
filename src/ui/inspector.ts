@@ -96,6 +96,35 @@ function renderNoteBlock(note: string | undefined): TemplateResult | typeof noth
   return html`<p class="inspector-note">${note}</p>`;
 }
 
+function renderPowerButton(
+  binding: DeviceBindingConfig,
+  on: boolean,
+  tone: 'warm' | 'cool' | 'active',
+  onClick: () => void,
+): TemplateResult {
+  return html`
+    <button
+      type="button"
+      class="insp-power-btn"
+      data-tone=${on ? tone : 'idle'}
+      aria-pressed=${on ? 'true' : 'false'}
+      aria-label=${`电源，${binding.name}`}
+      @click=${onClick}
+    >
+      <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M8 2.2v4.6M5.1 4.2a4.8 4.8 0 1 0 5.8 0"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.65"
+          stroke-linecap="round"
+        />
+      </svg>
+      <span>电源</span>
+    </button>
+  `;
+}
+
 function renderLightControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'light' }>,
@@ -133,15 +162,7 @@ function renderLightControls(
   return html`
     <div class="inspector-controls">
       <div class="inspector-row">
-        <button
-          type="button"
-          class="insp-power-btn"
-          aria-pressed=${state.on ? 'true' : 'false'}
-          @click=${() => cb.onTogglePower(binding)}
-        >
-          <span class="status-dot" data-tone=${state.on ? 'warm' : 'idle'} aria-hidden="true"></span>
-          <span>${state.on ? '已开启' : '已关闭'}</span>
-        </button>
+        ${renderPowerButton(binding, state.on, 'warm', () => cb.onTogglePower(binding))}
 
         ${state.supportsBrightness
           ? html`
@@ -249,15 +270,12 @@ function renderClimateControls(
   return html`
     <div class="inspector-controls">
       <div class="inspector-row">
-        <button
-          type="button"
-          class="insp-power-btn"
-          aria-pressed=${state.on ? 'true' : 'false'}
-          @click=${() => cb.onTogglePower(binding)}
-        >
-          <span class="status-dot" data-tone=${state.on ? (state.hvacAction === 'heating' ? 'warm' : 'cool') : 'idle'} aria-hidden="true"></span>
-          <span>${state.on ? formatHvacModeLabel(state.hvacMode) : '已关闭'}</span>
-        </button>
+        ${renderPowerButton(
+          binding,
+          state.on,
+          state.hvacAction === 'heating' ? 'warm' : 'cool',
+          () => cb.onTogglePower(binding),
+        )}
 
         <div class="temp-stepper" role="group" aria-label="目标温度">
           <button
@@ -312,6 +330,7 @@ function renderClimateControls(
       ${state.fanModes.length > 0
         ? html`
             <div class="pill-rail" role="group" aria-label="风速档位">
+              <span class="rail-label" aria-hidden="true">风速</span>
               ${state.fanModes.map(
                 (fanMode) => html`
                   <button
@@ -328,7 +347,7 @@ function renderClimateControls(
                         { attributes: { fan_mode: fanMode } },
                       )}
                   >
-                    风速 · ${fanMode}
+                    ${fanMode}
                   </button>
                 `,
               )}
@@ -362,15 +381,7 @@ function renderFanControls(
   return html`
     <div class="inspector-controls">
       <div class="inspector-row">
-        <button
-          type="button"
-          class="insp-power-btn"
-          aria-pressed=${state.on ? 'true' : 'false'}
-          @click=${() => cb.onTogglePower(binding)}
-        >
-          <span class="status-dot" data-tone=${state.on ? 'active' : 'idle'} aria-hidden="true"></span>
-          <span>${state.on ? '运行中' : '已关闭'}</span>
-        </button>
+        ${renderPowerButton(binding, state.on, 'active', () => cb.onTogglePower(binding))}
 
         <label class="slider-field">
           <span class="slider-label-row">
@@ -468,15 +479,7 @@ function renderHumidifierControls(
   return html`
     <div class="inspector-controls">
       <div class="inspector-row">
-        <button
-          type="button"
-          class="insp-power-btn"
-          aria-pressed=${state.on ? 'true' : 'false'}
-          @click=${() => cb.onTogglePower(binding)}
-        >
-          <span class="status-dot" data-tone=${state.on ? 'cool' : 'idle'} aria-hidden="true"></span>
-          <span>${state.on ? '运行中' : '已关闭'}</span>
-        </button>
+        ${renderPowerButton(binding, state.on, 'cool', () => cb.onTogglePower(binding))}
 
         <label class="slider-field">
           <span class="slider-label-row">
@@ -546,15 +549,7 @@ function renderSwitchControls(
   return html`
     <div class="inspector-controls">
       <div class="inspector-row">
-        <button
-          type="button"
-          class="insp-power-btn"
-          aria-pressed=${state.on ? 'true' : 'false'}
-          @click=${() => cb.onTogglePower(binding)}
-        >
-          <span class="status-dot" data-tone=${state.on ? 'active' : 'idle'} aria-hidden="true"></span>
-          <span>${state.on ? '电源已开' : '电源已关'}</span>
-        </button>
+        ${renderPowerButton(binding, state.on, 'active', () => cb.onTogglePower(binding))}
 
         ${companionState && companionState.kind === 'light' && companionEntityId
           ? html`
@@ -834,23 +829,16 @@ function renderMediaControls(
   return html`
     <div class="inspector-controls">
       <div class="inspector-row">
-        <button
-          type="button"
-          class="insp-power-btn"
-          aria-pressed=${state.on ? 'true' : 'false'}
-          @click=${() =>
-            cb.onInvokeService(
-              binding.entity,
-              'media_player',
-              state.on ? 'turn_off' : 'turn_on',
-              { entity_id: binding.entity },
-              `${binding.name} · ${state.on ? '已休眠' : '已唤醒'}`,
-              { state: state.on ? 'standby' : 'idle' },
-            )}
-        >
-          <span class="status-dot" data-tone=${state.on ? 'active' : 'idle'} aria-hidden="true"></span>
-          <span>${state.on ? '已唤醒' : '休眠中'}</span>
-        </button>
+        ${renderPowerButton(binding, state.on, 'active', () =>
+          cb.onInvokeService(
+            binding.entity,
+            'media_player',
+            state.on ? 'turn_off' : 'turn_on',
+            { entity_id: binding.entity },
+            `${binding.name} · ${state.on ? '已休眠' : '已唤醒'}`,
+            { state: state.on ? 'standby' : 'idle' },
+          ),
+        )}
 
         <button
           type="button"
