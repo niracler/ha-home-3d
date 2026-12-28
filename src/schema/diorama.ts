@@ -1,0 +1,189 @@
+import { z } from 'zod';
+
+const ENTITY_ID_RE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+const SERVICE_NAME_RE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+
+export const entityIdSchema = z
+  .string()
+  .trim()
+  .regex(ENTITY_ID_RE, 'Expected Home Assistant entity_id in "<domain>.<object_id>" format')
+  .meta({
+    description: 'Home Assistant entity_id in "<domain>.<object_id>" format.',
+  });
+
+export const serviceNameSchema = z
+  .string()
+  .trim()
+  .regex(SERVICE_NAME_RE, 'Expected Home Assistant service in "<domain>.<service>" format')
+  .meta({
+    description: 'Home Assistant service name in "<domain>.<service>" format.',
+    examples: ['light.turn_on', 'vacuum.start'],
+  });
+
+export const tapActionSchema = z.enum(['toggle', 'more-info', 'call-service']).meta({
+  description: 'Interaction behavior when the bound 3D node is activated.',
+});
+
+export const environmentSchema = z
+  .object({
+    sun_entity: entityIdSchema.optional().meta({
+      description: 'Sun entity driving astronomical lighting.',
+      examples: ['sun.sun'],
+    }),
+    weather_entity: entityIdSchema.optional().meta({
+      description: 'Weather entity driving ambient atmosphere.',
+      examples: ['weather.home'],
+    }),
+    person_entity: entityIdSchema.optional().meta({
+      description: 'Resident presence entity indicating home/away occupancy.',
+      examples: ['person.resident'],
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'EnvironmentConfig',
+    description: 'Global external entities driving diorama lighting, atmosphere, and occupancy.',
+  });
+
+export const deviceBindingSchema = z
+  .object({
+    id: z.string().trim().min(1).meta({
+      description: 'Unique identifier for this binding within a Diorama.',
+    }),
+    object: z.string().trim().min(1).meta({
+      description: 'Exact named 3D node in the glTF Model Asset.',
+    }),
+    entity: entityIdSchema.meta({
+      description: 'Primary Home Assistant entity bound to this node.',
+      examples: ['light.bedside_lamp', 'climate.living_ac'],
+    }),
+    name: z.string().trim().min(1).meta({
+      description: 'Human-readable display name for this bound device.',
+    }),
+    telemetry_entities: z
+      .array(
+        entityIdSchema.meta({
+          examples: ['sensor.cpu_temperature'],
+        }),
+      )
+      .min(1)
+      .optional()
+      .meta({
+        description: 'Optional companion telemetry entities attached to the same physical device.',
+      }),
+    tap_action: tapActionSchema.optional(),
+    service: serviceNameSchema.optional(),
+    service_data: z.record(z.string(), z.unknown()).optional().meta({
+      description: 'Optional payload passed when tap_action is "call-service".',
+    }),
+    confirm_control: z.boolean().optional().meta({
+      description: 'Explicitly require or skip confirmation before sending control commands (switch.* defaults to true).',
+    }),
+  })
+  .strict()
+  .superRefine((binding, ctx) => {
+    if (binding.tap_action === 'call-service' && !binding.service) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['service'],
+        message: '"service" is required when tap_action is "call-service"',
+      });
+    }
+    if (binding.service !== undefined && binding.tap_action !== 'call-service') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['service'],
+        message: '"service" is only allowed when tap_action is "call-service"',
+      });
+    }
+    if (binding.service_data !== undefined && binding.tap_action !== 'call-service') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['service_data'],
+        message: '"service_data" is only allowed when tap_action is "call-service"',
+      });
+    }
+  })
+  .meta({
+    title: 'DeviceBindingConfig',
+    description: 'Mapping between a named 3D Model Asset node and a Home Assistant entity.',
+  });
+
+export const dioramaConfigSchema = z
+  .object({
+    model: z.string().trim().min(1).meta({
+      description: 'URL or path to the glTF 2.0 (.glb) Model Asset.',
+      examples: ['/local/hakoniwa/home.glb'],
+    }),
+    north_angle: z.number().min(0).max(360).default(0).meta({
+      description: 'Compass heading of True North clockwise from -Z in degrees (0-360).',
+    }),
+    environment: environmentSchema.optional(),
+    bindings: z.array(deviceBindingSchema).default([]).meta({
+      description: 'Device bindings mapping Model Asset nodes to Home Assistant entities.',
+    }),
+  })
+  .strict()
+  .superRefine((diorama, ctx) => {
+    const seenIds = new Set<string>();
+    for (let i = 0; i < diorama.bindings.length; i++) {
+      const id = diorama.bindings[i].id;
+      if (seenIds.has(id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['bindings', i, 'id'],
+          message: `Duplicate binding id "${id}"`,
+        });
+      }
+      seenIds.add(id);
+    }
+  })
+  .meta({
+    title: 'DioramaConfig',
+    description: 'Portable, host-independent configuration for a Hakoniwa Diorama.',
+  });
+
+export const hakoniwaCardConfigSchema = z
+  .object({
+    type: z.string().trim().min(1).optional().meta({
+      description: 'Home Assistant Lovelace card type (e.g. "custom:hakoniwa-card").',
+    }),
+    title: z.string().trim().min(1).optional().meta({
+      description: 'Optional card header title.',
+    }),
+    subtitle: z.string().trim().min(1).optional().meta({
+      description: 'Optional card header subtitle.',
+    }),
+    height: z.string().trim().min(1).optional().meta({
+      description: 'Optional CSS height for the card container.',
+    }),
+    default_mode: z.enum(['3d', '2d']).default('3d').meta({
+      description: 'Initial viewing mode.',
+    }),
+    theme_mode: z.enum(['auto', 'day', 'night']).default('auto').meta({
+      description: 'Lighting theme override.',
+    }),
+    diorama: dioramaConfigSchema,
+  })
+  .strict()
+  .meta({
+    title: 'HakoniwaCardConfig',
+    description: 'Home Assistant Lovelace configuration for the Hakoniwa Card host.',
+  });
+
+export type TapAction = z.infer<typeof tapActionSchema>;
+export type EnvironmentConfig = z.infer<typeof environmentSchema>;
+export type DeviceBindingConfig = z.infer<typeof deviceBindingSchema>;
+export type DeviceBindingConfigInput = z.input<typeof deviceBindingSchema>;
+export type DioramaConfig = z.infer<typeof dioramaConfigSchema>;
+export type DioramaConfigInput = z.input<typeof dioramaConfigSchema>;
+export type HakoniwaCardConfig = z.infer<typeof hakoniwaCardConfigSchema>;
+export type HakoniwaCardConfigInput = z.input<typeof hakoniwaCardConfigSchema>;
+
+export function parseDioramaConfig(input: unknown): DioramaConfig {
+  return dioramaConfigSchema.parse(input);
+}
+
+export function parseCardConfig(input: unknown): HakoniwaCardConfig {
+  return hakoniwaCardConfigSchema.parse(input);
+}

@@ -191,10 +191,16 @@ importers:
       three:
         specifier: ^0.188.0
         version: 0.188.0
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/three':
         specifier: ^0.188.0
         version: 0.188.0
+      home-assistant-js-websocket:
+        specifier: ^9.11.0
+        version: 9.11.0
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -479,6 +485,9 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
+  home-assistant-js-websocket@9.11.0:
+    resolution: {integrity: sha512-LgLG7F44z16VNIjKR83aBcOnOwuCAHI1GXWRjyJRXdM7ZLP0UUtL9iOxx2wiVYFxLEma6FxRGqUvKMGqCsylbw==}
+
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
     engines: {node: '>= 12.0.0'}
@@ -642,6 +651,9 @@ packages:
       yaml:
         optional: true
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
 snapshots:
 
   '@dimforge/rapier3d-compat@0.21.0': {}
@@ -793,6 +805,8 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
+  home-assistant-js-websocket@9.11.0: {}
+
   lightningcss-android-arm64@1.33.0:
     optional: true
 
@@ -924,3 +938,5 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
+
+  zod@4.6.7: {}
