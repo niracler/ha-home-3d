@@ -72,6 +72,39 @@ export {
 export {
   HakoniwaSceneEngine,
   type LoadedDioramaInfo,
+  type ProjectedBindingMarker,
   type SceneEngineCallbacks,
   type SceneEngineOptions,
 } from './scene/engine.ts';
+
+export {
+  formatActionFeedback,
+  formatBindingStatus,
+  formatConfirmPrompt,
+  formatEnvironmentSummary,
+  formatTelemetryLine,
+  isNightSurface,
+  summarizeLiveBindings,
+  type EnvironmentSummary,
+  type FormattedBindingStatus,
+  type IndicatorTone,
+  type LiveBindingOverview,
+} from './ui/format.ts';
+
+export {
+  EntityServiceQueue,
+  type ServiceCallCommand,
+  type ServiceCaller,
+} from './ui/service-queue.ts';
+
+export {
+  HAKONIWA_CARD_TAG,
+  HakoniwaCardElement,
+  registerHakoniwaCard,
+  type HomeAssistantLike,
+  type ViewpointPresetId,
+} from './ui/hakoniwa-card.ts';
+
+import { registerHakoniwaCard } from './ui/hakoniwa-card.ts';
+
+registerHakoniwaCard();

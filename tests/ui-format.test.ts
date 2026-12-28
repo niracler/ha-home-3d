@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createSampleStudioStates, SAMPLE_STUDIO_DIORAMA } from '../src/sample/studio.ts';
+import { describeBindingState, resolveBindingAction } from '../src/state/entity-state.ts';
+import { computeSunLighting } from '../src/scene/lighting.ts';
+import {
+  formatActionFeedback,
+  formatBindingStatus,
+  formatConfirmPrompt,
+  formatEnvironmentSummary,
+  isNightSurface,
+  summarizeLiveBindings,
+} from '../src/ui/format.ts';
+
+test('formatBindingStatus renders concise Chinese labels and companion telemetry', () => {
+  const states = createSampleStudioStates('night');
+
+  const floorLamp = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'floor_lamp')!;
+  const lampFormatted = formatBindingStatus(describeBindingState(floorLamp, states));
+  assert.equal(lampFormatted.label, '开启 · 96%');
+  assert.equal(lampFormatted.tone, 'warm');
+  assert.equal(lampFormatted.active, true);
+
+  const workstation = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'workstation')!;
+  const plugFormatted = formatBindingStatus(describeBindingState(workstation, states));
+  assert.equal(plugFormatted.label, '已开启');
+  assert.equal(plugFormatted.detail, '128 W');
+  assert.equal(plugFormatted.tone, 'active');
+
+  const ac = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'ac')!;
+  const acFormatted = formatBindingStatus(describeBindingState(ac, states));
+  assert.equal(acFormatted.label, '制冷 · 25 °C');
+  assert.equal(acFormatted.detail, '室温 26.2 °C');
+  assert.equal(acFormatted.tone, 'cool');
+
+  const offlineFormatted = formatBindingStatus(describeBindingState(floorLamp, {}));
+  assert.equal(offlineFormatted.label, '未找到');
+  assert.equal(offlineFormatted.tone, 'offline');
+});
+
+test('formatEnvironmentSummary translates HA weather, normalizes temperature, and maps presence', () => {
+  const daySummary = formatEnvironmentSummary(
+    SAMPLE_STUDIO_DIORAMA.environment,
+    createSampleStudioStates('day'),
+  );
+  assert.equal(daySummary.weatherLabel, '晴');
+  assert.equal(daySummary.temperatureText, '24.2 °C');
+  assert.equal(daySummary.humidityText, '湿度 48%');
+  assert.equal(daySummary.presenceText, '在家');
+  assert.equal(daySummary.compactLine, '晴 24.2 °C · 在家');
+
+  const customZoneSummary = formatEnvironmentSummary(
+    { weather_entity: 'weather.home', person_entity: 'person.resident' },
+    {
+      'weather.home': {
+        entity_id: 'weather.home',
+        state: 'partlycloudy',
+        attributes: { temperature: 77, temperature_unit: '°F', humidity: 62 },
+      },
+      'person.resident': {
+        entity_id: 'person.resident',
+        state: '公司',
+        attributes: {},
+      },
+    },
+  );
+  assert.equal(customZoneSummary.weatherLabel, '多云');
+  assert.equal(customZoneSummary.temperatureText, '25.0 °C');
+  assert.equal(customZoneSummary.presenceText, '公司');
+});
+
+test('summarizeLiveBindings counts active and offline devices accurately', () => {
+  const dayStates = createSampleStudioStates('day');
+  const dayOverview = summarizeLiveBindings(SAMPLE_STUDIO_DIORAMA.bindings, dayStates);
+  // AC (cooling), purifier (on), workstation (on) = 3 active; 3 lamps + entry door off
+  assert.equal(dayOverview.activeCount, 3);
+  assert.equal(dayOverview.offlineCount, 0);
+  assert.equal(dayOverview.summaryText, '3 项运行中');
+
+  const partialOffline = summarizeLiveBindings(SAMPLE_STUDIO_DIORAMA.bindings, {
+    ...dayStates,
+    'light.sample_floor_lamp': { entity_id: 'light.sample_floor_lamp', state: 'unavailable', attributes: {} },
+  });
+  assert.equal(partialOffline.offlineCount, 1);
+  assert.equal(partialOffline.summaryText, '3 项运行 · 1 离线');
+});
+
+test('isNightSurface switches cleanly across solar phases and formatConfirmPrompt labels switches', () => {
+  assert.equal(isNightSurface(computeSunLighting(undefined, 0, 'day')), false);
+  assert.equal(isNightSurface(computeSunLighting(undefined, 0, 'night')), true);
+  assert.equal(
+    isNightSurface(computeSunLighting(undefined, 0, 'auto', { elevation: -2, azimuth: 270 })),
+    false,
+  );
+  assert.equal(
+    isNightSurface(computeSunLighting(undefined, 0, 'auto', { elevation: -5, azimuth: 270 })),
+    true,
+  );
+
+  const workstation = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'workstation')!;
+  const action = resolveBindingAction(workstation, createSampleStudioStates('day'));
+  assert.equal(action.kind, 'call-service');
+  assert.equal(action.confirm, true);
+
+  const prompt = formatConfirmPrompt(workstation.name, action);
+  assert.equal(prompt.heading, '关闭「电脑工位插座」？');
+  assert.equal(prompt.confirmLabel, '确认关闭');
+  assert.equal(formatActionFeedback(workstation.name, action), '电脑工位插座 · 已关闭');
+});

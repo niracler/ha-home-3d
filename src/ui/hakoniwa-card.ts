@@ -1,0 +1,1008 @@
+import { LitElement, html, nothing, type PropertyValues } from 'lit';
+import { ZodError } from 'zod';
+import {
+  parseCardConfig,
+  type DeviceBindingConfig,
+  type HakoniwaCardConfig,
+} from '../schema/diorama.ts';
+import {
+  describeBindingState,
+  resolveBindingAction,
+  type BindingAction,
+  type EntityStateMap,
+} from '../state/entity-state.ts';
+import type { ViewportMode } from '../scene/cutaway-math.ts';
+import type { SunLightingPlan } from '../scene/lighting.ts';
+import { HakoniwaSceneEngine, type ProjectedBindingMarker } from '../scene/engine.ts';
+import {
+  formatActionFeedback,
+  formatBindingStatus,
+  formatConfirmPrompt,
+  formatEnvironmentSummary,
+  isNightSurface,
+  summarizeLiveBindings,
+} from './format.ts';
+import { EntityServiceQueue } from './service-queue.ts';
+import { hakoniwaCardStyles } from './styles.ts';
+
+export const HAKONIWA_CARD_TAG = 'hakoniwa-card';
+
+export interface HomeAssistantLike {
+  states: EntityStateMap;
+  callService: (
+    domain: string,
+    service: string,
+    serviceData?: Record<string, unknown>,
+  ) => Promise<void>;
+}
+
+export type ViewpointPresetId = 'front' | 'back' | 'overview';
+
+interface ViewpointPreset {
+  id: ViewpointPresetId;
+  label: string;
+  azimuthDeg: number;
+  polarDeg: number;
+  distanceScale: number;
+}
+
+const VIEWPOINT_PRESETS: readonly ViewpointPreset[] = [
+  { id: 'front', label: '正面', azimuthDeg: 36, polarDeg: 52, distanceScale: 3.15 },
+  { id: 'back', label: '背面', azimuthDeg: -142, polarDeg: 52, distanceScale: 3.15 },
+  { id: 'overview', label: '俯视', azimuthDeg: 36, polarDeg: 20, distanceScale: 3.25 },
+];
+
+interface ToastState {
+  text: string;
+  entityId?: string;
+  isError: boolean;
+  open: boolean;
+}
+
+interface PendingConfirm {
+  binding: DeviceBindingConfig;
+  action: Extract<BindingAction, { kind: 'call-service' }>;
+}
+
+const TOAST_DURATION_MS = 2600;
+const MARKER_LONG_PRESS_MS = 420;
+
+function formatZodIssues(err: ZodError): string {
+  return err.issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? issue.path.join('.') : 'config';
+      return `${path}: ${issue.message}`;
+    })
+    .join('\n');
+}
+
+export class HakoniwaCardElement extends LitElement {
+  static override styles = hakoniwaCardStyles;
+
+  static override properties = {
+    showMarkers: { type: Boolean, attribute: 'show-markers' },
+    _viewMode: { state: true },
+    _activeViewpoint: { state: true },
+    _nightSurface: { state: true },
+    _drawerOpen: { state: true },
+    _hoveredBindingId: { state: true },
+    _loading: { state: true },
+    _configError: { state: true },
+    _loadError: { state: true },
+    _toast: { state: true },
+    _pendingConfirm: { state: true },
+    _busyEntities: { state: true },
+  };
+
+  declare showMarkers: boolean;
+  declare private _viewMode: ViewportMode;
+  declare private _activeViewpoint: ViewpointPresetId;
+  declare private _nightSurface: boolean;
+  declare private _drawerOpen: boolean;
+  declare private _hoveredBindingId: string | null;
+  declare private _loading: boolean;
+  declare private _configError: string | null;
+  declare private _loadError: string | null;
+  declare private _toast: ToastState;
+  declare private _pendingConfirm: PendingConfirm | null;
+  declare private _busyEntities: ReadonlySet<string>;
+
+  private _config: HakoniwaCardConfig | null = null;
+  private _hass: HomeAssistantLike | undefined;
+  private watchedEntityIds = new Set<string>();
+  private loadedModelUrl: string | null = null;
+  private engine: HakoniwaSceneEngine | null = null;
+  private latestMarkers = new Map<string, ProjectedBindingMarker>();
+
+  private toastTimer: number | null = null;
+  private markerLongPressTimer: number | null = null;
+  private markerLongPressFired = false;
+  private dialogPressedOutside = false;
+
+  private readonly serviceQueue = new EntityServiceQueue((busy) => {
+    this._busyEntities = new Set(busy);
+  });
+
+  constructor() {
+    super();
+    this.showMarkers = false;
+    this._viewMode = '3d';
+    this._activeViewpoint = 'front';
+    this._nightSurface = false;
+    this._drawerOpen = false;
+    this._hoveredBindingId = null;
+    this._loading = false;
+    this._configError = null;
+    this._loadError = null;
+    this._toast = { text: '', isError: false, open: false };
+    this._pendingConfirm = null;
+    this._busyEntities = new Set();
+  }
+
+  static getStubConfig(): Record<string, unknown> {
+    return {
+      type: `custom:${HAKONIWA_CARD_TAG}`,
+      title: '我的小屋',
+      height: '520px',
+      diorama: {
+        model: '/local/hakoniwa/studio.glb',
+        north_angle: 180,
+        environment: {
+          sun_entity: 'sun.sun',
+        },
+        bindings: [],
+      },
+    };
+  }
+
+  get hass(): HomeAssistantLike | undefined {
+    return this._hass;
+  }
+
+  set hass(next: HomeAssistantLike | undefined) {
+    const prev = this._hass;
+    this._hass = next;
+    if (!this._config) return;
+
+    if (!this.hasWatchedStateChanged(prev?.states, next?.states)) {
+      return;
+    }
+
+    if (this.engine && next?.states) {
+      this.engine.updateStates(next.states);
+    }
+    this.requestUpdate();
+  }
+
+  setConfig(rawConfig: unknown): void {
+    try {
+      const parsed = parseCardConfig(rawConfig);
+      const prevModel = this._config?.diorama.model ?? null;
+      const prevTheme = this._config?.theme_mode;
+      this._config = parsed;
+      this._configError = null;
+      this._loadError = null;
+      this.rebuildWatchedEntities(parsed);
+
+      if (!this.engine) {
+        this._viewMode = parsed.default_mode;
+      } else {
+        if (prevTheme !== parsed.theme_mode) {
+          this.engine.setThemeMode(parsed.theme_mode);
+        }
+        if (prevModel !== parsed.diorama.model) {
+          void this.loadConfiguredDiorama();
+        } else if (this._hass?.states) {
+          this.engine.updateStates(this._hass.states);
+        }
+      }
+      this.requestUpdate();
+    } catch (err) {
+      this._config = null;
+      this.watchedEntityIds.clear();
+      this._configError = err instanceof ZodError
+        ? formatZodIssues(err)
+        : err instanceof Error
+          ? err.message
+          : String(err);
+      this.disposeEngine();
+      this.requestUpdate();
+    }
+  }
+
+  getCardSize(): number {
+    const height = this._config?.height ?? '520px';
+    const parsedPx = Number.parseFloat(height);
+    if (Number.isFinite(parsedPx) && height.trim().endsWith('px')) {
+      return Math.max(4, Math.round(parsedPx / 50));
+    }
+    return 10;
+  }
+
+  getGridOptions(): { columns: number; min_columns: number; rows: number; min_rows: number } {
+    return {
+      columns: 12,
+      min_columns: 6,
+      rows: 8,
+      min_rows: 5,
+    };
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('keydown', this.onKeyDown);
+    if (this._config && !this._configError && !this.engine && this.hasUpdated) {
+      this.mountEngine();
+    }
+  }
+
+  override disconnectedCallback(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    this.clearTimers();
+    this.disposeEngine();
+    super.disconnectedCallback();
+  }
+
+  protected override firstUpdated(): void {
+    if (this._config && !this._configError) {
+      this.mountEngine();
+    }
+  }
+
+  protected override updated(changed: PropertyValues): void {
+    if (this._config && !this._configError && !this.engine) {
+      this.mountEngine();
+    }
+    if (changed.has('_hoveredBindingId') || changed.has('_drawerOpen') || changed.has('showMarkers')) {
+      this.syncMarkerDomTransforms();
+    }
+  }
+
+  /** Programmatic helper for dev preview & testing harnesses. */
+  setViewpoint(presetId: ViewpointPresetId, animate = true): void {
+    const preset = VIEWPOINT_PRESETS.find((v) => v.id === presetId);
+    if (!preset || !this.engine) return;
+    this._activeViewpoint = preset.id;
+    this._viewMode = '3d';
+    this.engine.setOrbitPose(preset.azimuthDeg, preset.polarDeg, preset.distanceScale, animate);
+  }
+
+  /** Programmatic helper for dev preview & testing harnesses. */
+  setViewMode(mode: ViewportMode, animate = true): void {
+    if (!this.engine) return;
+    this._viewMode = mode;
+    this.engine.setViewMode(mode, animate);
+  }
+
+  /** Programmatic helper for dev preview & testing harnesses. */
+  setDrawerOpen(open: boolean): void {
+    this._drawerOpen = open;
+  }
+
+  /** Programmatic helper for dev preview & testing harnesses. */
+  setHoveredBinding(bindingId: string | null): void {
+    this._hoveredBindingId = bindingId;
+    this.engine?.setHoveredBinding(bindingId);
+    this.syncMarkerDomTransforms();
+  }
+
+  /** Programmatic helper for dev preview & testing harnesses. */
+  triggerBindingAction(bindingId: string): void {
+    const binding = this._config?.diorama.bindings.find((b) => b.id === bindingId);
+    if (binding) {
+      this.handleBindingActivate(binding);
+    }
+  }
+
+  private rebuildWatchedEntities(config: HakoniwaCardConfig): void {
+    this.watchedEntityIds.clear();
+    const env = config.diorama.environment;
+    if (env?.sun_entity) this.watchedEntityIds.add(env.sun_entity);
+    if (env?.weather_entity) this.watchedEntityIds.add(env.weather_entity);
+    if (env?.person_entity) this.watchedEntityIds.add(env.person_entity);
+    for (const binding of config.diorama.bindings) {
+      this.watchedEntityIds.add(binding.entity);
+      if (binding.telemetry_entities) {
+        for (const te of binding.telemetry_entities) {
+          this.watchedEntityIds.add(te);
+        }
+      }
+    }
+  }
+
+  private hasWatchedStateChanged(
+    prev: EntityStateMap | undefined,
+    next: EntityStateMap | undefined,
+  ): boolean {
+    if (!prev || !next) return prev !== next;
+    for (const id of this.watchedEntityIds) {
+      if (prev[id] !== next[id]) return true;
+    }
+    return false;
+  }
+
+  private mountEngine(): void {
+    if (!this._config || this.engine) return;
+    const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
+    if (!stage) return;
+
+    this.engine = new HakoniwaSceneEngine(stage, {
+      initialMode: this._viewMode,
+      themeMode: this._config.theme_mode,
+      callbacks: {
+        onHoverBinding: (bindingId) => {
+          this._hoveredBindingId = bindingId;
+          this.syncMarkerDomTransforms();
+        },
+        onSelectBinding: (bindingId) => {
+          const binding = this._config?.diorama.bindings.find((b) => b.id === bindingId);
+          if (binding) {
+            this.handleBindingActivate(binding);
+          }
+        },
+        onLongPressBinding: (bindingId) => {
+          const binding = this._config?.diorama.bindings.find((b) => b.id === bindingId);
+          if (binding) {
+            this.dispatchMoreInfo(binding.entity);
+          }
+        },
+        onLightingChange: (plan: SunLightingPlan) => {
+          const nextNight = isNightSurface(plan);
+          if (this._nightSurface !== nextNight) {
+            this._nightSurface = nextNight;
+          }
+        },
+        onViewModeChange: (mode: ViewportMode) => {
+          this._viewMode = mode;
+        },
+        onFrameRendered: (markers) => {
+          this.latestMarkers.clear();
+          for (const m of markers) {
+            this.latestMarkers.set(m.bindingId, m);
+          }
+          this.syncMarkerDomTransforms();
+        },
+      },
+    });
+
+    this._nightSurface = isNightSurface(this.engine.getLightingPlan());
+    void this.loadConfiguredDiorama();
+  }
+
+  private async loadConfiguredDiorama(): Promise<void> {
+    if (!this.engine || !this._config) return;
+    const targetModel = this._config.diorama.model;
+    this._loading = true;
+    this._loadError = null;
+    try {
+      await this.engine.loadDiorama(this._config.diorama, this._hass?.states ?? {});
+      if (this._config?.diorama.model !== targetModel) return;
+      this.loadedModelUrl = targetModel;
+      this._loading = false;
+      this._loadError = null;
+      this.dispatchEvent(
+        new CustomEvent('hakoniwa-ready', {
+          bubbles: true,
+          composed: true,
+          detail: { model: targetModel },
+        }),
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('superseded')) return;
+      this._loading = false;
+      this._loadError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  private disposeEngine(): void {
+    if (this.engine) {
+      this.engine.dispose();
+      this.engine = null;
+    }
+    this.loadedModelUrl = null;
+    this.latestMarkers.clear();
+  }
+
+  private clearTimers(): void {
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.markerLongPressTimer !== null) {
+      window.clearTimeout(this.markerLongPressTimer);
+      this.markerLongPressTimer = null;
+    }
+  }
+
+  private syncMarkerDomTransforms(): void {
+    const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
+    const stageWidth = stage?.clientWidth ?? 0;
+    const stageHeight = stage?.clientHeight ?? 0;
+
+    // Update touch marker dots directly for 60fps orbit tracking without Lit re-renders.
+    const dotNodes = this.renderRoot.querySelectorAll<HTMLElement>('.marker-dot-btn[data-binding-id]');
+    for (const dot of dotNodes) {
+      const id = dot.dataset.bindingId;
+      if (!id) continue;
+      const m = this.latestMarkers.get(id);
+      if (m && m.visible) {
+        dot.style.transform = `translate3d(${m.x.toFixed(1)}px, ${m.y.toFixed(1)}px, 0)`;
+        dot.dataset.visible = 'true';
+      } else {
+        dot.dataset.visible = 'false';
+      }
+    }
+
+    // Update desktop hover tag position with safe edge clamping.
+    const hoverTag = this.renderRoot.querySelector<HTMLElement>('.hover-tag');
+    if (hoverTag) {
+      const m = this._hoveredBindingId ? this.latestMarkers.get(this._hoveredBindingId) : undefined;
+      if (m && m.visible && stageWidth > 0 && stageHeight > 0) {
+        const clampedX = Math.max(88, Math.min(stageWidth - 88, m.x));
+        const clampedY = Math.max(76, Math.min(stageHeight - 76, m.y));
+        hoverTag.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
+        hoverTag.dataset.visible = 'true';
+      } else {
+        hoverTag.dataset.visible = 'false';
+      }
+    }
+  }
+
+  private handleBindingActivate(binding: DeviceBindingConfig): void {
+    const states = this._hass?.states ?? {};
+    const action = resolveBindingAction(binding, states);
+
+    if (action.kind === 'disabled') {
+      const reasonText = action.reason === 'missing' ? '未找到实体' : '当前离线';
+      this.showToast(`${binding.name} · ${reasonText}`, binding.entity, true);
+      return;
+    }
+
+    if (action.kind === 'more-info') {
+      this.dispatchMoreInfo(action.entityId);
+      return;
+    }
+
+    if (action.confirm) {
+      void this.openConfirmDialog(binding, action);
+      return;
+    }
+
+    void this.executeServiceAction(binding, action);
+  }
+
+  private async openConfirmDialog(
+    binding: DeviceBindingConfig,
+    action: Extract<BindingAction, { kind: 'call-service' }>,
+  ): Promise<void> {
+    this._pendingConfirm = { binding, action };
+    await this.updateComplete;
+    const dialog = this.renderRoot.querySelector<HTMLDialogElement>('dialog.confirm-dialog');
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+    }
+  }
+
+  private onConfirmClose = (ev: Event): void => {
+    const dialog = ev.currentTarget as HTMLDialogElement;
+    const accepted = dialog.returnValue === 'confirm';
+    dialog.returnValue = '';
+    const pending = this._pendingConfirm;
+    this._pendingConfirm = null;
+
+    if (accepted && pending) {
+      void this.executeServiceAction(pending.binding, pending.action);
+    }
+  };
+
+  // Fallback light-dismiss for Safari where `<dialog closedby="any">` is unsupported.
+  private isOutsideDialogRect(ev: PointerEvent, dialog: HTMLDialogElement): boolean {
+    const r = dialog.getBoundingClientRect();
+    return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+  }
+
+  private onConfirmPointerDown = (ev: PointerEvent): void => {
+    if ('closedBy' in HTMLDialogElement.prototype) return;
+    const dialog = ev.currentTarget as HTMLDialogElement;
+    this.dialogPressedOutside = this.isOutsideDialogRect(ev, dialog);
+  };
+
+  private onConfirmPointerUp = (ev: PointerEvent): void => {
+    if ('closedBy' in HTMLDialogElement.prototype) return;
+    const dialog = ev.currentTarget as HTMLDialogElement;
+    const outside = this.dialogPressedOutside && this.isOutsideDialogRect(ev, dialog);
+    this.dialogPressedOutside = false;
+    if (outside && dialog.open) {
+      dialog.close('cancel');
+    }
+  };
+
+  private async executeServiceAction(
+    binding: DeviceBindingConfig,
+    action: Extract<BindingAction, { kind: 'call-service' }>,
+  ): Promise<void> {
+    if (!this._hass) {
+      this.showToast('未连接到 Home Assistant', binding.entity, true);
+      return;
+    }
+    const hass = this._hass;
+    try {
+      await this.serviceQueue.enqueue(
+        {
+          entityId: binding.entity,
+          domain: action.domain,
+          service: action.service,
+          serviceData: { ...action.serviceData, ...action.target },
+        },
+        (domain, service, data) => hass.callService(domain, service, data),
+      );
+      this.showToast(formatActionFeedback(binding.name, action), binding.entity, false);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '指令发送失败';
+      this.showToast(`${binding.name} · ${reason}`, binding.entity, true);
+    }
+  }
+
+  private dispatchMoreInfo(entityId: string): void {
+    this.dispatchEvent(
+      new CustomEvent('hass-more-info', {
+        bubbles: true,
+        composed: true,
+        detail: { entityId },
+      }),
+    );
+  }
+
+  private showToast(text: string, entityId: string | undefined, isError: boolean): void {
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+    }
+    this._toast = { text, entityId, isError, open: true };
+    this.toastTimer = window.setTimeout(() => {
+      this.toastTimer = null;
+      this._toast = { ...this._toast, open: false };
+    }, TOAST_DURATION_MS);
+  }
+
+  private onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key === 'Escape' && this._drawerOpen && !this._pendingConfirm) {
+      this._drawerOpen = false;
+    }
+  };
+
+  private onMarkerPointerDown(binding: DeviceBindingConfig, ev: PointerEvent): void {
+    ev.stopPropagation();
+    if (this.markerLongPressTimer !== null) {
+      window.clearTimeout(this.markerLongPressTimer);
+    }
+    this.markerLongPressFired = false;
+    this.markerLongPressTimer = window.setTimeout(() => {
+      this.markerLongPressTimer = null;
+      this.markerLongPressFired = true;
+      this.dispatchMoreInfo(binding.entity);
+    }, MARKER_LONG_PRESS_MS);
+  }
+
+  private onMarkerPointerUp(binding: DeviceBindingConfig, ev: PointerEvent): void {
+    ev.stopPropagation();
+    if (this.markerLongPressTimer !== null) {
+      window.clearTimeout(this.markerLongPressTimer);
+      this.markerLongPressTimer = null;
+    }
+    if (this.markerLongPressFired) {
+      this.markerLongPressFired = false;
+      return;
+    }
+    this.handleBindingActivate(binding);
+  }
+
+  private onMarkerPointerCancel(ev: PointerEvent): void {
+    ev.stopPropagation();
+    if (this.markerLongPressTimer !== null) {
+      window.clearTimeout(this.markerLongPressTimer);
+      this.markerLongPressTimer = null;
+    }
+    this.markerLongPressFired = false;
+  }
+
+  private renderHoverTag(states: EntityStateMap) {
+    const binding = this._hoveredBindingId
+      ? this._config?.diorama.bindings.find((b) => b.id === this._hoveredBindingId)
+      : undefined;
+    const formatted = binding ? formatBindingStatus(describeBindingState(binding, states)) : null;
+
+    return html`
+      <div class="hover-tag" data-visible="false" aria-hidden="true">
+        ${binding && formatted
+          ? html`
+              <div class="hover-tag-card">
+                <div class="hover-tag-row">
+                  <span class="status-dot" data-tone=${formatted.tone}></span>
+                  <span class="hover-tag-name">${binding.name}</span>
+                  <span class="hover-tag-state">${formatted.label}</span>
+                </div>
+                ${formatted.detail
+                  ? html`<div class="hover-tag-detail">${formatted.detail}</div>`
+                  : nothing}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
+  private renderStatusDrawer(
+    config: HakoniwaCardConfig,
+    states: EntityStateMap,
+    envSummary: ReturnType<typeof formatEnvironmentSummary>,
+    overview: ReturnType<typeof summarizeLiveBindings>,
+  ) {
+    const hasEnv = Boolean(
+      envSummary.presenceText || envSummary.temperatureText || envSummary.weatherLabel,
+    );
+
+    return html`
+      <aside
+        class="drawer"
+        part="drawer"
+        aria-label="此刻家中"
+        data-open=${this._drawerOpen ? 'true' : 'false'}
+        ?inert=${!this._drawerOpen}
+      >
+        <div class="drawer-header">
+          <h3 class="drawer-title">此刻家中</h3>
+          <button
+            type="button"
+            class="drawer-close"
+            aria-label="关闭实时状态抽屉"
+            @click=${() => {
+              this._drawerOpen = false;
+            }}
+          >
+            ×
+          </button>
+        </div>
+
+        <div class="drawer-body">
+          ${hasEnv
+            ? html`
+                <div class="drawer-env-grid">
+                  <div>
+                    <div class="env-col-label">
+                      <span class="status-dot" data-tone="active"></span>
+                      <span>室内</span>
+                    </div>
+                    <div class="env-col-value">${envSummary.presenceText ?? '—'}</div>
+                    <div class="env-col-sub">${overview.summaryText}</div>
+                  </div>
+                  <div>
+                    <div class="env-col-label">
+                      <span class="status-dot" data-tone="idle"></span>
+                      <span>室外</span>
+                    </div>
+                    <div class="env-col-value">${envSummary.temperatureText ?? '—'}</div>
+                    <div class="env-col-sub">
+                      ${[envSummary.humidityText, envSummary.weatherLabel].filter(Boolean).join(' · ') || '暂无天气数据'}
+                    </div>
+                  </div>
+                </div>
+              `
+            : nothing}
+
+          <div class="drawer-section-title">设备</div>
+          ${config.diorama.bindings.length === 0
+            ? html`<div class="drawer-empty">尚未绑定 Home Assistant 设备</div>`
+            : html`
+                <ul class="device-list">
+                  ${config.diorama.bindings.map((binding) => {
+                    const state = describeBindingState(binding, states);
+                    const formatted = formatBindingStatus(state);
+                    const busy = this._busyEntities.has(binding.entity);
+                    return html`
+                      <li
+                        class="device-row"
+                        @pointerenter=${() => this.engine?.setHoveredBinding(binding.id)}
+                        @pointerleave=${() => this.engine?.setHoveredBinding(null)}
+                      >
+                        <button
+                          type="button"
+                          class="device-main-btn"
+                          data-busy=${busy ? 'true' : 'false'}
+                          @click=${() => this.handleBindingActivate(binding)}
+                        >
+                          <span class="device-left">
+                            <span class="status-dot" data-tone=${formatted.tone}></span>
+                            <span class="device-text">
+                              <span class="device-name">${binding.name}</span>
+                              ${formatted.detail
+                                ? html`<div class="device-sub">${formatted.detail}</div>`
+                                : nothing}
+                            </span>
+                          </span>
+                          <span class="device-state" data-active=${formatted.active ? 'true' : 'false'}>
+                            ${formatted.label}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          class="device-info-btn"
+                          aria-label=${`查看 ${binding.name} 详情`}
+                          title="查看详情"
+                          @click=${() => this.dispatchMoreInfo(binding.entity)}
+                        >
+                          ›
+                        </button>
+                      </li>
+                    `;
+                  })}
+                </ul>
+              `}
+        </div>
+      </aside>
+    `;
+  }
+
+  private renderConfirmDialog() {
+    const prompt = this._pendingConfirm
+      ? formatConfirmPrompt(this._pendingConfirm.binding.name, this._pendingConfirm.action)
+      : null;
+
+    return html`
+      <dialog
+        class="confirm-dialog"
+        part="dialog"
+        closedby="any"
+        aria-labelledby="hakoniwa-confirm-title"
+        @close=${this.onConfirmClose}
+        @pointerdown=${this.onConfirmPointerDown}
+        @pointerup=${this.onConfirmPointerUp}
+      >
+        ${prompt
+          ? html`
+              <h1 id="hakoniwa-confirm-title" class="confirm-heading">${prompt.heading}</h1>
+              <p class="confirm-desc">${prompt.description}</p>
+              <form method="dialog" class="confirm-actions">
+                <button type="submit" value="cancel" class="btn-secondary" autofocus>取消</button>
+                <button type="submit" value="confirm" class="btn-danger">${prompt.confirmLabel}</button>
+              </form>
+            `
+          : nothing}
+      </dialog>
+    `;
+  }
+
+  override render() {
+    const heightStyle = this._config?.height ? `--_card-height: ${this._config.height}` : '';
+    const surface = this._nightSurface ? 'night' : 'day';
+
+    if (this._configError) {
+      return html`
+        <ha-card class="card-frame" part="card">
+          <div class="shell" data-surface=${surface} style=${heightStyle}>
+            <div class="state-overlay">
+              <div class="state-card">
+                <h2 class="state-card-title" data-error="true">箱庭卡片配置有误</h2>
+                <p class="state-card-msg">请检查以下字段后刷新卡片：</p>
+                <pre class="state-card-code">${this._configError}</pre>
+              </div>
+            </div>
+          </div>
+        </ha-card>
+      `;
+    }
+
+    if (!this._config) {
+      return html`
+        <ha-card class="card-frame" part="card">
+          <div class="shell" data-surface=${surface}>
+            <div class="state-overlay">
+              <div class="loading-pill">
+                <span class="loading-dot"></span>
+                <span>等待卡片配置</span>
+              </div>
+            </div>
+          </div>
+        </ha-card>
+      `;
+    }
+
+    const config = this._config;
+    const states = this._hass?.states ?? {};
+    const envSummary = formatEnvironmentSummary(config.diorama.environment, states);
+    const overview = summarizeLiveBindings(config.diorama.bindings, states);
+    const allOffline =
+      overview.totalCount > 0 && overview.offlineCount === overview.totalCount;
+
+    return html`
+      <ha-card class="card-frame" part="card">
+        <div
+          class="shell"
+          data-surface=${surface}
+          data-show-markers=${this.showMarkers ? 'true' : 'false'}
+          style=${heightStyle}
+        >
+          <div class="stage" aria-label=${config.title ?? 'Hakoniwa 3D/2D 景箱'}></div>
+          <div class="top-veil" aria-hidden="true"></div>
+
+          <header class="hud-header">
+            <div class="title-block">
+              ${config.title ? html`<h2 class="title">${config.title}</h2>` : nothing}
+              ${config.subtitle ? html`<p class="subtitle">${config.subtitle}</p>` : nothing}
+            </div>
+
+            <div class="telemetry-corner">
+              <button
+                type="button"
+                class="live-trigger"
+                aria-expanded=${this._drawerOpen ? 'true' : 'false'}
+                @click=${() => {
+                  this._drawerOpen = !this._drawerOpen;
+                }}
+              >
+                <span class="live-dot" data-offline=${allOffline ? 'true' : 'false'}></span>
+                <span>实时 · ${overview.summaryText}</span>
+                <span class="live-chevron" aria-hidden="true">›</span>
+              </button>
+              ${envSummary.compactLine
+                ? html`<p class="env-line">${envSummary.compactLine}</p>`
+                : nothing}
+            </div>
+          </header>
+
+          <div class="markers-layer">
+            ${this.renderHoverTag(states)}
+            ${config.diorama.bindings.map((binding) => {
+              const formatted = formatBindingStatus(describeBindingState(binding, states));
+              return html`
+                <button
+                  type="button"
+                  class="marker-dot-btn"
+                  data-binding-id=${binding.id}
+                  data-tone=${formatted.tone}
+                  data-visible="false"
+                  aria-label=${`${binding.name}：${formatted.label}`}
+                  title=${`${binding.name} · ${formatted.label}`}
+                  @pointerdown=${(ev: PointerEvent) => this.onMarkerPointerDown(binding, ev)}
+                  @pointerup=${(ev: PointerEvent) => this.onMarkerPointerUp(binding, ev)}
+                  @pointercancel=${(ev: PointerEvent) => this.onMarkerPointerCancel(ev)}
+                  @contextmenu=${(ev: MouseEvent) => ev.preventDefault()}
+                >
+                  <span class="marker-dot-core"></span>
+                </button>
+              `;
+            })}
+          </div>
+
+          <nav class="control-dock" part="dock" aria-label="视角与视图模式">
+            <div class="dock-group" role="group" aria-label="视角预设">
+              ${VIEWPOINT_PRESETS.map(
+                (preset) => html`
+                  <button
+                    type="button"
+                    class="dock-tab"
+                    data-viewpoint=${preset.id}
+                    aria-pressed=${this._viewMode === '3d' && this._activeViewpoint === preset.id
+                      ? 'true'
+                      : 'false'}
+                    @click=${() => this.setViewpoint(preset.id, true)}
+                  >
+                    ${preset.label}
+                  </button>
+                `,
+              )}
+            </div>
+            <span class="dock-divider" aria-hidden="true"></span>
+            <div class="dock-group" role="group" aria-label="视图模式">
+              <button
+                type="button"
+                class="dock-tab mode-tab"
+                data-mode="2d"
+                aria-pressed=${this._viewMode === '2d' ? 'true' : 'false'}
+                @click=${() => this.setViewMode('2d', true)}
+              >
+                2D
+              </button>
+              <button
+                type="button"
+                class="dock-tab mode-tab"
+                data-mode="3d"
+                aria-pressed=${this._viewMode === '3d' ? 'true' : 'false'}
+                @click=${() => this.setViewMode('3d', true)}
+              >
+                3D
+              </button>
+            </div>
+          </nav>
+
+          <div
+            class="toast"
+            role="status"
+            aria-live="polite"
+            data-open=${this._toast.open ? 'true' : 'false'}
+            data-error=${this._toast.isError ? 'true' : 'false'}
+          >
+            <span>${this._toast.text}</span>
+            ${this._toast.entityId
+              ? html`
+                  <button
+                    type="button"
+                    class="toast-link"
+                    @click=${() => {
+                      if (this._toast.entityId) this.dispatchMoreInfo(this._toast.entityId);
+                    }}
+                  >
+                    详情
+                  </button>
+                `
+              : nothing}
+          </div>
+
+          ${this.renderStatusDrawer(config, states, envSummary, overview)}
+          ${this.renderConfirmDialog()}
+
+          ${this._loading && !this.loadedModelUrl
+            ? html`
+                <div class="state-overlay">
+                  <div class="loading-pill">
+                    <span class="loading-dot"></span>
+                    <span>正在加载景箱模型…</span>
+                  </div>
+                </div>
+              `
+            : nothing}
+
+          ${this._loadError
+            ? html`
+                <div class="state-overlay">
+                  <div class="state-card">
+                    <h2 class="state-card-title" data-error="true">无法加载景箱模型</h2>
+                    <p class="state-card-msg">模型地址：${config.diorama.model}</p>
+                    <pre class="state-card-code">${this._loadError}</pre>
+                    <div class="state-card-actions">
+                      <button
+                        type="button"
+                        class="btn-secondary"
+                        @click=${() => void this.loadConfiguredDiorama()}
+                      >
+                        重试加载
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              `
+            : nothing}
+        </div>
+      </ha-card>
+    `;
+  }
+}
+
+interface CustomCardRegistryEntry {
+  type: string;
+  name: string;
+  description: string;
+  preview?: boolean;
+}
+
+declare global {
+  interface Window {
+    customCards?: CustomCardRegistryEntry[];
+  }
+}
+
+export function registerHakoniwaCard(): void {
+  if (typeof customElements !== 'undefined' && !customElements.get(HAKONIWA_CARD_TAG)) {
+    customElements.define(HAKONIWA_CARD_TAG, HakoniwaCardElement);
+  }
+  if (typeof window !== 'undefined') {
+    window.customCards = window.customCards ?? [];
+    if (!window.customCards.some((card) => card.type === HAKONIWA_CARD_TAG)) {
+      window.customCards.push({
+        type: HAKONIWA_CARD_TAG,
+        name: 'Hakoniwa Card',
+        description: 'Interactive 3D/2D miniature diorama card for Home Assistant.',
+        preview: false,
+      });
+    }
+  }
+}

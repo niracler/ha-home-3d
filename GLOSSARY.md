@@ -39,3 +39,15 @@ _Avoid_: Camera mode, Perspective/Ortho
 **Wall Cutaway（外墙剖切）**:
 The mechanism that slices camera-facing exterior walls down to baseboard height with solid cross-section caps in low-angle `3D` views while restoring full walls in high overview and `2D` views.
 _Avoid_: Wall hide, Clip plane
+
+**Control Dock（悬浮控制坞）**:
+The compact floating bar at the bottom of a **Hakoniwa Card** for switching viewpoints and **Viewport Mode** (`3D` / `2D`) without adding permanent vertical chrome.
+_Avoid_: Toolbar, Bottom bar, Nav bar
+
+**Status Drawer（实时状态抽屉）**:
+The on-demand side panel opened from the live status trigger in a **Hakoniwa Card**, summarizing **Environment** readings and all **Device Bindings** with touch-friendly access.
+_Avoid_: Sidebar, Device list, Info modal
+
+**Device Marker（设备标点）**:
+The spatial visual cue attached to a bound node inside a **Diorama**—an anchored hover label on pointer devices or a subtle status dot on touch devices—that indicates interactive state without obscuring the miniature space.
+_Avoid_: Pin, Hotspot, Badge, Tooltip

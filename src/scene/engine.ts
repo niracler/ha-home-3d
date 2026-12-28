@@ -27,9 +27,20 @@ import {
 
 CameraControls.install({ THREE });
 
+export interface ProjectedBindingMarker {
+  bindingId: string;
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
 export interface SceneEngineCallbacks {
   onSelectBinding?: (bindingId: string, state: BindingState) => void;
+  onLongPressBinding?: (bindingId: string, state: BindingState) => void;
   onHoverBinding?: (bindingId: string | null) => void;
+  onLightingChange?: (plan: SunLightingPlan) => void;
+  onViewModeChange?: (mode: ViewportMode) => void;
+  onFrameRendered?: (markers: readonly ProjectedBindingMarker[]) => void;
   onLoaded?: (info: LoadedDioramaInfo) => void;
   onError?: (error: Error) => void;
 }
@@ -73,6 +84,7 @@ interface BoundNodeRig {
   binding: DeviceBindingConfig;
   root: THREE.Object3D;
   parentWall: CutawayWallRig | null;
+  localAnchor: THREE.Vector3;
   meshes: THREE.Mesh[];
   lights: AuthoredLightRef[];
   emissives: EmissiveMaterialRef[];
@@ -88,6 +100,7 @@ const MAX_DPR = 2;
 const SECTION_CAP_COLOR = 0x5c5043;
 const HOVER_EMISSIVE = new THREE.Color(0x6b8aa6);
 const POINTER_CLICK_MAX_PX = 6;
+const LONG_PRESS_MS = 420;
 const DOOR_SMOOTH_TIME_SEC = 0.08;
 const DEFAULT_FOV_DEG = 28;
 const DEFAULT_DISTANCE_SCALE = 3.15;
@@ -259,6 +272,7 @@ export class HakoniwaSceneEngine {
   private readonly pointerNdc = new THREE.Vector2();
   private readonly tmpCamPos = new THREE.Vector3();
   private readonly tmpTarget = new THREE.Vector3();
+  private readonly tmpAnchor = new THREE.Vector3();
 
   private readonly resizeObserver: ResizeObserver;
   private readonly disposableGeometries = new Set<THREE.BufferGeometry>();
@@ -286,6 +300,9 @@ export class HakoniwaSceneEngine {
 
   private hoveredBindingId: string | null = null;
   private pointerDownPos: { x: number; y: number } | null = null;
+  private activePointerId: number | null = null;
+  private longPressTimer: number | null = null;
+  private longPressFired = false;
 
   private lastWidth = 0;
   private lastHeight = 0;
@@ -377,7 +394,9 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.addEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.addEventListener('pointerleave', this.onPointerLeave);
+    this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
@@ -748,6 +767,11 @@ export class HakoniwaSceneEngine {
         });
       }
 
+      const nodeBox = new THREE.Box3().setFromObject(node);
+      const anchorWorld = nodeBox.getCenter(new THREE.Vector3());
+      anchorWorld.y = nodeBox.isEmpty() ? 0.6 : nodeBox.max.y + 0.06;
+      const localAnchor = node.worldToLocal(anchorWorld.clone());
+
       const rawOpenAngle = node.userData?.hakoniwa_open_angle;
       const openAngleDeg = typeof rawOpenAngle === 'number' && Number.isFinite(rawOpenAngle) ? rawOpenAngle : 75;
 
@@ -756,6 +780,7 @@ export class HakoniwaSceneEngine {
         binding,
         root: node,
         parentWall,
+        localAnchor,
         meshes,
         lights,
         emissives,
@@ -852,11 +877,50 @@ export class HakoniwaSceneEngine {
     }
   }
 
+  getViewMode(): ViewportMode {
+    return this.viewMode;
+  }
+
+  getLightingPlan(): SunLightingPlan {
+    return this.lastLightingPlan;
+  }
+
+  setHoveredBinding(bindingId: string | null): void {
+    this.applyHoverHighlight(bindingId);
+  }
+
+  getBindingMarkers(): ProjectedBindingMarker[] {
+    if (this.boundRigs.size === 0 || this.lastWidth <= 0 || this.lastHeight <= 0) {
+      return [];
+    }
+    const markers: ProjectedBindingMarker[] = [];
+    for (const rig of this.boundRigs.values()) {
+      this.tmpAnchor.copy(rig.localAnchor);
+      rig.root.localToWorld(this.tmpAnchor);
+      const clipped =
+        rig.parentWall !== null && this.tmpAnchor.y > rig.parentWall.clipPlane.constant + 0.01;
+      this.tmpAnchor.project(this.activeCamera);
+      const x = (this.tmpAnchor.x * 0.5 + 0.5) * this.lastWidth;
+      const y = (-this.tmpAnchor.y * 0.5 + 0.5) * this.lastHeight;
+      const visible =
+        !clipped &&
+        this.tmpAnchor.z >= -1 &&
+        this.tmpAnchor.z <= 1 &&
+        x >= -48 &&
+        x <= this.lastWidth + 48 &&
+        y >= -48 &&
+        y <= this.lastHeight + 48;
+      markers.push({ bindingId: rig.binding.id, x, y, visible });
+    }
+    return markers;
+  }
+
   setViewMode(mode: ViewportMode, animate = true): void {
     if (this.viewMode === mode) return;
     this.viewMode = mode;
     this.syncControlsEnabled();
     this.updateOrthographicFrustum();
+    this.callbacks.onViewModeChange?.(mode);
 
     if (mode === '2d') {
       void this.orthoControls.setLookAt(
@@ -904,6 +968,7 @@ export class HakoniwaSceneEngine {
     if (this.viewMode !== '3d') {
       this.viewMode = '3d';
       this.syncControlsEnabled();
+      this.callbacks.onViewModeChange?.('3d');
     }
     this.lastOrbitPreset = { azimuthDeg, polarDeg, distanceScale };
     this.hasCustom3DCamera = false;
@@ -1004,6 +1069,7 @@ export class HakoniwaSceneEngine {
     this.hemiLight.color.setHex(plan.hemiSkyColor);
     this.hemiLight.groundColor.setHex(plan.hemiGroundColor);
     this.hemiLight.intensity = plan.hemiIntensity;
+    this.callbacks.onLightingChange?.(plan);
   }
 
   private updateCutaways(dtSec: number, immediate: boolean): boolean {
@@ -1193,6 +1259,9 @@ export class HakoniwaSceneEngine {
   private renderFrame(): void {
     if (this.disposed || this.lastWidth <= 0 || this.lastHeight <= 0) return;
     this.renderer.render(this.scene, this.activeCamera);
+    if (this.callbacks.onFrameRendered) {
+      this.callbacks.onFrameRendered(this.getBindingMarkers());
+    }
   }
 
   private pickBindingAtEvent(ev: PointerEvent): string | null {
@@ -1248,7 +1317,23 @@ export class HakoniwaSceneEngine {
     this.requestRender();
   }
 
+  private clearLongPress(): void {
+    if (this.longPressTimer !== null) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+  }
+
   private onPointerMove = (ev: PointerEvent): void => {
+    if (this.pointerDownPos && this.activePointerId === ev.pointerId) {
+      const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
+      if (dist > POINTER_CLICK_MAX_PX) {
+        this.clearLongPress();
+      }
+    }
+    if (ev.pointerType === 'touch') {
+      return;
+    }
     if (ev.buttons !== 0) {
       this.applyHoverHighlight(null);
       return;
@@ -1257,15 +1342,34 @@ export class HakoniwaSceneEngine {
   };
 
   private onPointerDown = (ev: PointerEvent): void => {
-    if (ev.button !== 0) return;
+    if (!ev.isPrimary || ev.button !== 0) return;
+    this.clearLongPress();
     this.pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    this.activePointerId = ev.pointerId;
+    this.longPressFired = false;
+
+    const hitBindingId = this.pickBindingAtEvent(ev);
+    if (hitBindingId && this.callbacks.onLongPressBinding) {
+      this.longPressTimer = window.setTimeout(() => {
+        this.longPressTimer = null;
+        if (this.disposed || !this.pointerDownPos) return;
+        const rig = this.boundRigs.get(hitBindingId);
+        if (!rig) return;
+        this.longPressFired = true;
+        this.callbacks.onLongPressBinding?.(hitBindingId, rig.lastState);
+      }, LONG_PRESS_MS);
+    }
   };
 
   private onPointerUp = (ev: PointerEvent): void => {
-    if (ev.button !== 0 || !this.pointerDownPos) return;
+    if (!ev.isPrimary || ev.button !== 0 || !this.pointerDownPos || ev.pointerId !== this.activePointerId) return;
+    this.clearLongPress();
     const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
+    const consumedByLongPress = this.longPressFired;
     this.pointerDownPos = null;
-    if (dist > POINTER_CLICK_MAX_PX) return;
+    this.activePointerId = null;
+    this.longPressFired = false;
+    if (consumedByLongPress || dist > POINTER_CLICK_MAX_PX) return;
 
     const bindingId = this.pickBindingAtEvent(ev);
     if (!bindingId) return;
@@ -1275,9 +1379,23 @@ export class HakoniwaSceneEngine {
     }
   };
 
-  private onPointerLeave = (): void => {
+  private onPointerCancel = (): void => {
+    this.clearLongPress();
     this.pointerDownPos = null;
+    this.activePointerId = null;
+    this.longPressFired = false;
+  };
+
+  private onPointerLeave = (): void => {
+    this.clearLongPress();
+    this.pointerDownPos = null;
+    this.activePointerId = null;
+    this.longPressFired = false;
     this.applyHoverHighlight(null);
+  };
+
+  private onContextMenu = (ev: MouseEvent): void => {
+    ev.preventDefault();
   };
 
   private clearLoadedModel(): void {
@@ -1316,11 +1434,14 @@ export class HakoniwaSceneEngine {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    this.clearLongPress();
     this.resizeObserver.disconnect();
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.removeEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave);
+    this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
 
     this.clearLoadedModel();
     this.perspControls.dispose();

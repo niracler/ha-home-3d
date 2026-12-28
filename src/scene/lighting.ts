@@ -194,7 +194,7 @@ export function computeSunLighting(
       hemiGroundColor: lerpHexColor(0x1d1c24, 0x6e5544, t),
       hemiIntensity: lerp(0.24, 0.42, t),
       envIntensity: lerp(0.12, 0.22, t),
-      backgroundColor: lerpHexColor(0x181f2d, 0xc2b0a0, t),
+      backgroundColor: lerpHexColor(0x22201d, 0xc2b0a0, t),
       indoorLightBoost: lerp(1.65, 1.25, t),
     };
   }
@@ -210,7 +210,7 @@ export function computeSunLighting(
     hemiGroundColor: 0x1d1c24,
     hemiIntensity: 0.24,
     envIntensity: 0.12,
-    backgroundColor: 0x181f2d,
+    backgroundColor: 0x22201d,
     indoorLightBoost: 1.65,
   };
 }

@@ -45,6 +45,13 @@ export const SAMPLE_STUDIO_DIORAMA: DioramaConfig = parseDioramaConfig({
       name: '空气净化器',
     },
     {
+      id: 'workstation',
+      object: 'Mon_Screen',
+      entity: 'switch.sample_workstation',
+      name: '电脑工位插座',
+      telemetry_entities: ['sensor.sample_workstation_power'],
+    },
+    {
       id: 'entry_door',
       object: 'Door_Entry',
       entity: 'binary_sensor.sample_entry_door',
@@ -68,6 +75,20 @@ export function createSampleStudioStates(preset: 'day' | 'golden' | 'night' = 'd
       entity_id: 'sun.sun',
       state: preset === 'night' ? 'below_horizon' : 'above_horizon',
       attributes: sunAttrs,
+    },
+    'weather.sample_studio': {
+      entity_id: 'weather.sample_studio',
+      state: preset === 'night' ? 'clear-night' : 'sunny',
+      attributes: {
+        temperature: preset === 'night' ? 19.4 : 24.2,
+        temperature_unit: '°C',
+        humidity: preset === 'night' ? 58 : 48,
+      },
+    },
+    'person.sample_resident': {
+      entity_id: 'person.sample_resident',
+      state: 'home',
+      attributes: { friendly_name: 'Resident' },
     },
     'light.sample_desk_lamp': {
       entity_id: 'light.sample_desk_lamp',
@@ -93,6 +114,16 @@ export function createSampleStudioStates(preset: 'day' | 'golden' | 'night' = 'd
       entity_id: 'fan.sample_purifier',
       state: 'on',
       attributes: { percentage: 60 },
+    },
+    'switch.sample_workstation': {
+      entity_id: 'switch.sample_workstation',
+      state: 'on',
+      attributes: {},
+    },
+    'sensor.sample_workstation_power': {
+      entity_id: 'sensor.sample_workstation_power',
+      state: '128',
+      attributes: { unit_of_measurement: 'W' },
     },
     'binary_sensor.sample_entry_door': {
       entity_id: 'binary_sensor.sample_entry_door',
