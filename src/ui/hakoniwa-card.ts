@@ -190,6 +190,11 @@ export class HakoniwaCardElement extends LitElement {
       this._config = parsed;
       this._configError = null;
       this._loadError = null;
+      if (parsed.height?.trim() === '100%') {
+        this.style.setProperty('--_host-height', '100%');
+      } else {
+        this.style.removeProperty('--_host-height');
+      }
       this.rebuildWatchedEntities(parsed);
 
       if (!this.engine) {
@@ -600,7 +605,11 @@ export class HakoniwaCardElement extends LitElement {
     this._toast = { text, entityId, isError, open: true };
     this.toastTimer = window.setTimeout(() => {
       this.toastTimer = null;
-      this._toast = { ...this._toast, open: false };
+      const toastEl = this.renderRoot.querySelector<HTMLElement>('.toast');
+      if (toastEl && this.shadowRoot?.activeElement && toastEl.contains(this.shadowRoot.activeElement)) {
+        (this.shadowRoot.activeElement as HTMLElement).blur();
+      }
+      this._toast = { text: '', entityId: undefined, isError: false, open: false };
     }, TOAST_DURATION_MS);
   }
 
@@ -754,7 +763,7 @@ export class HakoniwaCardElement extends LitElement {
                   <div>
                     <div class="env-col-label">
                       <span class="status-dot" data-tone="active"></span>
-                      <span>室内</span>
+                      <span>住户</span>
                     </div>
                     <div class="env-col-value">${envSummary.presenceText ?? '—'}</div>
                     <div class="env-col-sub">${overview.summaryText}</div>
@@ -1006,19 +1015,24 @@ export class HakoniwaCardElement extends LitElement {
             aria-live="polite"
             data-open=${this._toast.open ? 'true' : 'false'}
             data-error=${this._toast.isError ? 'true' : 'false'}
+            ?inert=${!this._toast.open}
           >
-            <span>${this._toast.text}</span>
-            ${this._toast.entityId
+            ${this._toast.open
               ? html`
-                  <button
-                    type="button"
-                    class="toast-link"
-                    @click=${() => {
-                      if (this._toast.entityId) this.dispatchMoreInfo(this._toast.entityId);
-                    }}
-                  >
-                    详情
-                  </button>
+                  <span>${this._toast.text}</span>
+                  ${this._toast.entityId
+                    ? html`
+                        <button
+                          type="button"
+                          class="toast-link"
+                          @click=${() => {
+                            if (this._toast.entityId) this.dispatchMoreInfo(this._toast.entityId);
+                          }}
+                        >
+                          详情
+                        </button>
+                      `
+                    : nothing}
                 `
               : nothing}
           </div>

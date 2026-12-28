@@ -7,6 +7,7 @@ export const hakoniwaCardStyles = css`
     :host {
       display: block;
       width: 100%;
+      height: var(--_host-height, auto);
       container-type: inline-size;
       font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
         'Hiragino Sans GB', 'Noto Sans SC', system-ui, sans-serif;
@@ -99,6 +100,7 @@ export const hakoniwaCardStyles = css`
       display: block;
       position: relative;
       width: 100%;
+      height: 100%;
       overflow: hidden;
       border-radius: var(--ha-card-border-radius, 12px);
       border: var(--ha-card-border-width, 1px) solid
@@ -424,7 +426,7 @@ export const hakoniwaCardStyles = css`
     .control-dock {
       position: absolute;
       left: 50%;
-      bottom: 18px;
+      bottom: calc(18px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%);
       display: inline-flex;
       align-items: center;
@@ -499,7 +501,7 @@ export const hakoniwaCardStyles = css`
     .toast {
       position: absolute;
       left: 50%;
-      bottom: 68px;
+      bottom: calc(68px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%) translateY(6px);
       display: inline-flex;
       align-items: center;
@@ -945,7 +947,7 @@ export const hakoniwaCardStyles = css`
       }
 
       .control-dock {
-        bottom: 14px;
+        bottom: calc(14px + env(safe-area-inset-bottom, 0px));
         height: 38px;
         padding: 0 10px;
       }
@@ -963,9 +965,9 @@ export const hakoniwaCardStyles = css`
         top: auto;
         left: 12px;
         right: 12px;
-        bottom: 62px;
+        bottom: calc(62px + env(safe-area-inset-bottom, 0px));
         width: auto;
-        max-height: 58%;
+        max-height: 54%;
         transform: translateY(8px) scale(0.99);
       }
 
@@ -974,7 +976,7 @@ export const hakoniwaCardStyles = css`
       }
 
       .toast {
-        bottom: 62px;
+        bottom: calc(62px + env(safe-area-inset-bottom, 0px));
         font-size: 12px;
         padding: 6px 12px;
       }

@@ -153,7 +153,7 @@ export function computeSunLighting(
       hemiIntensity: lerp(0.68, 0.78, t),
       envIntensity: lerp(0.32, 0.42, t),
       backgroundColor: lerpHexColor(0xd9d1c2, 0xe2dbd0, t),
-      indoorLightBoost: 0.65,
+      indoorLightBoost: 1.25,
     };
   }
 
@@ -171,7 +171,7 @@ export function computeSunLighting(
       hemiIntensity: lerp(0.42, 0.68, t),
       envIntensity: lerp(0.22, 0.32, t),
       backgroundColor: lerpHexColor(0xc2b0a0, 0xd9d1c2, t),
-      indoorLightBoost: lerp(1.25, 0.65, t),
+      indoorLightBoost: lerp(1.5, 1.25, t),
     };
   }
 
@@ -195,7 +195,7 @@ export function computeSunLighting(
       hemiIntensity: lerp(0.24, 0.42, t),
       envIntensity: lerp(0.12, 0.22, t),
       backgroundColor: lerpHexColor(0x22201d, 0xc2b0a0, t),
-      indoorLightBoost: lerp(1.65, 1.25, t),
+      indoorLightBoost: lerp(1.85, 1.5, t),
     };
   }
 
@@ -211,6 +211,6 @@ export function computeSunLighting(
     hemiIntensity: 0.24,
     envIntensity: 0.12,
     backgroundColor: 0x22201d,
-    indoorLightBoost: 1.65,
+    indoorLightBoost: 1.85,
   };
 }
