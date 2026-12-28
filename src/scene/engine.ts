@@ -10,6 +10,7 @@ import {
 } from '../state/entity-state.ts';
 import {
   DEFAULT_CUTAWAY_HEIGHT,
+  computeOrthoHalfHeight,
   evaluateCutawayStates,
   inferWallOutwardNormal,
   stepWallOpenness,
@@ -111,6 +112,7 @@ function cloneMaterialWithClipping(
   clipPlane: THREE.Plane | null,
   trackedMaterials: Set<THREE.Material>,
 ): THREE.Material {
+  trackedMaterials.add(mat);
   const cloned = mat.clone();
   if (clipPlane) {
     cloned.clippingPlanes = [clipPlane];
@@ -118,6 +120,123 @@ function cloneMaterialWithClipping(
   }
   trackedMaterials.add(cloned);
   return cloned;
+}
+
+/**
+ * Converts a Home Assistant `[r, g, b]` (0–255 sRGB) triple into a Three.js linear working-space Color.
+ */
+export function haRgbToLinearColor(rgb: readonly [number, number, number]): THREE.Color {
+  return new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+}
+
+function isObjectVisibleInHierarchy(obj: THREE.Object3D): boolean {
+  let cursor: THREE.Object3D | null = obj;
+  while (cursor) {
+    if (!cursor.visible) return false;
+    cursor = cursor.parent;
+  }
+  return true;
+}
+
+/**
+ * Resolves the clicked/hovered binding from nearest-first raycast intersections across all visible
+ * model geometry: skips invisible or plane-clipped hits, passes through unbound transparent panes
+ * (such as window glass), and stops at the first opaque unbound occluder.
+ */
+export function resolvePickedBinding(
+  hits: readonly THREE.Intersection[],
+  meshToBindingId: ReadonlyMap<THREE.Object3D, string>,
+): string | null {
+  for (const hit of hits) {
+    if (!isObjectVisibleInHierarchy(hit.object)) continue;
+    const mesh = hit.object as THREE.Mesh;
+    const mat = Array.isArray(mesh.material)
+      ? (mesh.material[hit.face?.materialIndex ?? 0] ?? mesh.material[0])
+      : mesh.material;
+
+    if (mat?.clippingPlanes && mat.clippingPlanes.length > 0) {
+      const clipped = mat.clippingPlanes.some((plane) => plane.distanceToPoint(hit.point) < -0.005);
+      if (clipped) continue;
+    }
+
+    const bindingId = meshToBindingId.get(mesh);
+    if (bindingId) return bindingId;
+
+    const isOpaque = !mat || !mat.transparent || mat.opacity >= 0.95;
+    if (isOpaque) return null;
+  }
+  return null;
+}
+
+interface ClosableBitmapSource {
+  close: () => void;
+}
+
+function isClosableImageBitmap(value: unknown): value is ClosableBitmapSource {
+  if (typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap) {
+    return true;
+  }
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'close' in value &&
+    typeof (value as { close?: unknown }).close === 'function' &&
+    'width' in value &&
+    'height' in value
+  );
+}
+
+/**
+ * Disposes all unique geometries, materials, textures (excluding any shared scene environment
+ * texture), and ImageBitmap texture sources owned by a loaded model tree.
+ */
+export function disposeObjectResources(
+  root: THREE.Object3D | null,
+  extraGeometries: Iterable<THREE.BufferGeometry> = [],
+  extraMaterials: Iterable<THREE.Material> = [],
+  excludedTexture: THREE.Texture | null = null,
+): void {
+  const geometries = new Set<THREE.BufferGeometry>(extraGeometries);
+  const materials = new Set<THREE.Material>(extraMaterials);
+  const textures = new Set<THREE.Texture>();
+  const bitmaps = new Set<ClosableBitmapSource>();
+
+  if (root) {
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        geometries.add(obj.geometry);
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m) materials.add(m);
+        }
+      }
+    });
+  }
+
+  for (const mat of materials) {
+    for (const val of Object.values(mat)) {
+      if (val instanceof THREE.Texture && val !== excludedTexture) {
+        textures.add(val);
+      }
+    }
+  }
+
+  for (const tex of textures) {
+    const data: unknown = tex.source?.data;
+    if (isClosableImageBitmap(data)) {
+      bitmaps.add(data);
+    }
+    tex.dispose();
+  }
+  for (const bmp of bitmaps) {
+    bmp.close();
+  }
+  for (const geo of geometries) {
+    geo.dispose();
+  }
+  for (const mat of materials) {
+    mat.dispose();
+  }
 }
 
 export class HakoniwaSceneEngine {
@@ -153,12 +272,13 @@ export class HakoniwaSceneEngine {
   private modelGroup: THREE.Group | null = null;
   private dioramaRadius = 3.6;
   private dioramaCenter = new THREE.Vector3(0, 0.75, 0);
-  private orthoHalfHeight = 3.4;
+  private modelFootprint = { width: 5.4, depth: 4.4 };
 
   private cutawayWalls: CutawayWallRig[] = [];
   private cutawayActive = false;
   private boundRigs = new Map<string, BoundNodeRig>();
   private meshToBindingId = new Map<THREE.Object3D, string>();
+  private pickableMeshes: THREE.Mesh[] = [];
   private latestStates: EntityStateMap = {};
 
   private hoveredBindingId: string | null = null;
@@ -295,6 +415,7 @@ export class HakoniwaSceneEngine {
 
     const gltf = await this.loader.loadAsync(config.model);
     if (this.disposed || token !== this.loadSeq) {
+      disposeObjectResources(gltf.scene, [], [], this.envRenderTarget.texture);
       throw new Error('Diorama load superseded or engine disposed');
     }
 
@@ -317,7 +438,10 @@ export class HakoniwaSceneEngine {
     const center = bounds.getCenter(new THREE.Vector3());
     this.dioramaCenter.set(center.x, Math.max(0.55, size.y * 0.34), center.z);
     this.dioramaRadius = Math.max(1.8, Math.hypot(size.x, size.z) * 0.5);
-    this.orthoHalfHeight = Math.max(size.x, size.z) * 0.64;
+    this.modelFootprint = {
+      width: Math.max(1.0, size.x),
+      depth: Math.max(1.0, size.z),
+    };
 
     gltf.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
@@ -335,11 +459,18 @@ export class HakoniwaSceneEngine {
     this.setupCutawayWalls(gltf.scene, center);
     const { boundNodeIds, missingBindingObjects } = this.setupDeviceBindings(gltf.scene, config.bindings);
 
+    this.pickableMeshes = [];
+    gltf.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !obj.userData.hakoniwaInternal) {
+        this.pickableMeshes.push(obj);
+      }
+    });
+
+    this.updateOrthographicFrustum();
     this.resetView(false);
     this.updateStates(this.latestStates);
     this.updateCutaways(0, true);
     this.updateDoorAnimations(0, true);
-    this.updateOrthographicFrustum();
     this.invalidateShadows();
     this.renderFrame();
 
@@ -650,7 +781,7 @@ export class HakoniwaSceneEngine {
       const brightnessScale = state.on ? (state.brightnessPercent ?? 100) / 100 : 0;
       const resolvedColor =
         state.rgbColor !== null
-          ? new THREE.Color(state.rgbColor[0] / 255, state.rgbColor[1] / 255, state.rgbColor[2] / 255)
+          ? haRgbToLinearColor(state.rgbColor)
           : state.colorTempKelvin !== null
             ? new THREE.Color(kelvinToHex(state.colorTempKelvin))
             : null;
@@ -928,7 +1059,7 @@ export class HakoniwaSceneEngine {
 
   private updateOrthographicFrustum(): void {
     const aspect = Math.max(0.2, this.lastWidth / Math.max(1, this.lastHeight));
-    const h = this.orthoHalfHeight;
+    const h = computeOrthoHalfHeight(this.modelFootprint.width, this.modelFootprint.depth, aspect);
     this.orthoCamera.left = -h * aspect;
     this.orthoCamera.right = h * aspect;
     this.orthoCamera.top = h;
@@ -1010,31 +1141,16 @@ export class HakoniwaSceneEngine {
   }
 
   private pickBindingAtEvent(ev: PointerEvent): string | null {
-    if (this.boundRigs.size === 0) return null;
+    if (this.boundRigs.size === 0 || this.pickableMeshes.length === 0) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
     this.pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
     this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
 
-    const pickTargets: THREE.Object3D[] = [];
-    for (const rig of this.boundRigs.values()) {
-      pickTargets.push(...rig.meshes);
-    }
-
     this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
-    const hits = this.raycaster.intersectObjects(pickTargets, false);
-
-    for (const hit of hits) {
-      const bindingId = this.meshToBindingId.get(hit.object);
-      if (!bindingId) continue;
-      const rig = this.boundRigs.get(bindingId);
-      if (rig?.parentWall && hit.point.y > rig.parentWall.clipPlane.constant + 0.01) {
-        continue;
-      }
-      return bindingId;
-    }
-    return null;
+    const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+    return resolvePickedBinding(hits, this.meshToBindingId);
   }
 
   private applyHoverHighlight(nextId: string | null): void {
@@ -1116,24 +1232,20 @@ export class HakoniwaSceneEngine {
     this.cutawayWalls = [];
     this.boundRigs.clear();
     this.meshToBindingId.clear();
+    this.pickableMeshes = [];
     this.hoveredBindingId = null;
 
+    disposeObjectResources(
+      this.modelGroup,
+      this.disposableGeometries,
+      this.disposableMaterials,
+      this.envRenderTarget.texture,
+    );
     if (this.modelGroup) {
-      this.modelGroup.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const m of mats) {
-            m?.dispose();
-          }
-        }
-      });
       this.scene.remove(this.modelGroup);
       this.modelGroup = null;
     }
 
-    for (const geo of this.disposableGeometries) geo.dispose();
-    for (const mat of this.disposableMaterials) mat.dispose();
     this.disposableGeometries.clear();
     this.disposableMaterials.clear();
   }

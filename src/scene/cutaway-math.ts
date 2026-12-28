@@ -126,3 +126,19 @@ export function stepWallOpenness(
   }
   return next;
 }
+
+/**
+ * Computes the orthographic camera half-height that fits both model width and depth
+ * inside a viewport of `viewportAspect = width / height` with uniform padding.
+ */
+export function computeOrthoHalfHeight(
+  modelWidth: number,
+  modelDepth: number,
+  viewportAspect: number,
+  padding = 1.28,
+): number {
+  const safeAspect = Math.max(0.2, viewportAspect);
+  const halfDepth = Math.max(0.5, modelDepth * 0.5);
+  const halfHeightForWidth = Math.max(0.5, modelWidth * 0.5) / safeAspect;
+  return Math.max(halfDepth, halfHeightForWidth) * padding;
+}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_CUTAWAY_HEIGHT,
+  computeOrthoHalfHeight,
   evaluateCutawayStates,
   inferWallOutwardNormal,
   stepWallOpenness,
@@ -66,4 +67,21 @@ test('stepWallOpenness settles crisply within ~150ms and snaps cleanly to target
   assert.ok(openness < 0.05, `Expected crisp settle (< 0.05) within 167ms, got ${openness}`);
   const final = stepWallOpenness(0.001, 0, 1 / 60);
   assert.equal(final, 0);
+});
+
+test('computeOrthoHalfHeight fits both width and depth across landscape and portrait viewports', () => {
+  const modelWidth = 5.4;
+  const modelDepth = 4.4;
+
+  // Portrait 1:2 container: horizontal span (2 * halfHeight * aspect) must fully contain modelWidth
+  const portraitHalfH = computeOrthoHalfHeight(modelWidth, modelDepth, 0.5);
+  const portraitVisibleWidth = portraitHalfH * 2 * 0.5;
+  const portraitVisibleDepth = portraitHalfH * 2;
+  assert.ok(portraitVisibleWidth > modelWidth, `Expected width ${portraitVisibleWidth} > ${modelWidth}`);
+  assert.ok(portraitVisibleDepth > modelDepth, `Expected depth ${portraitVisibleDepth} > ${modelDepth}`);
+
+  // Landscape 16:10 container: vertical span must fit modelDepth and horizontal span must fit modelWidth
+  const landscapeHalfH = computeOrthoHalfHeight(modelWidth, modelDepth, 1.6);
+  assert.ok(landscapeHalfH * 2 > modelDepth);
+  assert.ok(landscapeHalfH * 2 * 1.6 > modelWidth);
 });
