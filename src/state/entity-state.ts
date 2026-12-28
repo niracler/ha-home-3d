@@ -940,7 +940,7 @@ function attributeMatchesExpected(key: string, actual: unknown, expected: unknow
           : key === 'volume_level'
             ? 0.03
             : key === 'temperature'
-              ? 0.5
+              ? 0.1
               : key === 'percentage' || key === 'humidity'
                 ? 2
                 : 0.01;

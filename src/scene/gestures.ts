@@ -32,6 +32,9 @@ export function shouldDelaySingleTapForDisambiguation(
   readOnly: boolean,
 ): boolean {
   if (readOnly || !binding) return false;
+  if (binding.tap_action === 'call-service') {
+    return true;
+  }
   if (binding.tap_action === 'animate' || binding.tap_action === 'more-info') {
     return false;
   }

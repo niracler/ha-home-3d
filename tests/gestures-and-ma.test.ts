@@ -31,15 +31,25 @@ test('shouldDelaySingleTapForDisambiguation delays only direct-power IoT taps in
       { id: 'pc', object: 'PC', entity: 'switch.pc', name: '主机', tap_action: 'animate' },
       { id: 'door', object: 'Door', entity: 'binary_sensor.door', name: '门' },
       { id: 'temp', object: 'Temp', entity: 'sensor.temp', name: '温度' },
+      {
+        id: 'door_action',
+        object: 'Door2',
+        entity: 'binary_sensor.door2',
+        name: '智能门锁',
+        tap_action: 'call-service',
+        service: 'script.unlock_entry',
+      },
     ],
   });
 
-  const [lamp, pc, door, temp] = diorama.bindings;
+  const [lamp, pc, door, temp, doorAction] = diorama.bindings;
   assert.equal(shouldDelaySingleTapForDisambiguation(lamp!, false), true);
   assert.equal(shouldDelaySingleTapForDisambiguation(lamp!, true), false);
   assert.equal(shouldDelaySingleTapForDisambiguation(pc!, false), false);
   assert.equal(shouldDelaySingleTapForDisambiguation(door!, false), false);
   assert.equal(shouldDelaySingleTapForDisambiguation(temp!, false), false);
+  assert.equal(shouldDelaySingleTapForDisambiguation(doorAction!, false), true);
+  assert.equal(shouldDelaySingleTapForDisambiguation(doorAction!, true), false);
   assert.equal(shouldDelaySingleTapForDisambiguation(null, false), false);
 });
 

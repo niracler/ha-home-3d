@@ -399,4 +399,13 @@ test('doesRealStateMatchOptimistic enforces patched attribute agreement and exac
     ),
     true,
   );
+  // A 0.5°C step (22 -> 22.5) must NOT treat stale 22 as confirmed
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'climate.living_ac', state: 'heat', attributes: { temperature: 22 } },
+      { entity_id: 'climate.living_ac', state: 'heat', attributes: { temperature: 22.5 } },
+      { exactState: true, patchedAttributes: { temperature: 22.5 } },
+    ),
+    false,
+  );
 });

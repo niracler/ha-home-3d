@@ -1079,6 +1079,11 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
     controls = html`<div class="inspector-row"><span class="telemetry-chip">${formatted.detail}</span></div>`;
   }
 
+  const showSharedQuickActions =
+    !readOnly &&
+    state.kind !== 'vacuum' &&
+    Boolean(binding.quick_actions && binding.quick_actions.length > 0);
+
   return html`
     <section
       class="inspector-sheet"
@@ -1108,6 +1113,23 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
 
       <div class="inspector-body">
         ${controls}
+        ${showSharedQuickActions && binding.quick_actions
+          ? html`
+              <div class="pill-rail" role="group" aria-label="快捷指令">
+                ${binding.quick_actions.map(
+                  (qa) => html`
+                    <button
+                      type="button"
+                      class="insp-pill"
+                      @click=${() => callbacks.onRunQuickAction(binding, qa)}
+                    >
+                      ${qa.label}
+                    </button>
+                  `,
+                )}
+              </div>
+            `
+          : nothing}
         ${renderNoteBlock(binding.note)}
       </div>
     </section>
