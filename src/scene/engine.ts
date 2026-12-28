@@ -1005,6 +1005,10 @@ export class HakoniwaSceneEngine {
     });
 
     this.updateOrthographicFrustum();
+    // Pre-position both cameras cleanly at overview so switching 3D <-> 2D never sweeps the
+    // orthographic camera upward from y=0 through furniture and sprites.
+    this.positionOrthographicCameraForRoom(null, false);
+    this.orthoControls.update(0);
     this.resetView(false);
     this.updateStates(this.latestStates);
     this.updateCutaways(0, true);
@@ -2295,14 +2299,14 @@ export class HakoniwaSceneEngine {
 
     if (mode === '2d') {
       this.hasCustom2DCamera = false;
-      this.positionOrthographicCameraForRoom(activeRoom, shouldAnimate);
-      if (!shouldAnimate) {
-        this.orthoControls.update(0);
-        this.updateCutaways(0, true);
-        this.invalidateShadows();
-        this.renderFrame();
-        return;
-      }
+      // Snap orthographic camera height to y=18 immediately when entering 2D mode so near-plane
+      // never slices through elevated sprites or wall caps mid-transition.
+      this.positionOrthographicCameraForRoom(activeRoom, false);
+      this.orthoControls.update(0);
+      this.updateCutaways(0, true);
+      this.invalidateShadows();
+      this.renderFrame();
+      return;
     } else {
       this.hasCustom3DCamera = false;
       this.positionPerspectiveCameraForRoom(activeRoom, shouldAnimate);
