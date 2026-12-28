@@ -642,6 +642,7 @@ export class HakoniwaSceneEngine {
   private roomRigs = new Map<string, RoomRig>();
   private boundRigs = new Map<string, BoundNodeRig>();
   private exhibitRigs = new Map<string, ExhibitNodeRig>();
+  private billboardSprites: Array<{ wrapper: THREE.Object3D; quad: THREE.Object3D }> = [];
   private meshToBindingId = new Map<THREE.Object3D, string>();
   private pickableMeshes: THREE.Mesh[] = [];
   private latestStates: EntityStateMap = {};
@@ -987,6 +988,7 @@ export class HakoniwaSceneEngine {
     const { roomIds, missingRoomObjects } = this.setupRooms(gltf.scene, config.rooms);
     const { boundNodeIds, missingBindingObjects } = this.setupDeviceBindings(gltf.scene, config.bindings);
     const { exhibitNodeIds, missingExhibitObjects } = this.setupExhibits(gltf.scene, config.exhibits);
+    this.setupBillboardSprites(gltf.scene);
 
     this.pickableMeshes = [];
     gltf.scene.traverse((obj) => {
@@ -1510,6 +1512,46 @@ export class HakoniwaSceneEngine {
     }
 
     return { exhibitNodeIds, missingExhibitObjects };
+  }
+
+  private setupBillboardSprites(sceneRoot: THREE.Object3D): void {
+    this.billboardSprites = [];
+    sceneRoot.traverse((obj) => {
+      if (obj.userData?.hakoniwaInternal) return;
+      const isSpriteNode =
+        obj.userData?.category === 'sprite' || obj.userData?.hakoniwa_billboard === true;
+      if (!isSpriteNode) return;
+
+      const quad =
+        obj instanceof THREE.Mesh
+          ? obj
+          : obj.children.find((child) => !child.userData?.hakoniwaInternal) ?? null;
+      if (!quad) return;
+
+      quad.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const mat of mats) {
+            if (mat) mat.side = THREE.DoubleSide;
+          }
+        }
+      });
+
+      this.billboardSprites.push({ wrapper: obj, quad });
+    });
+  }
+
+  private updateBillboardSprites(): void {
+    if (this.billboardSprites.length === 0) return;
+    for (const { wrapper, quad } of this.billboardSprites) {
+      const ancestor = wrapper.parent;
+      if (ancestor) {
+        ancestor.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
+        quad.quaternion.copy(this.tmpParentQuat);
+      } else {
+        quad.quaternion.copy(this.activeCamera.quaternion);
+      }
+    }
   }
 
   updateStates(states: EntityStateMap): void {
@@ -3004,6 +3046,7 @@ export class HakoniwaSceneEngine {
 
   private renderFrame(): void {
     if (this.disposed || this.lastWidth <= 0 || this.lastHeight <= 0) return;
+    this.updateBillboardSprites();
     this.renderer.render(this.scene, this.activeCamera);
     if (this.callbacks.onFrameRendered) {
       this.callbacks.onFrameRendered(this.getBindingMarkers());
@@ -3522,6 +3565,7 @@ export class HakoniwaSceneEngine {
     this.focusedTargetId = null;
     this.boundRigs.clear();
     this.exhibitRigs.clear();
+    this.billboardSprites = [];
     this.meshToBindingId.clear();
     this.pickableMeshes = [];
     this.lastShadowSunPos.set(Number.NaN, Number.NaN, Number.NaN);
