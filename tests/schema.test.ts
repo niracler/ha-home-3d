@@ -33,6 +33,7 @@ test('parseDioramaConfig accepts minimal config and applies defaults', () => {
     north_angle: 0,
     rooms: [],
     bindings: [],
+    exhibits: [],
   });
 });
 
@@ -77,6 +78,20 @@ test('parseCardConfig separates host metadata from nested Diorama config', () =>
           room: 'study',
           telemetry_entities: ['sensor.pc_cpu'],
           confirm_control: true,
+          tap_action: 'animate',
+          interaction: 'pulse',
+          note: '主力工作站',
+        },
+      ],
+      exhibits: [
+        {
+          id: 'shark_plush',
+          object: 'Plush_Shark',
+          name: '大鲨鱼',
+          room: 'bedroom',
+          brand: 'IKEA',
+          note: '陪睡担当',
+          interaction: 'shark_wiggle',
         },
       ],
     },
@@ -84,10 +99,13 @@ test('parseCardConfig separates host metadata from nested Diorama config', () =>
 
   assert.equal(parsed.default_mode, '3d');
   assert.equal(parsed.theme_mode, 'auto');
+  assert.equal(parsed.read_only, false);
   assert.equal(parsed.diorama.north_angle, 180);
   assert.equal(parsed.diorama.rooms.length, 2);
   assert.equal(parsed.diorama.bindings.length, 2);
+  assert.equal(parsed.diorama.exhibits.length, 1);
   assert.equal(parsed.diorama.bindings[0]?.room, 'bedroom');
+  assert.equal(parsed.diorama.exhibits[0]?.interaction, 'shark_wiggle');
 });
 
 test('parseCardConfig rejects unknown keys, invalid entity IDs, duplicate binding IDs, and malformed actions', () => {
@@ -201,6 +219,29 @@ test('parseCardConfig rejects unknown keys, invalid entity IDs, duplicate bindin
       }),
     ['bindings', 0, 'service'],
     /"service" is only allowed/,
+  );
+
+  expectZodIssue(
+    () =>
+      parseDioramaConfig({
+        model: '/local/home.glb',
+        rooms: [{ id: 'living', name: '客厅', object: 'Room_Living' }],
+        bindings: [{ id: 'shared_id', object: 'Lamp', entity: 'light.a', name: 'Lamp' }],
+        exhibits: [{ id: 'shared_id', object: 'Shark', name: 'Shark', room: 'living' }],
+      }),
+    ['exhibits', 0, 'id'],
+    /Duplicate interactive id "shared_id"/,
+  );
+
+  expectZodIssue(
+    () =>
+      parseDioramaConfig({
+        model: '/local/home.glb',
+        rooms: [{ id: 'living', name: '客厅', object: 'Room_Living' }],
+        exhibits: [{ id: 'shark', object: 'Shark', name: 'Shark', room: 'missing_room' }],
+      }),
+    ['exhibits', 0, 'room'],
+    /Unknown room id "missing_room"/,
   );
 });
 

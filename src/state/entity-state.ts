@@ -1,7 +1,9 @@
 import type { HassEntityState } from 'home-assistant-js-websocket';
 import type { DeviceBindingConfig } from '../schema/diorama.ts';
 
-export type EntityStateSnapshot = Pick<HassEntityState, 'entity_id' | 'state' | 'attributes'>;
+export type EntityStateSnapshot = Pick<HassEntityState, 'entity_id' | 'state' | 'attributes'> & {
+  last_changed?: string;
+};
 export type EntityStateMap = Readonly<Record<string, EntityStateSnapshot | undefined>>;
 
 export type EntityAvailability = 'available' | 'unavailable' | 'unknown' | 'missing';
@@ -50,6 +52,11 @@ export type BindingState =
       brightnessPercent: number | null;
       colorTempKelvin: number | null;
       rgbColor: readonly [number, number, number] | null;
+      supportsBrightness: boolean;
+      supportsColorTemp: boolean;
+      supportsRgb: boolean;
+      minColorTempKelvin: number;
+      maxColorTempKelvin: number;
     })
   | (BindingStateBase & {
       kind: 'climate';
@@ -58,11 +65,21 @@ export type BindingState =
       hvacAction: HvacVisualAction;
       targetTemperature: TemperatureValue | null;
       currentTemperature: TemperatureValue | null;
+      hvacModes: string[];
+      fanModes: string[];
+      fanMode: string | null;
+      minTemp: number;
+      maxTemp: number;
+      tempStep: number;
     })
   | (BindingStateBase & {
       kind: 'fan';
       availability: 'available';
       percentage: number | null;
+      presetModes: string[];
+      presetMode: string | null;
+      oscillating: boolean | null;
+      supportsOscillate: boolean;
     })
   | (BindingStateBase & {
       kind: 'humidifier';
@@ -70,17 +87,29 @@ export type BindingState =
       action: HumidifierAction;
       targetHumidity: number | null;
       currentHumidity: number | null;
+      minHumidity: number;
+      maxHumidity: number;
+      availableModes: string[];
+      mode: string | null;
+      deviceClass: string | null;
     })
   | (BindingStateBase & {
       kind: 'media_player';
       availability: 'available';
       playbackState: MediaPlaybackState;
+      mediaTitle: string | null;
+      mediaArtist: string | null;
+      entityPicture: string | null;
+      volumePercent: number | null;
+      sourceList: string[];
+      source: string | null;
     })
   | (BindingStateBase & {
       kind: 'vacuum';
       availability: 'available';
       vacuumState: VacuumState;
       charging: boolean;
+      batteryPercent: number | null;
     })
   | (BindingStateBase & {
       kind: 'cover';
@@ -127,6 +156,10 @@ export type BindingAction =
       serviceData?: Record<string, unknown>;
       intent: 'turn_on' | 'turn_off' | 'custom';
       confirm: boolean;
+    }
+  | {
+      kind: 'animate';
+      entityId: string;
     }
   | {
       kind: 'more-info';
@@ -354,6 +387,19 @@ export function describeBindingState(
             ? Math.round(1_000_000 / miredAttr)
             : null;
       const rgbColor = on ? parseRgbColor(attrs.rgb_color) : null;
+      const rawModes = Array.isArray(attrs.supported_color_modes)
+        ? attrs.supported_color_modes
+            .filter((m): m is string => typeof m === 'string')
+            .map((m) => m.trim().toLowerCase())
+        : [];
+      const supportsRgb = rawModes.some((m) => m === 'rgb' || m === 'rgbw' || m === 'rgbww' || m === 'hs' || m === 'xy');
+      const supportsColorTemp = rawModes.includes('color_temp') || attrs.min_color_temp_kelvin !== undefined || attrs.max_color_temp_kelvin !== undefined;
+      const supportsBrightness =
+        rawModes.length === 0
+          ? attrs.brightness !== undefined
+          : rawModes.some((m) => m !== 'onoff' && m !== 'unknown');
+      const minColorTempKelvin = Math.round(parseNumericValue(attrs.min_color_temp_kelvin) ?? 2200);
+      const maxColorTempKelvin = Math.round(parseNumericValue(attrs.max_color_temp_kelvin) ?? 6500);
 
       return {
         kind: 'light',
@@ -365,6 +411,11 @@ export function describeBindingState(
         brightnessPercent,
         colorTempKelvin,
         rgbColor,
+        supportsBrightness,
+        supportsColorTemp,
+        supportsRgb,
+        minColorTempKelvin: Math.min(minColorTempKelvin, maxColorTempKelvin - 100),
+        maxColorTempKelvin: Math.max(maxColorTempKelvin, minColorTempKelvin + 100),
         telemetry,
       };
     }
@@ -373,6 +424,16 @@ export function describeBindingState(
       const unit = resolveEntityUnit(entity) ?? '°C';
       const targetTemperature = parseTemperature(attrs.temperature, unit);
       const currentTemperature = parseTemperature(attrs.current_temperature, unit);
+      const hvacModes = Array.isArray(attrs.hvac_modes)
+        ? attrs.hvac_modes.filter((m): m is string => typeof m === 'string').map((m) => m.trim().toLowerCase())
+        : [];
+      const fanModes = Array.isArray(attrs.fan_modes)
+        ? attrs.fan_modes.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : [];
+      const fanMode = typeof attrs.fan_mode === 'string' && attrs.fan_mode.trim() ? attrs.fan_mode.trim() : null;
+      const minTemp = parseNumericValue(attrs.min_temp) ?? 16;
+      const maxTemp = parseNumericValue(attrs.max_temp) ?? 30;
+      const tempStep = parseNumericValue(attrs.target_temp_step) ?? 1;
 
       if (stateLower === 'off') {
         return {
@@ -386,6 +447,12 @@ export function describeBindingState(
           hvacAction: 'off',
           targetTemperature,
           currentTemperature,
+          hvacModes,
+          fanModes,
+          fanMode,
+          minTemp,
+          maxTemp,
+          tempStep,
           telemetry,
         };
       }
@@ -422,6 +489,12 @@ export function describeBindingState(
         hvacAction,
         targetTemperature,
         currentTemperature,
+        hvacModes,
+        fanModes,
+        fanMode,
+        minTemp,
+        maxTemp,
+        tempStep,
         telemetry,
       };
     }
@@ -429,6 +502,16 @@ export function describeBindingState(
     case 'fan': {
       const on = stateLower === 'on';
       const pct = on ? parseNumericValue(attrs.percentage) : null;
+      const presetModes = Array.isArray(attrs.preset_modes)
+        ? attrs.preset_modes.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : [];
+      const presetMode =
+        typeof attrs.preset_mode === 'string' && attrs.preset_mode.trim() ? attrs.preset_mode.trim() : null;
+      const features = parseNumericValue(attrs.supported_features);
+      const supportsOscillate =
+        attrs.oscillating !== undefined || (features !== null && (Math.trunc(features) & 2) !== 0);
+      const oscillating = typeof attrs.oscillating === 'boolean' ? attrs.oscillating : null;
+
       return {
         kind: 'fan',
         entityId: binding.entity,
@@ -437,6 +520,10 @@ export function describeBindingState(
         on,
         active: on,
         percentage: pct !== null ? Math.round(pct) : null,
+        presetModes,
+        presetMode,
+        oscillating,
+        supportsOscillate,
         telemetry,
       };
     }
@@ -448,6 +535,14 @@ export function describeBindingState(
         rawAction === 'humidifying' || rawAction === 'drying' || rawAction === 'idle' ? rawAction : 'unknown';
       const targetHumidity = parseNumericValue(attrs.humidity);
       const currentHumidity = parseNumericValue(attrs.current_humidity);
+      const minHumidity = Math.round(parseNumericValue(attrs.min_humidity) ?? 30);
+      const maxHumidity = Math.round(parseNumericValue(attrs.max_humidity) ?? 80);
+      const availableModes = Array.isArray(attrs.available_modes)
+        ? attrs.available_modes.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : [];
+      const mode = typeof attrs.mode === 'string' && attrs.mode.trim() ? attrs.mode.trim() : null;
+      const deviceClass =
+        typeof attrs.device_class === 'string' && attrs.device_class.trim() ? attrs.device_class.trim() : null;
       const active = on && action !== 'idle';
 
       return {
@@ -460,6 +555,11 @@ export function describeBindingState(
         action,
         targetHumidity: targetHumidity !== null ? Math.round(targetHumidity) : null,
         currentHumidity: currentHumidity !== null ? Math.round(currentHumidity) : null,
+        minHumidity,
+        maxHumidity,
+        availableModes,
+        mode,
+        deviceClass,
         telemetry,
       };
     }
@@ -478,6 +578,18 @@ export function describeBindingState(
             : 'unknown';
       const on = stateLower !== 'off' && stateLower !== 'standby';
       const active = stateLower === 'playing' || stateLower === 'buffering' || stateLower === 'on';
+      const mediaTitle =
+        typeof attrs.media_title === 'string' && attrs.media_title.trim() ? attrs.media_title.trim() : null;
+      const mediaArtist =
+        typeof attrs.media_artist === 'string' && attrs.media_artist.trim() ? attrs.media_artist.trim() : null;
+      const entityPicture =
+        typeof attrs.entity_picture === 'string' && attrs.entity_picture.trim() ? attrs.entity_picture.trim() : null;
+      const volRaw = parseNumericValue(attrs.volume_level);
+      const volumePercent = volRaw !== null ? Math.max(0, Math.min(100, Math.round(volRaw * 100))) : null;
+      const sourceList = Array.isArray(attrs.source_list)
+        ? attrs.source_list.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : [];
+      const source = typeof attrs.source === 'string' && attrs.source.trim() ? attrs.source.trim() : null;
 
       return {
         kind: 'media_player',
@@ -487,6 +599,12 @@ export function describeBindingState(
         on,
         active,
         playbackState,
+        mediaTitle,
+        mediaArtist,
+        entityPicture,
+        volumePercent,
+        sourceList,
+        source,
         telemetry,
       };
     }
@@ -505,6 +623,8 @@ export function describeBindingState(
       const charging = vacuumState === 'docked' && (attrs.charging === true || statusText.includes('charg'));
       const on = vacuumState === 'cleaning' || vacuumState === 'returning' || vacuumState === 'paused' || vacuumState === 'error';
       const active = vacuumState === 'cleaning' || vacuumState === 'returning' || vacuumState === 'error';
+      const batteryRaw = parseNumericValue(attrs.battery ?? attrs.battery_level);
+      const batteryPercent = batteryRaw !== null ? Math.max(0, Math.min(100, Math.round(batteryRaw))) : null;
 
       return {
         kind: 'vacuum',
@@ -515,6 +635,7 @@ export function describeBindingState(
         active,
         vacuumState,
         charging,
+        batteryPercent,
         telemetry,
       };
     }
@@ -628,6 +749,13 @@ export function resolveBindingAction(
   const entity = states?.[binding.entity];
   const supportsDefaultPower = POWER_DOMAINS.has(domain) || domain === 'climate';
   const tapAction = binding.tap_action ?? (supportsDefaultPower ? 'toggle' : 'more-info');
+
+  if (tapAction === 'animate') {
+    return {
+      kind: 'animate',
+      entityId: binding.entity,
+    };
+  }
 
   if (tapAction === 'more-info') {
     return {

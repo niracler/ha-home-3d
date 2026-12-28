@@ -5,9 +5,13 @@ import { describeBindingState, resolveBindingAction } from '../src/state/entity-
 import { computeSunLighting } from '../src/scene/lighting.ts';
 import {
   formatActionFeedback,
+  formatAnimateBubble,
   formatBindingStatus,
   formatConfirmPrompt,
   formatEnvironmentSummary,
+  formatHumidifierModeLabel,
+  formatHvacModeLabel,
+  formatRelativeChanged,
   groupBindingsByRoom,
   isNightSurface,
   summarizeLiveBindings,
@@ -114,14 +118,28 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
   );
 
   const workstation = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'workstation')!;
-  const action = resolveBindingAction(workstation, createSampleStudioStates('day'));
-  assert.equal(action.kind, 'call-service');
-  assert.equal(action.confirm, true);
+  const dayStates = createSampleStudioStates('day');
+  const animateAction = resolveBindingAction(workstation, dayStates);
+  assert.equal(animateAction.kind, 'animate');
+  assert.equal(
+    formatAnimateBubble(workstation, describeBindingState(workstation, dayStates)),
+    '电脑工位插座 · 128 W',
+  );
 
-  const prompt = formatConfirmPrompt(workstation.name, action);
+  const toggleAction = resolveBindingAction({ ...workstation, tap_action: 'toggle' }, dayStates);
+  assert.equal(toggleAction.kind, 'call-service');
+  assert.equal(toggleAction.confirm, true);
+
+  const prompt = formatConfirmPrompt(workstation.name, toggleAction);
   assert.equal(prompt.heading, '关闭「电脑工位插座」？');
   assert.equal(prompt.confirmLabel, '确认关闭');
-  assert.equal(formatActionFeedback(workstation.name, action), '电脑工位插座 · 已关闭');
+  assert.equal(formatActionFeedback(workstation.name, toggleAction), '电脑工位插座 · 已关闭');
+  assert.equal(formatHvacModeLabel('fan_only'), '送风');
+  assert.equal(formatHumidifierModeLabel('sleep'), '睡眠');
+  assert.equal(
+    formatRelativeChanged('2026-12-28T10:00:00Z', Date.parse('2026-12-28T10:05:30Z')),
+    '5 分钟前',
+  );
 });
 
 test('groupBindingsByRoom groups devices by configured room order and falls back cleanly when ungrouped', () => {

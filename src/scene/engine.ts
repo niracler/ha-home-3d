@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import CameraControls from 'camera-controls';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { DeviceBindingConfig, DioramaConfig, RoomConfig } from '../schema/diorama.ts';
+import type {
+  DeviceBindingConfig,
+  DioramaConfig,
+  ExhibitConfig,
+  RoomConfig,
+} from '../schema/diorama.ts';
 import {
   describeBindingState,
   type BindingState,
@@ -19,6 +24,19 @@ import {
   type ViewportMode,
 } from './cutaway-math.ts';
 import {
+  SINGLE_TAP_DISAMBIGUATION_MS,
+  isDoubleTapMatch,
+  shouldDelaySingleTapForDisambiguation,
+  type TapRecord,
+} from './gestures.ts';
+import {
+  InteractionEffectManager,
+  createFeatheredAirflowTexture,
+  createMusicNoteTexture,
+  createSoftMistRingTexture,
+  type TriggerInteractionResult,
+} from './interactions.ts';
+import {
   computeSunLighting,
   kelvinToHex,
   type SunLightingPlan,
@@ -34,10 +52,20 @@ export interface ProjectedBindingMarker {
   visible: boolean;
 }
 
+export interface InteractiveTargetRef {
+  kind: 'binding' | 'exhibit';
+  id: string;
+}
+
 export interface SceneEngineCallbacks {
   onSelectBinding?: (bindingId: string, state: BindingState) => void;
+  onSelectExhibit?: (exhibitId: string, result: TriggerInteractionResult) => void;
+  onInspectBinding?: (bindingId: string, state: BindingState) => void;
   onLongPressBinding?: (bindingId: string, state: BindingState) => void;
   onHoverBinding?: (bindingId: string | null) => void;
+  onHoverTarget?: (target: InteractiveTargetRef | null) => void;
+  onEmptyCanvasTap?: () => void;
+  onFocusTarget?: (target: InteractiveTargetRef | null) => void;
   onLightingChange?: (plan: SunLightingPlan) => void;
   onViewModeChange?: (mode: ViewportMode) => void;
   onRoomChange?: (roomId: string | null) => void;
@@ -54,11 +82,14 @@ export interface LoadedDioramaInfo {
   missingRoomObjects: string[];
   boundNodeIds: string[];
   missingBindingObjects: string[];
+  exhibitNodeIds: string[];
+  missingExhibitObjects: string[];
 }
 
 export interface SceneEngineOptions {
   themeMode?: 'auto' | 'day' | 'night';
   initialMode?: ViewportMode;
+  readOnly?: boolean;
   callbacks?: SceneEngineCallbacks;
 }
 
@@ -76,6 +107,8 @@ interface AuthoredLightRef {
   light: THREE.PointLight | THREE.SpotLight;
   baseIntensity: number;
   baseColor: THREE.Color;
+  currentIntensity: number;
+  targetIntensity: number;
 }
 
 interface EmissiveMaterialRef {
@@ -83,6 +116,8 @@ interface EmissiveMaterialRef {
   baseColor: THREE.Color;
   baseEmissive: THREE.Color;
   baseIntensity: number;
+  currentIntensity: number;
+  targetIntensity: number;
   isScreenLike: boolean;
 }
 
@@ -94,7 +129,7 @@ interface EffectElement {
 }
 
 interface DeviceEffectRig {
-  kind: 'airflow' | 'rings';
+  kind: 'airflow' | 'rings' | 'music_notes';
   group: THREE.Group;
   elements: EffectElement[];
   accentLight: THREE.PointLight | null;
@@ -123,6 +158,11 @@ interface BoundNodeRig {
   indicatorEmissives: EmissiveMaterialRef[];
   louverMesh: THREE.Object3D | null;
   louverRestX: number;
+  louverCurrentX: number;
+  louverTargetX: number;
+  rotorNode: THREE.Object3D | null;
+  rotorSpeed: number;
+  rotorTargetSpeed: number;
   effectRig: DeviceEffectRig | null;
   screenSpillLight: THREE.PointLight | null;
   doorRestY: number;
@@ -130,6 +170,16 @@ interface BoundNodeRig {
   doorCurrentProgress: number;
   doorTargetProgress: number;
   lastState: BindingState;
+}
+
+interface ExhibitNodeRig {
+  exhibit: ExhibitConfig;
+  root: THREE.Object3D;
+  parentWall: CutawayWallRig | null;
+  localAnchor: THREE.Vector3;
+  localCenter: THREE.Vector3;
+  meshes: THREE.Mesh[];
+  emissiveMaterials: Set<THREE.Material>;
 }
 
 const MAX_DPR = 2;
@@ -189,6 +239,24 @@ function cloneMaterialWithClipping(
  */
 export function haRgbToLinearColor(rgb: readonly [number, number, number]): THREE.Color {
   return new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+}
+
+/**
+ * Looks up a named glTF node in a loaded Three.js scene, falling back to Three.js's
+ * `PropertyBinding.sanitizeNodeName` transform because `GLTFLoader` strips characters such as `:`
+ * from exported node names (e.g. `sprite:sp_marisa` -> `spritesp_marisa`).
+ */
+export function findSceneNodeByName(
+  sceneRoot: THREE.Object3D,
+  objectName: string,
+): THREE.Object3D | undefined {
+  const direct = sceneRoot.getObjectByName(objectName);
+  if (direct) return direct;
+  const sanitized = THREE.PropertyBinding.sanitizeNodeName(objectName);
+  if (sanitized && sanitized !== objectName) {
+    return sceneRoot.getObjectByName(sanitized);
+  }
+  return undefined;
 }
 
 function isObjectVisibleInHierarchy(obj: THREE.Object3D): boolean {
@@ -409,11 +477,16 @@ export class HakoniwaSceneEngine {
   private readonly tmpProjectedCenter = new THREE.Vector3();
 
   private readonly resizeObserver: ResizeObserver;
+  private readonly interactionManager: InteractionEffectManager;
   private readonly disposableGeometries = new Set<THREE.BufferGeometry>();
   private readonly disposableMaterials = new Set<THREE.Material>();
+  private airflowTexture: THREE.CanvasTexture | null = null;
+  private mistRingTexture: THREE.CanvasTexture | null = null;
+  private musicNoteTextures: [THREE.CanvasTexture | null, THREE.CanvasTexture | null] = [null, null];
 
   private viewMode: ViewportMode;
   private themeMode: 'auto' | 'day' | 'night';
+  private readOnly: boolean;
   private sunOverride?: SunOverride;
   private lastLightingPlan: SunLightingPlan;
 
@@ -430,6 +503,7 @@ export class HakoniwaSceneEngine {
   private hasCustom3DCamera = false;
   private hasCustom2DCamera = false;
   private activeRoomId: string | null = null;
+  private focusedTargetId: string | null = null;
   private reducedMotion = false;
   private reducedMotionQuery: MediaQueryList | null = null;
 
@@ -437,6 +511,7 @@ export class HakoniwaSceneEngine {
   private cutawayActive = false;
   private roomRigs = new Map<string, RoomRig>();
   private boundRigs = new Map<string, BoundNodeRig>();
+  private exhibitRigs = new Map<string, ExhibitNodeRig>();
   private meshToBindingId = new Map<THREE.Object3D, string>();
   private pickableMeshes: THREE.Mesh[] = [];
   private latestStates: EntityStateMap = {};
@@ -447,6 +522,8 @@ export class HakoniwaSceneEngine {
   private readonly activePointerIds = new Set<number>();
   private longPressTimer: number | null = null;
   private longPressFired = false;
+  private lastTapRecord: TapRecord | null = null;
+  private pendingSingleTapTimer: number | null = null;
   private lastHoverPickMs = 0;
   private effectClockSec = 0;
 
@@ -474,6 +551,7 @@ export class HakoniwaSceneEngine {
     this.callbacks = options.callbacks ?? {};
     this.viewMode = options.initialMode ?? '3d';
     this.themeMode = options.themeMode ?? 'auto';
+    this.readOnly = options.readOnly ?? false;
     this.isCoarsePointer =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
@@ -499,6 +577,7 @@ export class HakoniwaSceneEngine {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.interactionManager = new InteractionEffectManager(this.scene, () => this.requestRender());
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
@@ -749,6 +828,7 @@ export class HakoniwaSceneEngine {
     this.setupCutawayWalls(gltf.scene, center);
     const { roomIds, missingRoomObjects } = this.setupRooms(gltf.scene, config.rooms);
     const { boundNodeIds, missingBindingObjects } = this.setupDeviceBindings(gltf.scene, config.bindings);
+    const { exhibitNodeIds, missingExhibitObjects } = this.setupExhibits(gltf.scene, config.exhibits);
 
     this.pickableMeshes = [];
     gltf.scene.traverse((obj) => {
@@ -769,6 +849,7 @@ export class HakoniwaSceneEngine {
     this.updateStates(this.latestStates);
     this.updateCutaways(0, true);
     this.updateDoorAnimations(0, true);
+    this.updateSmoothDeviceVisuals(0, true);
     this.updateDeviceEffects(0);
     this.invalidateShadows();
     this.renderFrame();
@@ -780,6 +861,8 @@ export class HakoniwaSceneEngine {
       missingRoomObjects,
       boundNodeIds,
       missingBindingObjects,
+      exhibitNodeIds,
+      missingExhibitObjects,
     };
     this.callbacks.onLoaded?.(info);
     return info;
@@ -794,7 +877,7 @@ export class HakoniwaSceneEngine {
     const missingRoomObjects: string[] = [];
 
     for (const room of rooms) {
-      const node = sceneRoot.getObjectByName(room.object);
+      const node = findSceneNodeByName(sceneRoot, room.object);
       if (!node) {
         missingRoomObjects.push(room.object);
         continue;
@@ -1009,7 +1092,7 @@ export class HakoniwaSceneEngine {
     const missingBindingObjects: string[] = [];
 
     for (const binding of bindings) {
-      const node = sceneRoot.getObjectByName(binding.object);
+      const node = findSceneNodeByName(sceneRoot, binding.object);
       if (!node) {
         missingBindingObjects.push(binding.object);
         continue;
@@ -1021,12 +1104,23 @@ export class HakoniwaSceneEngine {
       const emissives: EmissiveMaterialRef[] = [];
       const indicatorEmissives: EmissiveMaterialRef[] = [];
       let louverMesh: THREE.Object3D | null = null;
+      let rotorNode: THREE.Object3D | null = null;
+      const isFanEntity = binding.entity.startsWith('fan.');
 
       node.traverse((child) => {
         if (child.userData.hakoniwaInternal) return;
 
         if (!louverMesh && /(?:louver|flap|vane)/i.test(child.name)) {
           louverMesh = child;
+        }
+        if (
+          isFanEntity &&
+          !rotorNode &&
+          child !== node &&
+          !(child instanceof THREE.Mesh) &&
+          (/(?:spin|blade|rotor|impeller)/i.test(child.name) || child.children.length >= 5)
+        ) {
+          rotorNode = child;
         }
 
         if (child instanceof THREE.PointLight || child instanceof THREE.SpotLight) {
@@ -1040,6 +1134,8 @@ export class HakoniwaSceneEngine {
             light: child,
             baseIntensity: calibrated,
             baseColor: child.color.clone(),
+            currentIntensity: calibrated,
+            targetIntensity: calibrated,
           });
         } else if (child instanceof THREE.Mesh) {
           if (Array.isArray(child.material)) {
@@ -1070,6 +1166,8 @@ export class HakoniwaSceneEngine {
                   baseColor: mat.color.clone(),
                   baseEmissive: hasEmissive ? mat.emissive.clone() : new THREE.Color(0xffd296),
                   baseIntensity: hasEmissive ? mat.emissiveIntensity : 1.6,
+                  currentIntensity: mat.emissiveIntensity,
+                  targetIntensity: mat.emissiveIntensity,
                   isScreenLike,
                 };
                 emissives.push(ref);
@@ -1093,10 +1191,13 @@ export class HakoniwaSceneEngine {
           light: fallback,
           baseIntensity: 5.5,
           baseColor: fallback.color.clone(),
+          currentIntensity: 0,
+          targetIntensity: 0,
         });
       }
 
-      // Attach subtle physical state visualizers for AC airflow, fan/humidifier rings, and powered screens.
+      // Attach subtle physical state visualizers for AC airflow, fan/humidifier mist,
+      // media player musical notes, and powered screens.
       let effectRig: DeviceEffectRig | null = null;
       let screenSpillLight: THREE.PointLight | null = null;
 
@@ -1114,7 +1215,10 @@ export class HakoniwaSceneEngine {
           binding.entity.startsWith('humidifier.') ? 0x66c7f0 : 0x6ec996,
           parentWall,
         );
-      } else if (
+      } else if (binding.entity.startsWith('media_player.') && !nodeBox.isEmpty()) {
+        effectRig = this.createMusicNotesEffectRig(node, nodeBox, boxCenterWorld, parentWall);
+      }
+      if (
         (binding.entity.startsWith('switch.') || binding.entity.startsWith('media_player.')) &&
         indicatorEmissives.some((e) => e.isScreenLike) &&
         !nodeBox.isEmpty()
@@ -1146,6 +1250,7 @@ export class HakoniwaSceneEngine {
 
       const rawOpenAngle = node.userData?.hakoniwa_open_angle;
       const openAngleDeg = typeof rawOpenAngle === 'number' && Number.isFinite(rawOpenAngle) ? rawOpenAngle : 75;
+      const louverRestX = louverMesh ? (louverMesh as THREE.Object3D).rotation.x : 0;
 
       const initialState = describeBindingState(binding, this.latestStates);
       this.boundRigs.set(binding.id, {
@@ -1159,7 +1264,12 @@ export class HakoniwaSceneEngine {
         emissives,
         indicatorEmissives,
         louverMesh,
-        louverRestX: louverMesh ? (louverMesh as THREE.Object3D).rotation.x : 0,
+        louverRestX,
+        louverCurrentX: louverRestX,
+        louverTargetX: louverRestX,
+        rotorNode,
+        rotorSpeed: 0,
+        rotorTargetSpeed: 0,
         effectRig,
         screenSpillLight,
         doorRestY: node.rotation.y,
@@ -1172,6 +1282,78 @@ export class HakoniwaSceneEngine {
     }
 
     return { boundNodeIds, missingBindingObjects };
+  }
+
+  private setupExhibits(
+    sceneRoot: THREE.Object3D,
+    exhibits: readonly ExhibitConfig[],
+  ): { exhibitNodeIds: string[]; missingExhibitObjects: string[] } {
+    const exhibitNodeIds: string[] = [];
+    const missingExhibitObjects: string[] = [];
+
+    for (const exhibit of exhibits) {
+      const node = findSceneNodeByName(sceneRoot, exhibit.object);
+      if (!node) {
+        missingExhibitObjects.push(exhibit.object);
+        continue;
+      }
+
+      const parentWall = this.findAncestorWall(node);
+      const meshes: THREE.Mesh[] = [];
+      const emissiveMaterials = new Set<THREE.Material>();
+
+      node.traverse((child) => {
+        if (child.userData.hakoniwaInternal) return;
+        if (!(child instanceof THREE.Mesh)) return;
+
+        // Avoid double-cloning materials if this Exhibit is mounted inside a Binding (e.g. door poster).
+        if (!this.meshToBindingId.has(child)) {
+          if (Array.isArray(child.material)) {
+            child.material = child.material.map((m) =>
+              cloneMaterialWithClipping(m, parentWall?.clipPlane ?? null, this.disposableMaterials),
+            );
+          } else if (child.material) {
+            child.material = cloneMaterialWithClipping(
+              child.material,
+              parentWall?.clipPlane ?? null,
+              this.disposableMaterials,
+            );
+          }
+        }
+
+        meshes.push(child);
+        // Runs after setupDeviceBindings so child Exhibits take exact-hit priority over parent Bindings.
+        this.meshToBindingId.set(child, exhibit.id);
+
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const mat of mats) {
+          if (mat instanceof THREE.MeshStandardMaterial && mat.emissiveIntensity > 0 && mat.emissive.getHex() !== 0) {
+            emissiveMaterials.add(mat);
+          }
+        }
+      });
+
+      const nodeBox = new THREE.Box3().setFromObject(node);
+      const boxCenterWorld = nodeBox.getCenter(new THREE.Vector3());
+      const anchorWorld = boxCenterWorld.clone();
+      anchorWorld.y = nodeBox.isEmpty() ? 0.6 : nodeBox.max.y + 0.06;
+      const localAnchor = node.worldToLocal(anchorWorld.clone());
+      const centerTargetWorld = nodeBox.isEmpty() ? anchorWorld.clone() : boxCenterWorld.clone();
+      const localCenter = node.worldToLocal(centerTargetWorld);
+
+      this.exhibitRigs.set(exhibit.id, {
+        exhibit,
+        root: node,
+        parentWall,
+        localAnchor,
+        localCenter,
+        meshes,
+        emissiveMaterials,
+      });
+      exhibitNodeIds.push(exhibit.id);
+    }
+
+    return { exhibitNodeIds, missingExhibitObjects };
   }
 
   updateStates(states: EntityStateMap): void {
@@ -1220,14 +1402,18 @@ export class HakoniwaSceneEngine {
     const localInward = inward.clone().applyQuaternion(invWorldQuat);
     group.rotation.y = Math.atan2(localInward.x, localInward.z);
 
-    const span = Math.max(0.32, Math.max(boxSize.x, boxSize.z) * 0.68);
-    const bladeGeo = new THREE.PlaneGeometry(0.11, 0.44);
+    const span = Math.max(0.32, Math.max(boxSize.x, boxSize.z) * 0.72);
+    const bladeGeo = new THREE.PlaneGeometry(0.14, 0.54);
     this.disposableGeometries.add(bladeGeo);
+    if (!this.airflowTexture) {
+      this.airflowTexture = createFeatheredAirflowTexture();
+    }
 
     const elements: EffectElement[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: 0x62d0f5,
+        map: this.airflowTexture,
+        color: 0x7bd8f8,
         transparent: true,
         opacity: 0,
         side: THREE.DoubleSide,
@@ -1236,13 +1422,13 @@ export class HakoniwaSceneEngine {
       });
       this.disposableMaterials.add(mat);
       const mesh = new THREE.Mesh(bladeGeo, mat);
-      const offsetX = (i - 1) * (span * 0.34);
+      const offsetX = (i - 1.5) * (span * 0.28);
       const basePos = new THREE.Vector3(offsetX, -0.14, 0.12);
       mesh.position.copy(basePos);
-      mesh.rotation.x = -0.72;
+      mesh.rotation.x = -0.68;
       mesh.userData.hakoniwaInternal = true;
       group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 4 });
     }
 
     const accentLight = new THREE.PointLight(0x62d0f5, 0, 2.2, 2);
@@ -1252,7 +1438,7 @@ export class HakoniwaSceneEngine {
     group.add(accentLight);
 
     node.add(group);
-    return { kind: 'airflow', group, elements, accentLight, active: false, speed: 0.9, maxOpacity: 0.34 };
+    return { kind: 'airflow', group, elements, accentLight, active: false, speed: 0.78, maxOpacity: 0.42 };
   }
 
   private createRisingRingsEffectRig(
@@ -1270,14 +1456,18 @@ export class HakoniwaSceneEngine {
     const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.02, boxCenterWorld.z);
     group.position.copy(node.worldToLocal(topWorld));
 
-    const radius = Math.max(0.08, Math.min(boxSize.x, boxSize.z) * 0.36);
-    const ringGeo = new THREE.RingGeometry(radius * 0.72, radius, 28);
+    const diam = Math.max(0.18, Math.min(boxSize.x, boxSize.z) * 0.82);
+    const ringGeo = new THREE.PlaneGeometry(diam, diam);
     ringGeo.rotateX(-Math.PI / 2);
     this.disposableGeometries.add(ringGeo);
+    if (!this.mistRingTexture) {
+      this.mistRingTexture = createSoftMistRingTexture();
+    }
 
     const elements: EffectElement[] = [];
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       const mat = new THREE.MeshBasicMaterial({
+        map: this.mistRingTexture,
         color: colorHex,
         transparent: true,
         opacity: 0,
@@ -1291,7 +1481,7 @@ export class HakoniwaSceneEngine {
       mesh.position.copy(basePos);
       mesh.userData.hakoniwaInternal = true;
       group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i * 0.5 });
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
     }
 
     const accentLight = new THREE.PointLight(colorHex, 0, 1.8, 2);
@@ -1301,7 +1491,56 @@ export class HakoniwaSceneEngine {
     group.add(accentLight);
 
     node.add(group);
-    return { kind: 'rings', group, elements, accentLight, active: false, speed: 0.75, maxOpacity: 0.45 };
+    return { kind: 'rings', group, elements, accentLight, active: false, speed: 0.65, maxOpacity: 0.48 };
+  }
+
+  private createMusicNotesEffectRig(
+    node: THREE.Object3D,
+    nodeBox: THREE.Box3,
+    boxCenterWorld: THREE.Vector3,
+    parentWall: CutawayWallRig | null,
+  ): DeviceEffectRig {
+    const group = new THREE.Group();
+    group.userData.hakoniwaInternal = true;
+    group.visible = false;
+
+    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.06, boxCenterWorld.z);
+    group.position.copy(node.worldToLocal(topWorld));
+
+    if (!this.musicNoteTextures[0]) {
+      this.musicNoteTextures = [createMusicNoteTexture('♪'), createMusicNoteTexture('♫')];
+    }
+    const noteGeo = new THREE.PlaneGeometry(0.14, 0.14);
+    this.disposableGeometries.add(noteGeo);
+
+    const elements: EffectElement[] = [];
+    for (let i = 0; i < 3; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.musicNoteTextures[i % 2],
+        color: 0xffe4b8,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
+      });
+      this.disposableMaterials.add(mat);
+      const mesh = new THREE.Mesh(noteGeo, mat);
+      const basePos = new THREE.Vector3((i - 1) * 0.05, 0.02, 0);
+      mesh.position.copy(basePos);
+      mesh.userData.hakoniwaInternal = true;
+      group.add(mesh);
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
+    }
+
+    const accentLight = new THREE.PointLight(0xffcb8c, 0, 1.5, 2);
+    accentLight.position.set(0, 0.1, 0);
+    accentLight.visible = false;
+    accentLight.userData.hakoniwaInternal = true;
+    group.add(accentLight);
+
+    node.add(group);
+    return { kind: 'music_notes', group, elements, accentLight, active: false, speed: 0.42, maxOpacity: 0.85 };
   }
 
   private applyBindingStateVisuals(rig: BoundNodeRig, state: BindingState): void {
@@ -1316,14 +1555,14 @@ export class HakoniwaSceneEngine {
 
       for (const lightRef of rig.lights) {
         lightRef.light.color.copy(resolvedColor ?? lightRef.baseColor);
-        lightRef.light.intensity =
-          lightRef.baseIntensity * brightnessScale * this.lastLightingPlan.indoorLightBoost;
-        lightRef.light.visible = state.on && brightnessScale > 0.01;
+        lightRef.targetIntensity = state.on
+          ? lightRef.baseIntensity * brightnessScale * this.lastLightingPlan.indoorLightBoost
+          : 0;
       }
 
       for (const em of rig.emissives) {
         em.material.emissive.copy(resolvedColor ?? em.baseEmissive);
-        em.material.emissiveIntensity = state.on
+        em.targetIntensity = state.on
           ? Math.max(1.25, em.baseIntensity * 1.45) * Math.max(0.55, brightnessScale)
           : 0;
       }
@@ -1346,16 +1585,16 @@ export class HakoniwaSceneEngine {
               : 0x62cc9a;
       for (const em of rig.indicatorEmissives) {
         em.material.emissive.setHex(colorHex);
-        em.material.emissiveIntensity = state.on ? (state.active ? 3.2 : 1.6) : 0;
+        em.targetIntensity = state.on ? (state.active ? 3.2 : 1.6) : 0;
       }
       if (rig.louverMesh) {
-        rig.louverMesh.rotation.x = state.on ? rig.louverRestX + 0.52 : rig.louverRestX;
+        rig.louverTargetX = state.on ? rig.louverRestX + 0.52 : rig.louverRestX;
       }
       if (rig.effectRig) {
         rig.effectRig.active = state.on;
         rig.effectRig.group.visible = state.on;
-        rig.effectRig.maxOpacity = state.active ? 0.38 : 0.22;
-        rig.effectRig.speed = state.active ? 1.0 : 0.6;
+        rig.effectRig.maxOpacity = state.active ? 0.44 : 0.24;
+        rig.effectRig.speed = state.active ? 0.85 : 0.52;
         for (const el of rig.effectRig.elements) {
           el.material.color.setHex(colorHex);
         }
@@ -1369,16 +1608,19 @@ export class HakoniwaSceneEngine {
     }
 
     if (state.kind === 'fan' || state.kind === 'humidifier') {
-      const level = state.kind === 'fan' ? Math.max(0.45, (state.percentage ?? 100) / 100) : 1;
+      const level = state.kind === 'fan' ? Math.max(0.35, (state.percentage ?? 100) / 100) : 1;
       const colorHex = state.kind === 'humidifier' ? 0x66c7f0 : 0x6ec996;
       for (const em of rig.indicatorEmissives) {
         em.material.emissive.setHex(colorHex);
-        em.material.emissiveIntensity = state.on ? Math.max(2.6, em.baseIntensity * 1.6) * level : 0;
+        em.targetIntensity = state.on ? Math.max(2.6, em.baseIntensity * 1.6) * level : 0;
+      }
+      if (rig.rotorNode) {
+        rig.rotorTargetSpeed = state.on ? 4.2 + level * 9.5 : 0;
       }
       if (rig.effectRig) {
         rig.effectRig.active = state.on;
         rig.effectRig.group.visible = state.on;
-        rig.effectRig.speed = 0.55 + level * 0.65;
+        rig.effectRig.speed = 0.5 + level * 0.55;
         if (rig.effectRig.accentLight) {
           rig.effectRig.accentLight.intensity = state.on ? 1.4 * level : 0;
           rig.effectRig.accentLight.visible = state.on;
@@ -1388,31 +1630,44 @@ export class HakoniwaSceneEngine {
     }
 
     if (state.kind === 'switch' || state.kind === 'media_player') {
+      const isPlaying =
+        state.kind === 'media_player' &&
+        (state.playbackState === 'playing' || state.playbackState === 'buffering');
       for (const em of rig.indicatorEmissives) {
         if (em.isScreenLike) {
           em.material.color.copy(state.on ? em.baseColor : SCREEN_OFF_COLOR);
         }
         em.material.emissive.copy(em.baseEmissive);
-        em.material.emissiveIntensity = state.on ? Math.max(1.35, em.baseIntensity * 2.8) : 0;
+        em.targetIntensity = state.on ? Math.max(1.35, em.baseIntensity * 2.8) : 0;
       }
       if (rig.screenSpillLight) {
         rig.screenSpillLight.intensity = state.on ? 0.55 : 0;
         rig.screenSpillLight.visible = state.on;
+      }
+      if (rig.effectRig && rig.effectRig.kind === 'music_notes') {
+        rig.effectRig.active = isPlaying;
+        rig.effectRig.group.visible = isPlaying;
+        if (rig.effectRig.accentLight) {
+          rig.effectRig.accentLight.intensity = isPlaying ? 0.95 : 0;
+          rig.effectRig.accentLight.visible = isPlaying;
+        }
       }
       return;
     }
 
     if (state.kind === 'unavailable') {
       for (const lightRef of rig.lights) {
-        lightRef.light.intensity = 0;
-        lightRef.light.visible = false;
+        lightRef.targetIntensity = 0;
       }
       for (const em of rig.emissives) {
         if (em.isScreenLike) em.material.color.copy(SCREEN_OFF_COLOR);
-        em.material.emissiveIntensity = 0;
+        em.targetIntensity = 0;
       }
       if (rig.louverMesh) {
-        rig.louverMesh.rotation.x = rig.louverRestX;
+        rig.louverTargetX = rig.louverRestX;
+      }
+      if (rig.rotorNode) {
+        rig.rotorTargetSpeed = 0;
       }
       if (rig.effectRig) {
         rig.effectRig.active = false;
@@ -1436,8 +1691,160 @@ export class HakoniwaSceneEngine {
     return this.lastLightingPlan;
   }
 
+  setReadOnly(readOnly: boolean): void {
+    this.readOnly = readOnly;
+  }
+
   setHoveredBinding(bindingId: string | null): void {
     this.applyHoverHighlight(bindingId);
+  }
+
+  setHoveredTarget(targetId: string | null): void {
+    this.applyHoverHighlight(targetId);
+  }
+
+  getTargetScreenAnchor(targetId: string): { x: number; y: number; visible: boolean } | null {
+    if (this.lastWidth <= 0 || this.lastHeight <= 0) return null;
+    const rig = this.boundRigs.get(targetId) ?? this.exhibitRigs.get(targetId);
+    if (!rig) return null;
+
+    this.tmpAnchor.copy(rig.localAnchor);
+    rig.root.localToWorld(this.tmpAnchor);
+    const clipped =
+      rig.parentWall !== null && this.tmpAnchor.y > rig.parentWall.clipPlane.constant + 0.01;
+    this.tmpAnchor.project(this.activeCamera);
+    const x = (this.tmpAnchor.x * 0.5 + 0.5) * this.lastWidth;
+    const y = (-this.tmpAnchor.y * 0.5 + 0.5) * this.lastHeight;
+    const visible =
+      !clipped &&
+      this.tmpAnchor.z >= -1 &&
+      this.tmpAnchor.z <= 1 &&
+      x >= -48 &&
+      x <= this.lastWidth + 48 &&
+      y >= -48 &&
+      y <= this.lastHeight + 48;
+    return { x, y, visible };
+  }
+
+  triggerInteraction(targetId: string, quotesOverride?: readonly string[]): TriggerInteractionResult {
+    const bindingRig = this.boundRigs.get(targetId);
+    if (bindingRig) {
+      const effect = bindingRig.binding.interaction ?? 'pulse';
+      const result = this.interactionManager.trigger({
+        id: bindingRig.binding.id,
+        target: bindingRig.root,
+        effect,
+        dioramaCenter: this.dioramaCenter,
+        reducedMotion: this.reducedMotion,
+        quotes: quotesOverride,
+      });
+      this.requestRender();
+      return result;
+    }
+
+    const exhibitRig = this.exhibitRigs.get(targetId);
+    if (exhibitRig) {
+      const effect = exhibitRig.exhibit.interaction ?? 'pulse';
+      const linkedObjName = exhibitRig.exhibit.linked_object;
+      const linkedTarget =
+        linkedObjName && this.modelGroup
+          ? findSceneNodeByName(this.modelGroup, linkedObjName) ?? null
+          : null;
+      const result = this.interactionManager.trigger({
+        id: exhibitRig.exhibit.id,
+        target: exhibitRig.root,
+        effect,
+        dioramaCenter: this.dioramaCenter,
+        reducedMotion: this.reducedMotion,
+        quotes: quotesOverride ?? exhibitRig.exhibit.quotes,
+        linkedTarget,
+        linkedId: linkedObjName,
+      });
+      this.requestRender();
+      return result;
+    }
+
+    return { bubbleText: null, secretTriggered: false };
+  }
+
+  /**
+   * Smoothly focuses the camera on a specific Binding or Exhibit with breathing room above the
+   * bottom Inspector Sheet.
+   */
+  focusObject(targetId: string, animate = true): boolean {
+    const bindingRig = this.boundRigs.get(targetId);
+    const exhibitRig = bindingRig ? null : this.exhibitRigs.get(targetId) ?? null;
+    const rig = bindingRig ?? exhibitRig;
+    if (!rig || !this.modelGroup) return false;
+
+    const shouldAnimate = animate && !this.reducedMotion;
+    rig.root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(rig.root);
+    const size = box.isEmpty() ? new THREE.Vector3(0.4, 0.4, 0.4) : box.getSize(new THREE.Vector3());
+    const center = box.isEmpty()
+      ? rig.root.getWorldPosition(new THREE.Vector3())
+      : box.getCenter(new THREE.Vector3());
+    const objRadius = THREE.MathUtils.clamp(Math.hypot(size.x, size.y, size.z) * 0.5, 0.32, 1.45);
+
+    this.focusedTargetId = targetId;
+    this.hasCustom3DCamera = true;
+    this.hasCustom2DCamera = true;
+
+    const targetRef: InteractiveTargetRef = {
+      kind: bindingRig ? 'binding' : 'exhibit',
+      id: targetId,
+    };
+    this.callbacks.onFocusTarget?.(targetRef);
+
+    if (this.viewMode === '2d') {
+      const aspect = this.getViewportAspect();
+      const fullHalfHeight = computeOrthoHalfHeight(
+        this.modelFootprint.width,
+        this.modelFootprint.depth,
+        aspect,
+      );
+      const objHalfHeight = computeOrthoHalfHeight(
+        Math.max(0.9, size.x * 2.2),
+        Math.max(0.9, size.z * 2.2),
+        aspect,
+        1.35,
+      );
+      const targetZoom = THREE.MathUtils.clamp(
+        fullHalfHeight / Math.max(0.3, objHalfHeight),
+        1.4,
+        this.orthoControls.maxZoom,
+      );
+      void this.orthoControls.setLookAt(center.x, 18, center.z + 0.001, center.x, 0, center.z, shouldAnimate);
+      void this.orthoControls.zoomTo(targetZoom, shouldAnimate);
+    } else {
+      this.perspControls.getPosition(this.tmpCamPos, false);
+      let az = Math.atan2(this.tmpCamPos.x - center.x, this.tmpCamPos.z - center.z);
+      if (!Number.isFinite(az)) {
+        az = THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg);
+      }
+      const pol = THREE.MathUtils.degToRad(44);
+      const dist = THREE.MathUtils.clamp(
+        computePerspectiveFitDistance(objRadius, this.perspCamera.fov, this.getViewportAspect(), 3.15),
+        1.75,
+        4.8,
+      );
+      // Offset look-at slightly below the object center so it frames cleanly above the bottom sheet.
+      const lookY = Math.max(0.12, center.y - objRadius * 0.22);
+      const x = center.x + dist * Math.sin(pol) * Math.sin(az);
+      const y = lookY + dist * Math.cos(pol);
+      const z = center.z + dist * Math.sin(pol) * Math.cos(az);
+      void this.perspControls.setLookAt(x, y, z, center.x, lookY, center.z, shouldAnimate);
+    }
+
+    if (!shouldAnimate) {
+      this.activeControls.update(0);
+      this.updateCutaways(0, true);
+      this.invalidateShadows();
+      this.renderFrame();
+    } else {
+      this.requestRender();
+    }
+    return true;
   }
 
   getBindingMarkers(): ProjectedBindingMarker[] {
@@ -1515,9 +1922,11 @@ export class HakoniwaSceneEngine {
     }
 
     this.activeRoomId = roomId;
+    this.focusedTargetId = null;
     this.hasCustom3DCamera = false;
     this.hasCustom2DCamera = false;
     this.callbacks.onRoomChange?.(roomId);
+    this.callbacks.onFocusTarget?.(null);
 
     if (this.viewMode === '2d') {
       this.positionOrthographicCameraForRoom(roomRig, shouldAnimate);
@@ -1613,7 +2022,9 @@ export class HakoniwaSceneEngine {
       this.callbacks.onViewModeChange?.('3d');
     }
     this.activeRoomId = null;
+    this.focusedTargetId = null;
     this.callbacks.onRoomChange?.(null);
+    this.callbacks.onFocusTarget?.(null);
     this.lastOrbitPreset = { azimuthDeg, polarDeg, distanceScale };
     this.hasCustom3DCamera = false;
     this.positionPerspectiveCamera(
@@ -1936,6 +2347,83 @@ export class HakoniwaSceneEngine {
     return animating;
   }
 
+  private updateSmoothDeviceVisuals(dtSec: number, immediate: boolean): boolean {
+    let animating = false;
+    for (const rig of this.boundRigs.values()) {
+      for (const lightRef of rig.lights) {
+        if (Math.abs(lightRef.currentIntensity - lightRef.targetIntensity) > 0.005) {
+          if (immediate) {
+            lightRef.currentIntensity = lightRef.targetIntensity;
+          } else {
+            lightRef.currentIntensity = stepWallOpenness(
+              lightRef.currentIntensity,
+              lightRef.targetIntensity,
+              dtSec,
+              0.09,
+            );
+            if (Math.abs(lightRef.currentIntensity - lightRef.targetIntensity) > 0.005) {
+              animating = true;
+            } else {
+              lightRef.currentIntensity = lightRef.targetIntensity;
+            }
+          }
+        }
+        lightRef.light.intensity = lightRef.currentIntensity;
+        lightRef.light.visible = lightRef.currentIntensity > 0.01;
+      }
+
+      for (const em of rig.emissives) {
+        if (Math.abs(em.currentIntensity - em.targetIntensity) > 0.005) {
+          if (immediate) {
+            em.currentIntensity = em.targetIntensity;
+          } else {
+            em.currentIntensity = stepWallOpenness(em.currentIntensity, em.targetIntensity, dtSec, 0.09);
+            if (Math.abs(em.currentIntensity - em.targetIntensity) > 0.005) {
+              animating = true;
+            } else {
+              em.currentIntensity = em.targetIntensity;
+            }
+          }
+        }
+        em.material.emissiveIntensity = em.currentIntensity;
+      }
+
+      if (rig.louverMesh && Math.abs(rig.louverCurrentX - rig.louverTargetX) > 0.002) {
+        if (immediate) {
+          rig.louverCurrentX = rig.louverTargetX;
+        } else {
+          rig.louverCurrentX = stepWallOpenness(rig.louverCurrentX, rig.louverTargetX, dtSec, 0.1);
+          if (Math.abs(rig.louverCurrentX - rig.louverTargetX) > 0.002) {
+            animating = true;
+          } else {
+            rig.louverCurrentX = rig.louverTargetX;
+          }
+        }
+        rig.louverMesh.rotation.x = rig.louverCurrentX;
+      }
+
+      if (rig.rotorNode) {
+        if (Math.abs(rig.rotorSpeed - rig.rotorTargetSpeed) > 0.05) {
+          if (immediate) {
+            rig.rotorSpeed = rig.rotorTargetSpeed;
+          } else {
+            rig.rotorSpeed = stepWallOpenness(rig.rotorSpeed, rig.rotorTargetSpeed, dtSec, 0.22);
+            if (Math.abs(rig.rotorSpeed - rig.rotorTargetSpeed) > 0.05) {
+              animating = true;
+            } else {
+              rig.rotorSpeed = rig.rotorTargetSpeed;
+            }
+          }
+        }
+        if (rig.rotorSpeed > 0.05 && !this.reducedMotion) {
+          rig.rotorNode.rotation.z -= dtSec * rig.rotorSpeed;
+          animating = true;
+        }
+      }
+    }
+    return animating;
+  }
+
   private updateOrthographicFrustum(): void {
     const aspect = Math.max(0.2, this.lastWidth / Math.max(1, this.lastHeight));
     const h = computeOrthoHalfHeight(this.modelFootprint.width, this.modelFootprint.depth, aspect);
@@ -2014,14 +2502,26 @@ export class HakoniwaSceneEngine {
     let controlsUpdated = false;
     let wallsAnimating = false;
     let doorsAnimating = false;
+    let smoothVisualsAnimating = false;
     let effectsAnimating = false;
+    let interactionsAnimating = false;
     try {
       controlsUpdated = this.activeControls.update(dtSec);
       wallsAnimating = this.updateCutaways(dtSec, this.reducedMotion);
       doorsAnimating = this.updateDoorAnimations(dtSec, this.reducedMotion);
+      smoothVisualsAnimating = this.updateSmoothDeviceVisuals(dtSec, this.reducedMotion);
       effectsAnimating = this.updateDeviceEffects(dtSec);
+      interactionsAnimating = this.interactionManager.update(dtSec, this.activeCamera, this.reducedMotion);
 
-      if (this.needsRender || controlsUpdated || wallsAnimating || doorsAnimating || effectsAnimating) {
+      if (
+        this.needsRender ||
+        controlsUpdated ||
+        wallsAnimating ||
+        doorsAnimating ||
+        smoothVisualsAnimating ||
+        effectsAnimating ||
+        interactionsAnimating
+      ) {
         this.needsRender = false;
         this.renderFrame();
       }
@@ -2029,7 +2529,14 @@ export class HakoniwaSceneEngine {
       this.inTick = false;
     }
 
-    if (controlsUpdated || wallsAnimating || doorsAnimating || effectsAnimating) {
+    if (
+      controlsUpdated ||
+      wallsAnimating ||
+      doorsAnimating ||
+      smoothVisualsAnimating ||
+      effectsAnimating ||
+      interactionsAnimating
+    ) {
       this.requestRender();
     }
   };
@@ -2054,16 +2561,27 @@ export class HakoniwaSceneEngine {
           : Math.sin(p * Math.PI) * fx.maxOpacity;
         el.material.opacity = alpha;
         if (fx.kind === 'airflow') {
+          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.025;
           el.mesh.position.set(
-            el.basePosition.x,
-            el.basePosition.y - p * 0.34,
-            el.basePosition.z + p * 0.30,
+            el.basePosition.x + sway,
+            el.basePosition.y - p * 0.38,
+            el.basePosition.z + p * 0.34,
           );
-          const scale = 0.78 + p * 0.38;
+          const scale = 0.72 + p * 0.45;
           el.mesh.scale.set(scale, scale, 1);
+        } else if (fx.kind === 'music_notes') {
+          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.07;
+          el.mesh.position.set(
+            el.basePosition.x + sway,
+            el.basePosition.y + p * 0.42,
+            el.basePosition.z,
+          );
+          el.mesh.quaternion.copy(this.activeCamera.quaternion);
+          const scale = 0.75 + p * 0.35;
+          el.mesh.scale.setScalar(scale);
         } else {
-          el.mesh.position.set(el.basePosition.x, el.basePosition.y + p * 0.34, el.basePosition.z);
-          const scale = 0.85 + p * 0.48;
+          el.mesh.position.set(el.basePosition.x, el.basePosition.y + p * 0.36, el.basePosition.z);
+          const scale = 0.75 + p * 0.65;
           el.mesh.scale.set(scale, 1, scale);
         }
       }
@@ -2088,7 +2606,9 @@ export class HakoniwaSceneEngine {
     clientY: number,
     pointerType: string,
   ): string | null {
-    if (this.boundRigs.size === 0 || this.pickableMeshes.length === 0) return null;
+    if ((this.boundRigs.size === 0 && this.exhibitRigs.size === 0) || this.pickableMeshes.length === 0) {
+      return null;
+    }
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
@@ -2103,8 +2623,7 @@ export class HakoniwaSceneEngine {
     const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
     if (exactMatch) return exactMatch;
 
-    // Fall back to occlusion-aware magnetic proximity picking: screen-distance sort first so
-    // the nearest unoccluded candidate wins with a single LOS raycast in the common case.
+    // Fall back to occlusion-aware magnetic proximity picking across Bindings and Exhibits.
     const maxRadiusPx =
       pointerType === 'touch' ? MAGNETIC_PICK_RADIUS_TOUCH_PX : MAGNETIC_PICK_RADIUS_FINE_PX;
     const shortlist: Array<{
@@ -2117,11 +2636,15 @@ export class HakoniwaSceneEngine {
       ndcY: number;
     }> = [];
 
-    for (const rig of this.boundRigs.values()) {
+    const considerRig = (
+      id: string,
+      rig: Pick<BoundNodeRig, 'root' | 'parentWall' | 'localCenter' | 'localAnchor'>,
+      radiusLimit: number,
+    ): void => {
       this.tmpCenter.copy(rig.localCenter);
       rig.root.localToWorld(this.tmpCenter);
       if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
-        continue;
+        return;
       }
 
       this.tmpAnchor.copy(rig.localAnchor);
@@ -2132,7 +2655,7 @@ export class HakoniwaSceneEngine {
 
       const centerValid = this.tmpProjectedCenter.z >= -1 && this.tmpProjectedCenter.z <= 1;
       const anchorValid = this.tmpProjectedAnchor.z >= -1 && this.tmpProjectedAnchor.z <= 1;
-      if (!centerValid && !anchorValid) continue;
+      if (!centerValid && !anchorValid) return;
 
       const centerX = (this.tmpProjectedCenter.x * 0.5 + 0.5) * rect.width;
       const centerY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
@@ -2148,10 +2671,10 @@ export class HakoniwaSceneEngine {
 
       const useCenter = centerDist <= anchorDist;
       const minDist = useCenter ? centerDist : anchorDist;
-      if (minDist > maxRadiusPx) continue;
+      if (minDist > radiusLimit) return;
 
       shortlist.push({
-        bindingId: rig.binding.id,
+        bindingId: id,
         screenX: useCenter ? centerX : anchorX,
         screenY: useCenter ? centerY : anchorY,
         distPx: minDist,
@@ -2159,6 +2682,14 @@ export class HakoniwaSceneEngine {
         ndcX: useCenter ? this.tmpProjectedCenter.x : this.tmpProjectedAnchor.x,
         ndcY: useCenter ? this.tmpProjectedCenter.y : this.tmpProjectedAnchor.y,
       });
+    };
+
+    for (const rig of this.boundRigs.values()) {
+      considerRig(rig.binding.id, rig, maxRadiusPx);
+    }
+    const exhibitRadius = Math.max(20, maxRadiusPx - 6);
+    for (const rig of this.exhibitRigs.values()) {
+      considerRig(rig.exhibit.id, rig, exhibitRadius);
     }
 
     if (shortlist.length === 0) return null;
@@ -2196,16 +2727,39 @@ export class HakoniwaSceneEngine {
     return resolveMagneticBinding(pointerX, pointerY, candidates, maxRadiusPx);
   }
 
-  private applyHoverHighlight(nextId: string | null): void {
-    if (this.hoveredBindingId === nextId) return;
+  private setRigHoverEmissive(targetId: string, highlighted: boolean): void {
+    const bindingRig = this.boundRigs.get(targetId);
+    if (bindingRig) {
+      for (const mesh of bindingRig.meshes) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          if (
+            mat instanceof THREE.MeshStandardMaterial &&
+            !bindingRig.emissives.some((e) => e.material === mat)
+          ) {
+            if (highlighted) {
+              mat.emissive.copy(HOVER_EMISSIVE);
+              mat.emissiveIntensity = 0.38;
+            } else {
+              mat.emissive.setHex(0x000000);
+              mat.emissiveIntensity = 0;
+            }
+          }
+        }
+      }
+      return;
+    }
 
-    if (this.hoveredBindingId) {
-      const prev = this.boundRigs.get(this.hoveredBindingId);
-      if (prev) {
-        for (const mesh of prev.meshes) {
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const mat of mats) {
-            if (mat instanceof THREE.MeshStandardMaterial && !prev.emissives.some((e) => e.material === mat)) {
+    const exhibitRig = this.exhibitRigs.get(targetId);
+    if (exhibitRig) {
+      for (const mesh of exhibitRig.meshes) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          if (mat instanceof THREE.MeshStandardMaterial && !exhibitRig.emissiveMaterials.has(mat)) {
+            if (highlighted) {
+              mat.emissive.copy(HOVER_EMISSIVE);
+              mat.emissiveIntensity = 0.3;
+            } else {
               mat.emissive.setHex(0x000000);
               mat.emissiveIntensity = 0;
             }
@@ -2213,26 +2767,32 @@ export class HakoniwaSceneEngine {
         }
       }
     }
+  }
+
+  private applyHoverHighlight(nextId: string | null): void {
+    if (this.hoveredBindingId === nextId) return;
+
+    if (this.hoveredBindingId) {
+      this.setRigHoverEmissive(this.hoveredBindingId, false);
+    }
 
     this.hoveredBindingId = nextId;
     this.renderer.domElement.style.cursor = nextId ? 'pointer' : 'grab';
 
     if (nextId) {
-      const next = this.boundRigs.get(nextId);
-      if (next) {
-        for (const mesh of next.meshes) {
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const mat of mats) {
-            if (mat instanceof THREE.MeshStandardMaterial && !next.emissives.some((e) => e.material === mat)) {
-              mat.emissive.copy(HOVER_EMISSIVE);
-              mat.emissiveIntensity = 0.38;
-            }
-          }
-        }
-      }
+      this.setRigHoverEmissive(nextId, true);
     }
 
-    this.callbacks.onHoverBinding?.(nextId);
+    const nextIsBinding = nextId !== null && this.boundRigs.has(nextId);
+    const nextIsExhibit = nextId !== null && this.exhibitRigs.has(nextId);
+    this.callbacks.onHoverBinding?.(nextIsBinding ? nextId : null);
+    this.callbacks.onHoverTarget?.(
+      nextIsBinding
+        ? { kind: 'binding', id: nextId }
+        : nextIsExhibit
+          ? { kind: 'exhibit', id: nextId }
+          : null,
+    );
     this.requestRender();
   }
 
@@ -2240,6 +2800,43 @@ export class HakoniwaSceneEngine {
     if (this.longPressTimer !== null) {
       window.clearTimeout(this.longPressTimer);
       this.longPressTimer = null;
+    }
+  }
+
+  private clearPendingSingleTap(): void {
+    if (this.pendingSingleTapTimer !== null) {
+      window.clearTimeout(this.pendingSingleTapTimer);
+      this.pendingSingleTapTimer = null;
+    }
+  }
+
+  private invokeInspectBinding(bindingId: string, state: BindingState): void {
+    if (this.callbacks.onInspectBinding) {
+      this.callbacks.onInspectBinding(bindingId, state);
+    } else {
+      this.callbacks.onLongPressBinding?.(bindingId, state);
+    }
+  }
+
+  private executeSingleTapTarget(targetId: string | null): void {
+    if (!targetId) {
+      this.callbacks.onEmptyCanvasTap?.();
+      return;
+    }
+
+    const bindingRig = this.boundRigs.get(targetId);
+    if (bindingRig) {
+      if (this.readOnly || bindingRig.binding.tap_action === 'animate') {
+        this.triggerInteraction(bindingRig.binding.id);
+      }
+      this.callbacks.onSelectBinding?.(bindingRig.binding.id, bindingRig.lastState);
+      return;
+    }
+
+    const exhibitRig = this.exhibitRigs.get(targetId);
+    if (exhibitRig) {
+      const result = this.triggerInteraction(exhibitRig.exhibit.id);
+      this.callbacks.onSelectExhibit?.(exhibitRig.exhibit.id, result);
     }
   }
 
@@ -2282,16 +2879,19 @@ export class HakoniwaSceneEngine {
     this.longPressFired = false;
 
     // Defer raycasting until the hold threshold actually elapses so taps and drag starts stay 0-raycast.
-    if (this.callbacks.onLongPressBinding) {
+    if (this.callbacks.onInspectBinding || this.callbacks.onLongPressBinding) {
       this.longPressTimer = window.setTimeout(() => {
         this.longPressTimer = null;
         if (this.disposed || this.pointerDownPos !== downPos || this.activePointerIds.size > 1) return;
-        const hitBindingId = this.pickBindingAtClientPos(downPos.x, downPos.y, downPos.pointerType);
-        if (!hitBindingId) return;
-        const rig = this.boundRigs.get(hitBindingId);
+        const hitTargetId = this.pickBindingAtClientPos(downPos.x, downPos.y, downPos.pointerType);
+        if (!hitTargetId) return;
+        // Long-press Inspector Sheet applies strictly to IoT Device Bindings, never Exhibits.
+        const rig = this.boundRigs.get(hitTargetId);
         if (!rig) return;
         this.longPressFired = true;
-        this.callbacks.onLongPressBinding?.(hitBindingId, rig.lastState);
+        this.clearPendingSingleTap();
+        this.lastTapRecord = null;
+        this.invokeInspectBinding(hitTargetId, rig.lastState);
       }, LONG_PRESS_MS);
     }
   };
@@ -2308,11 +2908,42 @@ export class HakoniwaSceneEngine {
     this.longPressFired = false;
     if (consumedByLongPress || dist > POINTER_CLICK_MAX_PX) return;
 
-    const bindingId = this.pickBindingAtEvent(ev);
-    if (!bindingId) return;
-    const rig = this.boundRigs.get(bindingId);
-    if (rig) {
-      this.callbacks.onSelectBinding?.(bindingId, rig.lastState);
+    const targetId = this.pickBindingAtEvent(ev);
+    const nowTap: TapRecord = {
+      x: ev.clientX,
+      y: ev.clientY,
+      timeMs: performance.now(),
+      targetId,
+    };
+
+    const isFocusedMarisaStreak =
+      targetId !== null &&
+      this.focusedTargetId === targetId &&
+      this.exhibitRigs.get(targetId)?.exhibit.interaction === 'marisa';
+
+    if (!isFocusedMarisaStreak && isDoubleTapMatch(this.lastTapRecord, nowTap)) {
+      this.clearPendingSingleTap();
+      this.lastTapRecord = null;
+      if (targetId) {
+        this.focusObject(targetId, true);
+      } else {
+        this.resetView(true);
+      }
+      return;
+    }
+
+    this.lastTapRecord = nowTap;
+    this.clearPendingSingleTap();
+
+    const bindingRig = targetId ? this.boundRigs.get(targetId) ?? null : null;
+    if (shouldDelaySingleTapForDisambiguation(bindingRig?.binding ?? null, this.readOnly)) {
+      this.pendingSingleTapTimer = window.setTimeout(() => {
+        this.pendingSingleTapTimer = null;
+        if (this.disposed) return;
+        this.executeSingleTapTarget(targetId);
+      }, SINGLE_TAP_DISAMBIGUATION_MS);
+    } else {
+      this.executeSingleTapTarget(targetId);
     }
   };
 
@@ -2337,16 +2968,29 @@ export class HakoniwaSceneEngine {
 
   private onContextMenu = (ev: MouseEvent): void => {
     ev.preventDefault();
+    if (!this.callbacks.onInspectBinding && !this.callbacks.onLongPressBinding) return;
+    const hitTargetId = this.pickBindingAtClientPos(ev.clientX, ev.clientY, 'mouse');
+    if (!hitTargetId) return;
+    const rig = this.boundRigs.get(hitTargetId);
+    if (!rig) return;
+    this.clearPendingSingleTap();
+    this.lastTapRecord = null;
+    this.invokeInspectBinding(hitTargetId, rig.lastState);
   };
 
   private clearLoadedModel(): void {
+    this.interactionManager.clearAll();
+    this.clearPendingSingleTap();
+    this.lastTapRecord = null;
     for (const wall of this.cutawayWalls) {
       this.scene.remove(wall.capPlaneMesh);
     }
     this.cutawayWalls = [];
     this.roomRigs.clear();
     this.activeRoomId = null;
+    this.focusedTargetId = null;
     this.boundRigs.clear();
+    this.exhibitRigs.clear();
     this.meshToBindingId.clear();
     this.pickableMeshes = [];
     this.lastShadowSunPos.set(Number.NaN, Number.NaN, Number.NaN);
@@ -2354,6 +2998,7 @@ export class HakoniwaSceneEngine {
       this.hoveredBindingId = null;
       this.renderer.domElement.style.cursor = 'grab';
       this.callbacks.onHoverBinding?.(null);
+      this.callbacks.onHoverTarget?.(null);
     }
 
     disposeObjectResources(
@@ -2369,6 +3014,13 @@ export class HakoniwaSceneEngine {
 
     this.disposableGeometries.clear();
     this.disposableMaterials.clear();
+    this.airflowTexture?.dispose();
+    this.airflowTexture = null;
+    this.mistRingTexture?.dispose();
+    this.mistRingTexture = null;
+    this.musicNoteTextures[0]?.dispose();
+    this.musicNoteTextures[1]?.dispose();
+    this.musicNoteTextures = [null, null];
   }
 
   dispose(): void {
@@ -2379,6 +3031,7 @@ export class HakoniwaSceneEngine {
       this.rafId = 0;
     }
     this.clearLongPress();
+    this.clearPendingSingleTap();
     if (this.dprRestoreTimer !== null) {
       window.clearTimeout(this.dprRestoreTimer);
       this.dprRestoreTimer = null;
@@ -2395,6 +3048,14 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
 
     this.clearLoadedModel();
+    this.interactionManager.dispose();
+    this.airflowTexture?.dispose();
+    this.airflowTexture = null;
+    this.mistRingTexture?.dispose();
+    this.mistRingTexture = null;
+    this.musicNoteTextures[0]?.dispose();
+    this.musicNoteTextures[1]?.dispose();
+    this.musicNoteTextures = [null, null];
     this.plinthShadowPlane.geometry.dispose();
     (this.plinthShadowPlane.material as THREE.Material).dispose();
     this.plinthShadowTexture?.dispose();

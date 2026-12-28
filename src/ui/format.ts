@@ -86,13 +86,74 @@ const WEATHER_ZH: Record<string, string> = {
 };
 
 const HVAC_ZH: Record<string, string> = {
+  auto: '自动',
   heating: '制热',
+  heat: '制热',
   cooling: '制冷',
+  cool: '制冷',
   drying: '除湿',
+  dry: '除湿',
   fan: '送风',
+  fan_only: '送风',
+  heat_cool: '冷暖',
   idle: '待机',
-  off: '已关',
+  off: '关闭',
 };
+
+const HUMIDIFIER_MODE_ZH: Record<string, string> = {
+  sleep: '睡眠',
+  normal: '标准',
+  auto: '自动',
+  boost: '强力',
+  comfort: '舒适',
+  eco: '节能',
+  away: '离家',
+  home: '在家',
+};
+
+export function formatHvacModeLabel(mode: string): string {
+  return HVAC_ZH[mode.trim().toLowerCase()] ?? mode;
+}
+
+export function formatHumidifierModeLabel(mode: string): string {
+  return HUMIDIFIER_MODE_ZH[mode.trim().toLowerCase()] ?? mode;
+}
+
+export function formatRelativeChanged(
+  isoTimestamp: string | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!isoTimestamp) return null;
+  const parsed = Date.parse(isoTimestamp);
+  if (!Number.isFinite(parsed)) return null;
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} 小时前`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays} 天前`;
+}
+
+export function formatAnimateBubble(binding: DeviceBindingConfig, state: BindingState): string {
+  const formatted = formatBindingStatus(state);
+  if (state.kind === 'media_player') {
+    if (state.mediaTitle) {
+      return `${binding.name} · ${state.mediaTitle}`;
+    }
+    if (state.source) {
+      return `${binding.name} · ${state.source}`;
+    }
+  }
+  if (state.kind === 'vacuum' && state.batteryPercent !== null) {
+    return `${binding.name} · ${formatted.label} · ${state.batteryPercent}%`;
+  }
+  if (formatted.detail) {
+    return `${binding.name} · ${formatted.detail}`;
+  }
+  return `${binding.name} · ${formatted.label}`;
+}
 
 export function isNightSurface(plan: SunLightingPlan): boolean {
   return (
@@ -401,6 +462,9 @@ export function summarizeLiveBindings(
 }
 
 export function formatActionFeedback(name: string, action: BindingAction): string {
+  if (action.kind === 'animate') {
+    return name;
+  }
   if (action.kind !== 'call-service') {
     return name;
   }
