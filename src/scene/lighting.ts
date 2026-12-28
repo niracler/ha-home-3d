@@ -130,9 +130,13 @@ export function computeSunLighting(
 ): SunLightingPlan {
   const { elevation, azimuth } = extractSunPosition(sunEntity, themeMode, override);
 
-  // At night, keep a gentle high-angle moonlight direction so shadows stay grounded rather than projecting from below the floor.
-  const effectiveElev = elevation >= 4 ? elevation : Math.max(26, 36 - Math.min(18, Math.abs(elevation) * 0.4));
-  const effectiveAzim = elevation >= 4 ? azimuth : (azimuth + 180) % 360;
+  // Preserve true solar azimuth throughout daytime, golden hour, and upper twilight down to -4 deg,
+  // where directional intensity crosses 0 before smoothly fading in high-angle moonlight from the opposite side.
+  const useMoonlightDirection = elevation < -4;
+  const effectiveElev = useMoonlightDirection
+    ? Math.max(26, 36 - Math.min(18, Math.abs(elevation) * 0.4))
+    : Math.max(2, elevation);
+  const effectiveAzim = useMoonlightDirection ? (azimuth + 180) % 360 : azimuth;
   const direction = solarToWorldDirection(effectiveElev, effectiveAzim, northAngleDeg);
 
   if (elevation >= 18) {
@@ -160,32 +164,38 @@ export function computeSunLighting(
       elevationDeg: elevation,
       azimuthDeg: azimuth,
       direction,
-      sunColor: lerpHexColor(0xff944d, 0xffdba8, t),
-      sunIntensity: lerp(1.6, 2.2, t),
-      hemiSkyColor: lerpHexColor(0xb49bc8, 0xc4daf6, t),
-      hemiGroundColor: lerpHexColor(0x6e5544, 0x8d7053, t),
-      hemiIntensity: lerp(0.42, 0.52, t),
-      envIntensity: lerp(0.22, 0.28, t),
-      backgroundColor: lerpHexColor(0xc2b0a0, 0xd1c7b8, t),
-      indoorLightBoost: lerp(1.25, 0.85, t),
+      sunColor: lerpHexColor(0xff944d, 0xffe0b0, t),
+      sunIntensity: lerp(1.6, 2.35, t),
+      hemiSkyColor: lerpHexColor(0xb49bc8, 0xd2e4fb, t),
+      hemiGroundColor: lerpHexColor(0x6e5544, 0xa68768, t),
+      hemiIntensity: lerp(0.42, 0.68, t),
+      envIntensity: lerp(0.22, 0.32, t),
+      backgroundColor: lerpHexColor(0xc2b0a0, 0xd9d1c2, t),
+      indoorLightBoost: lerp(1.25, 0.65, t),
     };
   }
 
   if (elevation >= -8) {
     const t = (elevation + 8) / 10;
+    const sunColor = useMoonlightDirection
+      ? 0x84a6dc
+      : lerpHexColor(0xc76d5b, 0xff944d, (elevation + 4) / 6);
+    const sunIntensity = useMoonlightDirection
+      ? lerp(0, 0.36, (-4 - elevation) / 4)
+      : lerp(0, 1.6, (elevation + 4) / 6);
     return {
       phase: 'twilight',
       elevationDeg: elevation,
       azimuthDeg: azimuth,
       direction,
-      sunColor: lerpHexColor(0x7e9fd4, 0xff944d, t),
-      sunIntensity: lerp(0.45, 1.45, t),
-      hemiSkyColor: lerpHexColor(0x36476b, 0xb49bc8, t),
-      hemiGroundColor: lerpHexColor(0x25222c, 0x6e5544, t),
-      hemiIntensity: lerp(0.28, 0.42, t),
-      envIntensity: lerp(0.14, 0.22, t),
-      backgroundColor: lerpHexColor(0x1b2231, 0xc2b0a0, t),
-      indoorLightBoost: lerp(1.5, 1.25, t),
+      sunColor,
+      sunIntensity,
+      hemiSkyColor: lerpHexColor(0x334466, 0xb49bc8, t),
+      hemiGroundColor: lerpHexColor(0x1d1c24, 0x6e5544, t),
+      hemiIntensity: lerp(0.24, 0.42, t),
+      envIntensity: lerp(0.12, 0.22, t),
+      backgroundColor: lerpHexColor(0x181f2d, 0xc2b0a0, t),
+      indoorLightBoost: lerp(1.65, 1.25, t),
     };
   }
 

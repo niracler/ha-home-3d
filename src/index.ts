@@ -51,6 +51,7 @@ export {
 export {
   DEFAULT_CUTAWAY_HEIGHT,
   computeOrthoHalfHeight,
+  computePerspectiveFitDistance,
   evaluateCutawayStates,
   inferWallOutwardNormal,
   stepWallOpenness,

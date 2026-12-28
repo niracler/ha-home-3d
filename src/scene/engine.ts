@@ -11,6 +11,7 @@ import {
 import {
   DEFAULT_CUTAWAY_HEIGHT,
   computeOrthoHalfHeight,
+  computePerspectiveFitDistance,
   evaluateCutawayStates,
   inferWallOutwardNormal,
   stepWallOpenness,
@@ -273,6 +274,8 @@ export class HakoniwaSceneEngine {
   private dioramaRadius = 3.6;
   private dioramaCenter = new THREE.Vector3(0, 0.75, 0);
   private modelFootprint = { width: 5.4, depth: 4.4 };
+  private lastOrbitPreset = { azimuthDeg: 36, polarDeg: 52, distanceScale: DEFAULT_DISTANCE_SCALE };
+  private hasCustom3DCamera = false;
 
   private cutawayWalls: CutawayWallRig[] = [];
   private cutawayActive = false;
@@ -362,8 +365,8 @@ export class HakoniwaSceneEngine {
     this.orthoControls.touches.three = CameraControls.ACTION.TOUCH_TRUCK;
 
     this.syncControlsEnabled();
-    this.bindControlEvents(this.perspControls);
-    this.bindControlEvents(this.orthoControls);
+    this.bindControlEvents(this.perspControls, true);
+    this.bindControlEvents(this.orthoControls, false);
 
     this.loader = new GLTFLoader();
 
@@ -397,13 +400,18 @@ export class HakoniwaSceneEngine {
     this.renderer.shadowMap.needsUpdate = true;
   }
 
-  private bindControlEvents(controls: CameraControls): void {
+  private bindControlEvents(controls: CameraControls, trackCustom3D: boolean): void {
     controls.addEventListener('update', () => {
       if (!this.inTick) this.requestRender();
     });
     controls.addEventListener('control', () => {
       if (!this.inTick) this.requestRender();
     });
+    if (trackCustom3D) {
+      controls.addEventListener('controlstart', () => {
+        this.hasCustom3DCamera = true;
+      });
+    }
   }
 
   async loadDiorama(config: DioramaConfig, initialStates?: EntityStateMap): Promise<LoadedDioramaInfo> {
@@ -894,13 +902,9 @@ export class HakoniwaSceneEngine {
       this.viewMode = '3d';
       this.syncControlsEnabled();
     }
-    const az = THREE.MathUtils.degToRad(azimuthDeg);
-    const pol = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(polarDeg, 8, 82));
-    const dist = this.dioramaRadius * distanceScale;
-    const x = this.dioramaCenter.x + dist * Math.sin(pol) * Math.sin(az);
-    const y = this.dioramaCenter.y + dist * Math.cos(pol);
-    const z = this.dioramaCenter.z + dist * Math.sin(pol) * Math.cos(az);
-    void this.perspControls.setLookAt(x, y, z, this.dioramaCenter.x, this.dioramaCenter.y, this.dioramaCenter.z, animate);
+    this.lastOrbitPreset = { azimuthDeg, polarDeg, distanceScale };
+    this.hasCustom3DCamera = false;
+    this.positionPerspectiveCamera(azimuthDeg, polarDeg, distanceScale, animate);
     if (!animate) {
       this.perspControls.update(0);
       this.updateCutaways(0, true);
@@ -909,6 +913,31 @@ export class HakoniwaSceneEngine {
     } else {
       this.requestRender();
     }
+  }
+
+  private getViewportAspect(): number {
+    return Math.max(0.2, this.lastWidth / Math.max(1, this.lastHeight));
+  }
+
+  private positionPerspectiveCamera(
+    azimuthDeg: number,
+    polarDeg: number,
+    distanceScale: number,
+    animate: boolean,
+  ): void {
+    const az = THREE.MathUtils.degToRad(azimuthDeg);
+    const pol = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(polarDeg, 8, 82));
+    const dist = computePerspectiveFitDistance(
+      this.dioramaRadius,
+      this.perspCamera.fov,
+      this.getViewportAspect(),
+      distanceScale,
+    );
+    this.perspControls.maxDistance = Math.max(28, dist * 2.2);
+    const x = this.dioramaCenter.x + dist * Math.sin(pol) * Math.sin(az);
+    const y = this.dioramaCenter.y + dist * Math.cos(pol);
+    const z = this.dioramaCenter.z + dist * Math.sin(pol) * Math.cos(az);
+    void this.perspControls.setLookAt(x, y, z, this.dioramaCenter.x, this.dioramaCenter.y, this.dioramaCenter.z, animate);
   }
 
   resetView(animate = true): void {
@@ -1092,6 +1121,24 @@ export class HakoniwaSceneEngine {
     this.perspCamera.aspect = width / height;
     this.perspCamera.updateProjectionMatrix();
     this.updateOrthographicFrustum();
+
+    if (this.modelGroup) {
+      const fitDist = computePerspectiveFitDistance(
+        this.dioramaRadius,
+        this.perspCamera.fov,
+        this.getViewportAspect(),
+        this.lastOrbitPreset.distanceScale,
+      );
+      this.perspControls.maxDistance = Math.max(28, fitDist * 2.2);
+      if (this.viewMode === '3d' && !this.hasCustom3DCamera) {
+        this.positionPerspectiveCamera(
+          this.lastOrbitPreset.azimuthDeg,
+          this.lastOrbitPreset.polarDeg,
+          this.lastOrbitPreset.distanceScale,
+          false,
+        );
+      }
+    }
 
     this.activeControls.update(0);
     this.renderFrame();

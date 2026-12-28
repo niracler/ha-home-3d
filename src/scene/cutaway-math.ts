@@ -142,3 +142,22 @@ export function computeOrthoHalfHeight(
   const halfHeightForWidth = Math.max(0.5, modelWidth * 0.5) / safeAspect;
   return Math.max(halfDepth, halfHeightForWidth) * padding;
 }
+
+/**
+ * Computes an aspect-aware perspective camera distance so the Diorama's horizontal span
+ * stays framed inside narrow/portrait viewports while preserving `radius * distanceScale` on widescreens.
+ */
+export function computePerspectiveFitDistance(
+  radius: number,
+  fovDeg: number,
+  viewportAspect: number,
+  distanceScale = 3.15,
+  horizontalPadding = 1.12,
+): number {
+  const safeRadius = Math.max(0.5, radius);
+  const safeAspect = Math.max(0.2, viewportAspect);
+  const halfVerticalRad = ((fovDeg * Math.PI) / 180) * 0.5;
+  const tanHalfHorizontal = Math.tan(halfVerticalRad) * safeAspect;
+  const minHorizontalDist = (safeRadius * horizontalPadding) / Math.max(1e-4, tanHalfHorizontal);
+  return Math.max(safeRadius * distanceScale, minHorizontalDist);
+}

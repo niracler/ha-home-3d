@@ -50,6 +50,39 @@ test('computeSunLighting derives day, golden, twilight, and night phases from HA
   assert.ok(night.direction[1] > 0.35);
 });
 
+test('computeSunLighting preserves solar direction through golden hour and crosses zero intensity before moonlight', () => {
+  const lowGolden = computeSunLighting(
+    { entity_id: 'sun.sun', state: 'above_horizon', attributes: { elevation: 3.99, azimuth: 90 } },
+    0,
+  );
+  const midGolden = computeSunLighting(
+    { entity_id: 'sun.sun', state: 'above_horizon', attributes: { elevation: 4.0, azimuth: 90 } },
+    0,
+  );
+  assert.equal(lowGolden.phase, 'golden');
+  assert.equal(midGolden.phase, 'golden');
+  // Both point from East (+X) with virtually identical direction — no abrupt flip at 4 degrees
+  assert.ok(lowGolden.direction[0] > 0.99);
+  assert.ok(midGolden.direction[0] > 0.99);
+  assert.ok(Math.abs(lowGolden.direction[0] - midGolden.direction[0]) < 1e-3);
+  assert.ok(Math.abs(lowGolden.direction[1] - midGolden.direction[1]) < 1e-3);
+
+  // At -4 deg crossover, directional intensity reaches 0 so switching to opposite moonlight has no shadow jump
+  const duskZero = computeSunLighting(
+    { entity_id: 'sun.sun', state: 'below_horizon', attributes: { elevation: -4, azimuth: 90 } },
+    0,
+  );
+  assert.equal(duskZero.phase, 'twilight');
+  assert.equal(duskZero.sunIntensity, 0);
+
+  const moonFadeIn = computeSunLighting(
+    { entity_id: 'sun.sun', state: 'below_horizon', attributes: { elevation: -4.05, azimuth: 90 } },
+    0,
+  );
+  assert.ok(moonFadeIn.sunIntensity < 0.01);
+  assert.ok(moonFadeIn.direction[0] < 0);
+});
+
 test('kelvinToHex produces warm amber for 2700K and cool white for 6500K', () => {
   const warm = kelvinToHex(2700);
   const cool = kelvinToHex(6500);

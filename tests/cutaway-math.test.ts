@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_CUTAWAY_HEIGHT,
   computeOrthoHalfHeight,
+  computePerspectiveFitDistance,
   evaluateCutawayStates,
   inferWallOutwardNormal,
   stepWallOpenness,
@@ -84,4 +85,18 @@ test('computeOrthoHalfHeight fits both width and depth across landscape and port
   const landscapeHalfH = computeOrthoHalfHeight(modelWidth, modelDepth, 1.6);
   assert.ok(landscapeHalfH * 2 > modelDepth);
   assert.ok(landscapeHalfH * 2 * 1.6 > modelWidth);
+});
+
+test('computePerspectiveFitDistance widens distance in portrait viewports so horizontal span stays framed', () => {
+  const radius = Math.hypot(5.4, 4.4) * 0.5;
+  const fovDeg = 28;
+  const tanHalfV = Math.tan(((fovDeg * Math.PI) / 180) * 0.5);
+
+  const landscapeDist = computePerspectiveFitDistance(radius, fovDeg, 1.6);
+  const portraitDist = computePerspectiveFitDistance(radius, fovDeg, 0.5);
+
+  assert.ok(portraitDist > landscapeDist * 2, `Expected portrait distance ${portraitDist} >> landscape ${landscapeDist}`);
+  // Half-width visible at target plane = dist * tan(vfov / 2) * aspect; must exceed radius
+  const portraitVisibleHalfWidth = portraitDist * tanHalfV * 0.5;
+  assert.ok(portraitVisibleHalfWidth > radius, `Expected half-width ${portraitVisibleHalfWidth} > ${radius}`);
 });
