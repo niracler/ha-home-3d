@@ -111,7 +111,7 @@ export class HakoniwaCardElement extends LitElement {
   private markerLongPressTimer: number | null = null;
   private markerSuppressCleanupTimer: number | null = null;
   private markerPressStartPos: { x: number; y: number } | null = null;
-  private activeMarkerLongPress = false;
+  private markerTapCanceled = false;
   private suppressNextMarkerClick = false;
   private dialogPressedOutside = false;
 
@@ -477,7 +477,7 @@ export class HakoniwaCardElement extends LitElement {
       window.clearTimeout(this.markerSuppressCleanupTimer);
       this.markerSuppressCleanupTimer = null;
     }
-    this.activeMarkerLongPress = false;
+    this.markerTapCanceled = false;
     this.suppressNextMarkerClick = false;
   }
 
@@ -763,13 +763,13 @@ export class HakoniwaCardElement extends LitElement {
       window.clearTimeout(this.markerSuppressCleanupTimer);
       this.markerSuppressCleanupTimer = null;
     }
-    this.activeMarkerLongPress = false;
+    this.markerTapCanceled = false;
     this.suppressNextMarkerClick = false;
     this.markerPressStartPos = { x: ev.clientX, y: ev.clientY };
     this.markerLongPressTimer = window.setTimeout(() => {
       this.markerLongPressTimer = null;
       this.markerPressStartPos = null;
-      this.activeMarkerLongPress = true;
+      this.markerTapCanceled = true;
       this.suppressNextMarkerClick = true;
       this.dispatchMoreInfo(binding.entity);
     }, MARKER_LONG_PRESS_MS);
@@ -783,14 +783,26 @@ export class HakoniwaCardElement extends LitElement {
     );
     if (dist > 6) {
       this.clearMarkerLongPress();
+      this.markerTapCanceled = true;
+      this.suppressNextMarkerClick = true;
     }
   }
 
   private onMarkerPointerUp(ev: PointerEvent): void {
     ev.stopPropagation();
+    if (this.markerPressStartPos) {
+      const dist = Math.hypot(
+        ev.clientX - this.markerPressStartPos.x,
+        ev.clientY - this.markerPressStartPos.y,
+      );
+      if (dist > 6) {
+        this.markerTapCanceled = true;
+        this.suppressNextMarkerClick = true;
+      }
+    }
     this.clearMarkerLongPress();
-    if (this.activeMarkerLongPress) {
-      this.activeMarkerLongPress = false;
+    if (this.markerTapCanceled) {
+      this.markerTapCanceled = false;
       this.scheduleSuppressClickReset();
     }
   }
@@ -798,21 +810,25 @@ export class HakoniwaCardElement extends LitElement {
   private onMarkerPointerCancel(ev: PointerEvent): void {
     ev.stopPropagation();
     this.clearMarkerLongPress();
-    if (this.activeMarkerLongPress) {
-      this.activeMarkerLongPress = false;
+    if (this.markerTapCanceled) {
+      this.markerTapCanceled = false;
       this.scheduleSuppressClickReset();
     }
   }
 
   private onMarkerClick(binding: DeviceBindingConfig, ev: MouseEvent): void {
     ev.stopPropagation();
+    const pointerType = 'pointerType' in ev ? String((ev as PointerEvent).pointerType ?? '') : '';
+    const isPointerClick = pointerType !== '' || ev.detail > 0;
     if (this.suppressNextMarkerClick) {
       this.suppressNextMarkerClick = false;
       if (this.markerSuppressCleanupTimer !== null) {
         window.clearTimeout(this.markerSuppressCleanupTimer);
         this.markerSuppressCleanupTimer = null;
       }
-      return;
+      if (isPointerClick) {
+        return;
+      }
     }
     this.handleBindingActivate(binding);
   }
