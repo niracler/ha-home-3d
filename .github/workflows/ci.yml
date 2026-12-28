@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -28,5 +31,5 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Build Home Assistant card bundle
+      - name: Build Hakoniwa card bundle
         run: pnpm build

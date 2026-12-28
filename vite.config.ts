@@ -9,30 +9,14 @@ export default defineConfig(({ mode }) => {
         emptyOutDir: true,
         lib: {
           entry: 'src/index.ts',
-          name: 'HaHome3DCard',
+          name: 'HakoniwaCard',
           formats: ['es'],
-          fileName: () => 'ha-home-3d-card.js',
+          fileName: () => 'hakoniwa-card.js',
         },
         rolldownOptions: {
           output: {
             codeSplitting: false,
           },
-        },
-        target: 'es2022',
-        minify: true,
-      },
-    };
-  }
-
-  if (mode === 'embed') {
-    return {
-      base: './',
-      publicDir: false,
-      build: {
-        outDir: 'dist-embed',
-        emptyOutDir: true,
-        rolldownOptions: {
-          input: 'embed.html',
         },
         target: 'es2022',
         minify: true,

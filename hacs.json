@@ -1,6 +1,5 @@
 {
-  "name": "Home 3D Dollhouse Card",
-  "filename": "ha-home-3d-card.js",
-  "render_readme": true,
-  "homeassistant": "2026.1.0"
+  "name": "Hakoniwa",
+  "filename": "hakoniwa-card.js",
+  "render_readme": false
 }
