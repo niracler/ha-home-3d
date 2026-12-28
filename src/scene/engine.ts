@@ -297,6 +297,7 @@ export class HakoniwaSceneEngine {
   private needsRender = true;
   private disposed = false;
   private loadSeq = 0;
+  private stateSeq = 0;
 
   constructor(container: HTMLElement, options: SceneEngineOptions = {}) {
     this.container = container;
@@ -416,10 +417,7 @@ export class HakoniwaSceneEngine {
 
   async loadDiorama(config: DioramaConfig, initialStates?: EntityStateMap): Promise<LoadedDioramaInfo> {
     const token = ++this.loadSeq;
-    this.dioramaConfig = config;
-    if (initialStates) {
-      this.latestStates = initialStates;
-    }
+    const startStateSeq = this.stateSeq;
 
     const gltf = await this.loader.loadAsync(config.model);
     if (this.disposed || token !== this.loadSeq) {
@@ -428,6 +426,10 @@ export class HakoniwaSceneEngine {
     }
 
     this.clearLoadedModel();
+    this.dioramaConfig = config;
+    if (initialStates && this.stateSeq === startStateSeq) {
+      this.latestStates = initialStates;
+    }
 
     const root = new THREE.Group();
     root.name = 'HakoniwaModelRoot';
@@ -771,6 +773,7 @@ export class HakoniwaSceneEngine {
   }
 
   updateStates(states: EntityStateMap): void {
+    this.stateSeq += 1;
     this.latestStates = states;
     this.refreshLighting();
 
@@ -986,7 +989,7 @@ export class HakoniwaSceneEngine {
     const sunDist = this.dioramaRadius * 3.4;
     this.sunLight.position.set(
       this.dioramaCenter.x + plan.direction[0] * sunDist,
-      plan.direction[1] * sunDist,
+      this.dioramaCenter.y + plan.direction[1] * sunDist,
       this.dioramaCenter.z + plan.direction[2] * sunDist,
     );
     this.sunLight.target.position.copy(this.dioramaCenter);
