@@ -634,11 +634,13 @@ export const hakoniwaCardStyles = css`
     .toast-link {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       min-block-size: var(--_target-size);
+      min-inline-size: var(--_target-size);
       font-size: 12px;
       font-weight: 500;
       color: var(--_accent);
-      padding-inline-start: 8px;
+      padding-inline: 8px 4px;
       border-inline-start: 1px solid var(--_hairline);
     }
 
@@ -1017,6 +1019,7 @@ export const hakoniwaCardStyles = css`
     .btn-secondary,
     .btn-danger {
       min-block-size: max(36px, var(--_target-size));
+      min-inline-size: var(--_target-size);
       padding: 0 14px;
       border-radius: 8px;
       font-size: 13px;
