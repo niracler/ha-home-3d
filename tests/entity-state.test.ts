@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DeviceBindingConfig } from '../src/schema/diorama.ts';
 import {
+  createOptimisticSnapshot,
   describeBindingState,
+  doesRealStateMatchOptimistic,
   normalizeTemperatureToCelsius,
   parseNumericValue,
   resolveBindingAction,
@@ -298,5 +300,55 @@ test('resolveBindingAction enforces explicit turn_on/turn_off, offline blocking,
       intent: 'custom',
       confirm: false,
     },
+  );
+});
+
+test('createOptimisticSnapshot and doesRealStateMatchOptimistic handle power domains, rapid toggles, and climate mode restoration', () => {
+  const lampBinding = binding({ entity: 'light.desk' });
+  const lampOff = { entity_id: 'light.desk', state: 'off', attributes: { brightness: 200 } };
+  const turnOn = resolveBindingAction(lampBinding, { 'light.desk': lampOff });
+  const optOn = createOptimisticSnapshot(lampOff, turnOn);
+  assert.equal(optOn?.state, 'on');
+  assert.equal(doesRealStateMatchOptimistic({ entity_id: 'light.desk', state: 'on', attributes: {} }, optOn!), true);
+  assert.equal(doesRealStateMatchOptimistic(lampOff, optOn!), false);
+
+  // Rapid second tap against optimistic state resolves turn_off instead of repeating turn_on
+  const turnOff = resolveBindingAction(lampBinding, { 'light.desk': optOn! });
+  assert.equal(turnOff.kind, 'call-service');
+  assert.equal(turnOff.service, 'turn_off');
+  const optOff = createOptimisticSnapshot(optOn!, turnOff);
+  assert.equal(optOff?.state, 'off');
+
+  // Climate turn_on matches any real non-off HVAC mode restored by the hardware
+  const acBinding = binding({ entity: 'climate.bedroom' });
+  const acOff = {
+    entity_id: 'climate.bedroom',
+    state: 'off',
+    attributes: { supported_features: 425, hvac_modes: ['auto', 'cool', 'heat', 'off'] },
+  };
+  const acOnAction = resolveBindingAction(acBinding, { 'climate.bedroom': acOff });
+  const acOptOn = createOptimisticSnapshot(acOff, acOnAction);
+  assert.equal(acOptOn?.state, 'auto');
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'climate.bedroom', state: 'cool', attributes: { hvac_action: 'cooling' } },
+      acOptOn!,
+    ),
+    true,
+  );
+  assert.equal(doesRealStateMatchOptimistic(acOff, acOptOn!), false);
+
+  // Custom non-power actions do not fabricate optimistic snapshots
+  const customVacuum = binding({
+    entity: 'vacuum.mijia',
+    tap_action: 'call-service',
+    service: 'vacuum.start',
+  });
+  const vacAction = resolveBindingAction(customVacuum, {
+    'vacuum.mijia': { entity_id: 'vacuum.mijia', state: 'docked', attributes: {} },
+  });
+  assert.equal(
+    createOptimisticSnapshot({ entity_id: 'vacuum.mijia', state: 'docked', attributes: {} }, vacAction),
+    null,
   );
 });

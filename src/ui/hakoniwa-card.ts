@@ -6,10 +6,14 @@ import {
   type HakoniwaCardConfig,
 } from '../schema/diorama.ts';
 import {
+  createOptimisticSnapshot,
   describeBindingState,
+  doesRealStateMatchOptimistic,
+  isEntityAvailable,
   resolveBindingAction,
   type BindingAction,
   type EntityStateMap,
+  type EntityStateSnapshot,
 } from '../state/entity-state.ts';
 import type { ViewportMode } from '../scene/cutaway-math.ts';
 import type { SunLightingPlan } from '../scene/lighting.ts';
@@ -50,6 +54,7 @@ interface PendingConfirm {
 }
 
 const TOAST_DURATION_MS = 2600;
+const OPTIMISTIC_TIMEOUT_MS = 6000;
 const MARKER_LONG_PRESS_MS = 420;
 
 function formatZodIssues(err: ZodError): string {
@@ -119,6 +124,12 @@ export class HakoniwaCardElement extends LitElement {
     if (!this.isConnected) return;
     this._busyEntities = new Set(busy);
   });
+  private readonly optimisticOverrides = new Map<
+    string,
+    { snapshot: EntityStateSnapshot; token: number; timer: number; settled: boolean }
+  >();
+  private readonly latestIntentTokenByEntity = new Map<string, number>();
+  private optimisticSeq = 0;
 
   constructor() {
     super();
@@ -163,12 +174,13 @@ export class HakoniwaCardElement extends LitElement {
     this._hass = next;
     if (!this._config) return;
 
-    if (!this.hasWatchedStateChanged(prev?.states, next?.states)) {
+    const reconciled = this.reconcileOptimisticOverrides(next?.states);
+    if (!reconciled && !this.hasWatchedStateChanged(prev?.states, next?.states)) {
       return;
     }
 
     if (this.engine && next?.states) {
-      this.engine.updateStates(next.states);
+      this.engine.updateStates(this.getEffectiveStates());
     }
     this.requestUpdate();
   }
@@ -197,6 +209,7 @@ export class HakoniwaCardElement extends LitElement {
         }
         const pendingDiffers = this.requestedDioramaSignature !== nextSignature;
         if (dioramaChanged) {
+          this.clearAllOptimisticOverrides();
           void this.loadConfiguredDiorama();
         } else if (pendingDiffers) {
           // Reverting back to the currently rendered Diorama while another load is still in flight:
@@ -207,10 +220,10 @@ export class HakoniwaCardElement extends LitElement {
           this._loading = false;
           this._loadError = null;
           if (this._hass?.states) {
-            this.engine.updateStates(this._hass.states);
+            this.engine.updateStates(this.getEffectiveStates());
           }
         } else if (this._hass?.states) {
-          this.engine.updateStates(this._hass.states);
+          this.engine.updateStates(this.getEffectiveStates());
         }
       }
       this.requestUpdate();
@@ -403,6 +416,10 @@ export class HakoniwaCardElement extends LitElement {
         onRoomChange: (roomId: string | null) => {
           this._activeRoomId = roomId;
         },
+        onInteractionChange: (interacting: boolean) => {
+          const shell = this.renderRoot.querySelector<HTMLElement>('.shell');
+          shell?.classList.toggle('is-interacting', interacting);
+        },
         onFrameRendered: (markers) => {
           this.latestMarkers.clear();
           for (const m of markers) {
@@ -427,7 +444,7 @@ export class HakoniwaCardElement extends LitElement {
     this._loading = true;
     this._loadError = null;
     try {
-      await targetEngine.loadDiorama(targetDiorama, this._hass?.states ?? {});
+      await targetEngine.loadDiorama(targetDiorama, this.getEffectiveStates());
       if (gen !== this.cardLoadGeneration || this.engine !== targetEngine) return;
       this.loadedModelUrl = targetDiorama.model;
       this.loadedDioramaSignature = targetSignature;
@@ -479,6 +496,60 @@ export class HakoniwaCardElement extends LitElement {
     }
     this.markerTapCanceled = false;
     this.suppressNextMarkerClick = false;
+    this.clearAllOptimisticOverrides();
+  }
+
+  private getEffectiveStates(): EntityStateMap {
+    const base = this._hass?.states ?? {};
+    if (this.optimisticOverrides.size === 0) return base;
+    const merged: Record<string, EntityStateSnapshot | undefined> = { ...base };
+    for (const [entityId, entry] of this.optimisticOverrides) {
+      merged[entityId] = entry.snapshot;
+    }
+    return merged;
+  }
+
+  private syncEffectiveStates(): void {
+    if (!this.isConnected) return;
+    if (this.engine) {
+      this.engine.updateStates(this.getEffectiveStates());
+    }
+    this.requestUpdate();
+  }
+
+  private clearOptimisticOverride(entityId: string): boolean {
+    const existing = this.optimisticOverrides.get(entityId);
+    if (!existing) return false;
+    window.clearTimeout(existing.timer);
+    this.optimisticOverrides.delete(entityId);
+    return true;
+  }
+
+  private clearAllOptimisticOverrides(): void {
+    for (const entry of this.optimisticOverrides.values()) {
+      window.clearTimeout(entry.timer);
+    }
+    this.optimisticOverrides.clear();
+    this.latestIntentTokenByEntity.clear();
+  }
+
+  private reconcileOptimisticOverrides(realStates: EntityStateMap | undefined): boolean {
+    if (this.optimisticOverrides.size === 0) return false;
+    let changed = false;
+    for (const [entityId, entry] of [...this.optimisticOverrides.entries()]) {
+      const real = realStates?.[entityId];
+      // Always honor authoritative missing/unavailable/unknown states immediately, even while in flight.
+      if (!real || !isEntityAvailable(real)) {
+        this.clearOptimisticOverride(entityId);
+        changed = true;
+        continue;
+      }
+      if (entry.settled && doesRealStateMatchOptimistic(real, entry.snapshot)) {
+        this.clearOptimisticOverride(entityId);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   private syncMarkerDomTransforms(): void {
@@ -516,7 +587,7 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private handleBindingActivate(binding: DeviceBindingConfig): void {
-    const states = this._hass?.states ?? {};
+    const states = this.getEffectiveStates();
     const action = resolveBindingAction(binding, states);
 
     if (action.kind === 'disabled') {
@@ -594,6 +665,30 @@ export class HakoniwaCardElement extends LitElement {
       return;
     }
     const hass = this._hass;
+    const currentEffective = this.getEffectiveStates()[binding.entity];
+    const optimistic = createOptimisticSnapshot(currentEffective, action);
+    const token = ++this.optimisticSeq;
+    this.latestIntentTokenByEntity.set(binding.entity, token);
+
+    // Apply optimistic 3D + UI state and feedback immediately without waiting on network roundtrips.
+    if (optimistic) {
+      this.clearOptimisticOverride(binding.entity);
+      const timer = window.setTimeout(() => {
+        const active = this.optimisticOverrides.get(binding.entity);
+        if (!active || active.token !== token) return;
+        this.clearOptimisticOverride(binding.entity);
+        this.syncEffectiveStates();
+      }, OPTIMISTIC_TIMEOUT_MS);
+      this.optimisticOverrides.set(binding.entity, {
+        snapshot: optimistic,
+        token,
+        timer,
+        settled: false,
+      });
+      this.syncEffectiveStates();
+    }
+    this.showToast(formatActionFeedback(binding.name, action), binding.entity, false);
+
     try {
       await this.serviceQueue.enqueue(
         {
@@ -605,11 +700,23 @@ export class HakoniwaCardElement extends LitElement {
         },
         (domain, service, data) => hass.callService(domain, service, data),
       );
-      if (this.isConnected) {
-        this.showToast(formatActionFeedback(binding.name, action), binding.entity, false);
+      const current = this.optimisticOverrides.get(binding.entity);
+      if (current && current.token === token) {
+        current.settled = true;
+        const real = this._hass?.states?.[binding.entity];
+        if (!real || !isEntityAvailable(real) || doesRealStateMatchOptimistic(real, current.snapshot)) {
+          this.clearOptimisticOverride(binding.entity);
+          this.syncEffectiveStates();
+        }
       }
     } catch (err) {
-      if (this.isConnected) {
+      const current = this.optimisticOverrides.get(binding.entity);
+      const isLatestIntent = this.latestIntentTokenByEntity.get(binding.entity) === token;
+      if (current && current.token === token) {
+        this.clearOptimisticOverride(binding.entity);
+        this.syncEffectiveStates();
+      }
+      if (this.isConnected && isLatestIntent) {
         const reason = err instanceof Error ? err.message : '指令发送失败';
         this.showToast(`${binding.name} · ${reason}`, binding.entity, true);
       }
@@ -1050,7 +1157,7 @@ export class HakoniwaCardElement extends LitElement {
     }
 
     const config = this._config;
-    const states = this._hass?.states ?? {};
+    const states = this.getEffectiveStates();
     const envSummary = formatEnvironmentSummary(config.diorama.environment, states);
     const overview = summarizeLiveBindings(config.diorama.bindings, states);
     const allOffline =

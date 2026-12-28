@@ -95,7 +95,11 @@ const HVAC_ZH: Record<string, string> = {
 };
 
 export function isNightSurface(plan: SunLightingPlan): boolean {
-  return plan.phase === 'night' || (plan.phase === 'twilight' && plan.elevationDeg < -3);
+  return (
+    plan.phase === 'night' ||
+    plan.phase === 'twilight' ||
+    (plan.phase === 'golden' && plan.elevationDeg < 8)
+  );
 }
 
 export function formatTemperatureC(celsius: number, decimals = 1): string {

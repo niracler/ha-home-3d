@@ -21,8 +21,12 @@ export interface SunLightingPlan {
   hemiSkyColor: number;
   hemiGroundColor: number;
   hemiIntensity: number;
+  fillColor: number;
+  fillIntensity: number;
   envIntensity: number;
   backgroundColor: number;
+  backdropCenterColor: number;
+  backdropEdgeColor: number;
   /** Multiplier for interior artificial lights (boosted at dusk/night for warm cozy glow). */
   indoorLightBoost: number;
 }
@@ -146,43 +150,68 @@ export function computeSunLighting(
       elevationDeg: elevation,
       azimuthDeg: azimuth,
       direction,
-      sunColor: lerpHexColor(0xffe0b0, 0xfff3db, t),
-      sunIntensity: lerp(2.35, 2.85, t),
-      hemiSkyColor: lerpHexColor(0xd2e4fb, 0xe1effe, t),
-      hemiGroundColor: 0xa68768,
-      hemiIntensity: lerp(0.68, 0.78, t),
-      envIntensity: lerp(0.32, 0.42, t),
-      backgroundColor: lerpHexColor(0xd9d1c2, 0xe2dbd0, t),
+      sunColor: lerpHexColor(0xffe6bf, 0xfff5e4, t),
+      sunIntensity: lerp(1.65, 1.95, t),
+      hemiSkyColor: lerpHexColor(0xedece5, 0xf5f4ee, t),
+      hemiGroundColor: 0xba9d7d,
+      hemiIntensity: lerp(0.56, 0.64, t),
+      fillColor: 0xdbe8f5,
+      fillIntensity: lerp(0.18, 0.22, t),
+      envIntensity: lerp(0.22, 0.28, t),
+      backgroundColor: lerpHexColor(0xe4dfd6, 0xedeae2, t),
+      backdropCenterColor: lerpHexColor(0xeeebe4, 0xf5f2eb, t),
+      backdropEdgeColor: lerpHexColor(0xd8d2c7, 0xe2ddd3, t),
       indoorLightBoost: 1.25,
     };
   }
 
   if (elevation >= 2) {
     const t = (elevation - 2) / 16;
+    const k = t * t * (3 - 2 * t);
+    // Keep golden-hour backdrops out of the low-contrast mid-grey band: stay luminous warm parchment
+    // above 8 deg (dark ink surface) and step cleanly into deep sunset espresso below 8 deg (light ink surface).
+    const isLightBackdrop = elevation >= 8;
+    const lightK = Math.max(0, Math.min(1, (elevation - 8) / 10));
+    const darkK = Math.max(0, Math.min(1, (elevation - 2) / 6));
+    const backgroundColor = isLightBackdrop
+      ? lerpHexColor(0xdcd1c1, 0xe4dfd6, lightK)
+      : lerpHexColor(0x2f2925, 0x3e3630, darkK);
+    const backdropCenterColor = isLightBackdrop
+      ? lerpHexColor(0xe8dfd1, 0xeeebe4, lightK)
+      : lerpHexColor(0x3a322d, 0x4c423b, darkK);
+    const backdropEdgeColor = isLightBackdrop
+      ? lerpHexColor(0xcfc2b0, 0xd8d2c7, lightK)
+      : lerpHexColor(0x231f1c, 0x302924, darkK);
     return {
       phase: 'golden',
       elevationDeg: elevation,
       azimuthDeg: azimuth,
       direction,
-      sunColor: lerpHexColor(0xff944d, 0xffe0b0, t),
-      sunIntensity: lerp(1.6, 2.35, t),
-      hemiSkyColor: lerpHexColor(0xb49bc8, 0xd2e4fb, t),
-      hemiGroundColor: lerpHexColor(0x6e5544, 0xa68768, t),
-      hemiIntensity: lerp(0.42, 0.68, t),
-      envIntensity: lerp(0.22, 0.32, t),
-      backgroundColor: lerpHexColor(0xc2b0a0, 0xd9d1c2, t),
-      indoorLightBoost: lerp(1.5, 1.25, t),
+      sunColor: lerpHexColor(0xffa466, 0xffe6bf, k),
+      sunIntensity: lerp(1.0, 1.65, k),
+      hemiSkyColor: lerpHexColor(0xd9c8be, 0xedece5, k),
+      hemiGroundColor: lerpHexColor(0x82634c, 0xba9d7d, k),
+      hemiIntensity: lerp(0.4, 0.56, k),
+      fillColor: lerpHexColor(0xaab8cc, 0xdbe8f5, k),
+      fillIntensity: lerp(0.14, 0.18, k),
+      envIntensity: lerp(0.15, 0.22, k),
+      backgroundColor,
+      backdropCenterColor,
+      backdropEdgeColor,
+      indoorLightBoost: lerp(1.6, 1.25, k),
     };
   }
 
   if (elevation >= -8) {
     const t = (elevation + 8) / 10;
+    const duskT = Math.max(0, Math.min(1, (elevation + 2) / 4));
+    const duskK = duskT * duskT;
     const sunColor = useMoonlightDirection
-      ? 0x84a6dc
-      : lerpHexColor(0xc76d5b, 0xff944d, (elevation + 4) / 6);
+      ? 0x9aa8bd
+      : lerpHexColor(0xc7745e, 0xffa466, (elevation + 4) / 6);
     const sunIntensity = useMoonlightDirection
-      ? lerp(0, 0.36, (-4 - elevation) / 4)
-      : lerp(0, 1.6, (elevation + 4) / 6);
+      ? lerp(0, 0.13, (-4 - elevation) / 4)
+      : lerp(0, 1.0, (elevation + 4) / 6);
     return {
       phase: 'twilight',
       elevationDeg: elevation,
@@ -190,12 +219,16 @@ export function computeSunLighting(
       direction,
       sunColor,
       sunIntensity,
-      hemiSkyColor: lerpHexColor(0x334466, 0xb49bc8, t),
-      hemiGroundColor: lerpHexColor(0x1d1c24, 0x6e5544, t),
-      hemiIntensity: lerp(0.24, 0.42, t),
-      envIntensity: lerp(0.12, 0.22, t),
-      backgroundColor: lerpHexColor(0x22201d, 0xc2b0a0, t),
-      indoorLightBoost: lerp(1.85, 1.5, t),
+      hemiSkyColor: lerpHexColor(0x959dab, 0xd9c8be, t),
+      hemiGroundColor: lerpHexColor(0x5b4b3c, 0x82634c, t),
+      hemiIntensity: lerp(0.27, 0.4, t),
+      fillColor: lerpHexColor(0x8f99aa, 0xaab8cc, t),
+      fillIntensity: lerp(0.12, 0.14, t),
+      envIntensity: lerp(0.10, 0.15, t),
+      backgroundColor: lerpHexColor(0x23211e, 0x2f2925, duskK),
+      backdropCenterColor: lerpHexColor(0x2d2a26, 0x3a322d, duskK),
+      backdropEdgeColor: lerpHexColor(0x1a1916, 0x231f1c, duskK),
+      indoorLightBoost: lerp(1.95, 1.6, t),
     };
   }
 
@@ -204,13 +237,17 @@ export function computeSunLighting(
     elevationDeg: elevation,
     azimuthDeg: azimuth,
     direction,
-    sunColor: 0x84a6dc,
-    sunIntensity: 0.36,
-    hemiSkyColor: 0x334466,
-    hemiGroundColor: 0x1d1c24,
-    hemiIntensity: 0.24,
-    envIntensity: 0.12,
+    sunColor: 0x9aa8bd,
+    sunIntensity: 0.13,
+    hemiSkyColor: 0x959dab,
+    hemiGroundColor: 0x5b4b3c,
+    hemiIntensity: 0.27,
+    fillColor: 0x8f99aa,
+    fillIntensity: 0.12,
+    envIntensity: 0.10,
     backgroundColor: 0x22201d,
-    indoorLightBoost: 1.85,
+    backdropCenterColor: 0x2c2925,
+    backdropEdgeColor: 0x191815,
+    indoorLightBoost: 1.95,
   };
 }
