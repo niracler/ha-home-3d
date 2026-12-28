@@ -434,6 +434,11 @@ export class HakoniwaSceneEngine {
     }
   }
 
+  /** Supersedes any in-flight `loadDiorama` request so it disposes cleanly instead of replacing the rendered model. */
+  cancelPendingLoad(): void {
+    this.loadSeq += 1;
+  }
+
   async loadDiorama(config: DioramaConfig, initialStates?: EntityStateMap): Promise<LoadedDioramaInfo> {
     const token = ++this.loadSeq;
     const startStateSeq = this.stateSeq;

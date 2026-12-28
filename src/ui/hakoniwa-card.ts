@@ -112,17 +112,21 @@ export class HakoniwaCardElement extends LitElement {
   private watchedEntityIds = new Set<string>();
   private loadedModelUrl: string | null = null;
   private loadedDioramaSignature: string | null = null;
+  private requestedDioramaSignature: string | null = null;
   private cardLoadGeneration = 0;
   private engine: HakoniwaSceneEngine | null = null;
   private latestMarkers = new Map<string, ProjectedBindingMarker>();
 
   private toastTimer: number | null = null;
   private markerLongPressTimer: number | null = null;
+  private markerSuppressCleanupTimer: number | null = null;
   private markerPressStartPos: { x: number; y: number } | null = null;
-  private suppressMarkerClickUntilMs = 0;
+  private activeMarkerLongPress = false;
+  private suppressNextMarkerClick = false;
   private dialogPressedOutside = false;
 
   private readonly serviceQueue = new EntityServiceQueue((busy) => {
+    if (!this.isConnected) return;
     this._busyEntities = new Set(busy);
   });
 
@@ -194,8 +198,20 @@ export class HakoniwaCardElement extends LitElement {
         if (prevTheme !== parsed.theme_mode) {
           this.engine.setThemeMode(parsed.theme_mode);
         }
+        const pendingDiffers = this.requestedDioramaSignature !== nextSignature;
         if (dioramaChanged) {
           void this.loadConfiguredDiorama();
+        } else if (pendingDiffers) {
+          // Reverting back to the currently rendered Diorama while another load is still in flight:
+          // cancel the superseded load so it cannot overwrite the active model once it resolves.
+          this.cardLoadGeneration += 1;
+          this.engine.cancelPendingLoad();
+          this.requestedDioramaSignature = nextSignature;
+          this._loading = false;
+          this._loadError = null;
+          if (this._hass?.states) {
+            this.engine.updateStates(this._hass.states);
+          }
         } else if (this._hass?.states) {
           this.engine.updateStates(this._hass.states);
         }
@@ -248,13 +264,13 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   protected override firstUpdated(): void {
-    if (this._config && !this._configError) {
+    if (this.isConnected && this._config && !this._configError) {
       this.mountEngine();
     }
   }
 
   protected override updated(changed: PropertyValues): void {
-    if (this._config && !this._configError && !this.engine) {
+    if (this.isConnected && this._config && !this._configError && !this.engine) {
       this.mountEngine();
     }
     if (changed.has('_hoveredBindingId') || changed.has('_drawerOpen') || changed.has('showMarkers')) {
@@ -326,7 +342,7 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private mountEngine(): void {
-    if (!this._config || this.engine) return;
+    if (!this.isConnected || !this._config || this.engine) return;
     const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
     if (!stage) return;
 
@@ -379,6 +395,7 @@ export class HakoniwaCardElement extends LitElement {
     const targetEngine = this.engine;
     const targetDiorama = this._config.diorama;
     const targetSignature = JSON.stringify(targetDiorama);
+    this.requestedDioramaSignature = targetSignature;
     this._loading = true;
     this._loadError = null;
     try {
@@ -410,6 +427,7 @@ export class HakoniwaCardElement extends LitElement {
     }
     this.loadedModelUrl = null;
     this.loadedDioramaSignature = null;
+    this.requestedDioramaSignature = null;
     this.latestMarkers.clear();
   }
 
@@ -422,6 +440,12 @@ export class HakoniwaCardElement extends LitElement {
       window.clearTimeout(this.markerLongPressTimer);
       this.markerLongPressTimer = null;
     }
+    if (this.markerSuppressCleanupTimer !== null) {
+      window.clearTimeout(this.markerSuppressCleanupTimer);
+      this.markerSuppressCleanupTimer = null;
+    }
+    this.activeMarkerLongPress = false;
+    this.suppressNextMarkerClick = false;
   }
 
   private syncMarkerDomTransforms(): void {
@@ -544,13 +568,18 @@ export class HakoniwaCardElement extends LitElement {
           domain: action.domain,
           service: action.service,
           serviceData: { ...action.serviceData, ...action.target },
+          coalesce: action.intent === 'turn_on' || action.intent === 'turn_off',
         },
         (domain, service, data) => hass.callService(domain, service, data),
       );
-      this.showToast(formatActionFeedback(binding.name, action), binding.entity, false);
+      if (this.isConnected) {
+        this.showToast(formatActionFeedback(binding.name, action), binding.entity, false);
+      }
     } catch (err) {
-      const reason = err instanceof Error ? err.message : '指令发送失败';
-      this.showToast(`${binding.name} · ${reason}`, binding.entity, true);
+      if (this.isConnected) {
+        const reason = err instanceof Error ? err.message : '指令发送失败';
+        this.showToast(`${binding.name} · ${reason}`, binding.entity, true);
+      }
     }
   }
 
@@ -589,15 +618,31 @@ export class HakoniwaCardElement extends LitElement {
     this.markerPressStartPos = null;
   }
 
+  private scheduleSuppressClickReset(): void {
+    if (this.markerSuppressCleanupTimer !== null) {
+      window.clearTimeout(this.markerSuppressCleanupTimer);
+    }
+    this.markerSuppressCleanupTimer = window.setTimeout(() => {
+      this.markerSuppressCleanupTimer = null;
+      this.suppressNextMarkerClick = false;
+    }, 400);
+  }
+
   private onMarkerPointerDown(binding: DeviceBindingConfig, ev: PointerEvent): void {
     ev.stopPropagation();
     this.clearMarkerLongPress();
-    this.suppressMarkerClickUntilMs = 0;
+    if (this.markerSuppressCleanupTimer !== null) {
+      window.clearTimeout(this.markerSuppressCleanupTimer);
+      this.markerSuppressCleanupTimer = null;
+    }
+    this.activeMarkerLongPress = false;
+    this.suppressNextMarkerClick = false;
     this.markerPressStartPos = { x: ev.clientX, y: ev.clientY };
     this.markerLongPressTimer = window.setTimeout(() => {
       this.markerLongPressTimer = null;
       this.markerPressStartPos = null;
-      this.suppressMarkerClickUntilMs = performance.now() + 500;
+      this.activeMarkerLongPress = true;
+      this.suppressNextMarkerClick = true;
       this.dispatchMoreInfo(binding.entity);
     }, MARKER_LONG_PRESS_MS);
   }
@@ -616,17 +661,29 @@ export class HakoniwaCardElement extends LitElement {
   private onMarkerPointerUp(ev: PointerEvent): void {
     ev.stopPropagation();
     this.clearMarkerLongPress();
+    if (this.activeMarkerLongPress) {
+      this.activeMarkerLongPress = false;
+      this.scheduleSuppressClickReset();
+    }
   }
 
   private onMarkerPointerCancel(ev: PointerEvent): void {
     ev.stopPropagation();
     this.clearMarkerLongPress();
+    if (this.activeMarkerLongPress) {
+      this.activeMarkerLongPress = false;
+      this.scheduleSuppressClickReset();
+    }
   }
 
   private onMarkerClick(binding: DeviceBindingConfig, ev: MouseEvent): void {
     ev.stopPropagation();
-    if (performance.now() < this.suppressMarkerClickUntilMs) {
-      this.suppressMarkerClickUntilMs = 0;
+    if (this.suppressNextMarkerClick) {
+      this.suppressNextMarkerClick = false;
+      if (this.markerSuppressCleanupTimer !== null) {
+        window.clearTimeout(this.markerSuppressCleanupTimer);
+        this.markerSuppressCleanupTimer = null;
+      }
       return;
     }
     this.handleBindingActivate(binding);

@@ -9,23 +9,28 @@ export interface ServiceCallCommand {
   domain: string;
   service: string;
   serviceData: Record<string, unknown>;
+  /**
+   * When true (explicit idempotent power commands such as `turn_on`/`turn_off`),
+   * rapid queued activations replace the trailing coalescable command with the latest intent.
+   * Non-idempotent custom services default to `false` and execute strictly in FIFO order.
+   */
+  coalesce?: boolean;
+}
+
+interface QueuedEntry {
+  command: ServiceCallCommand;
+  caller: ServiceCaller;
+  resolvers: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
 }
 
 /**
  * Serializes service calls per entity so rapid taps do not overlap in flight.
- * If another command arrives for the same entity while one is already running,
- * only the latest pending command is retained and executed next.
+ * Explicit power-state commands (`coalesce: true`) collapse trailing pending intents
+ * to the latest state, while custom/non-idempotent services execute every call in FIFO order.
  */
 export class EntityServiceQueue {
   private readonly activeEntities = new Set<string>();
-  private readonly pendingByEntity = new Map<
-    string,
-    {
-      command: ServiceCallCommand;
-      caller: ServiceCaller;
-      resolvers: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
-    }
-  >();
+  private readonly queueByEntity = new Map<string, QueuedEntry[]>();
   private readonly onBusyChange?: (busyEntities: ReadonlySet<string>) => void;
 
   constructor(onBusyChange?: (busyEntities: ReadonlySet<string>) => void) {
@@ -42,19 +47,19 @@ export class EntityServiceQueue {
     }
 
     return new Promise<void>((resolve, reject) => {
-      const existing = this.pendingByEntity.get(command.entityId);
-      if (existing) {
-        // Supersede previous queued intent with the latest command; resolve superseded callers cleanly
-        // once the latest intent settles.
-        existing.command = command;
-        existing.caller = caller;
-        existing.resolvers.push({ resolve, reject });
+      const queue = this.queueByEntity.get(command.entityId) ?? [];
+      const tail = queue[queue.length - 1];
+      if (command.coalesce && tail?.command.coalesce) {
+        tail.command = command;
+        tail.caller = caller;
+        tail.resolvers.push({ resolve, reject });
       } else {
-        this.pendingByEntity.set(command.entityId, {
+        queue.push({
           command,
           caller,
           resolvers: [{ resolve, reject }],
         });
+        this.queueByEntity.set(command.entityId, queue);
       }
     });
   }
@@ -67,9 +72,12 @@ export class EntityServiceQueue {
     try {
       await caller(command.domain, command.service, command.serviceData);
     } finally {
-      const next = this.pendingByEntity.get(entityId);
+      const queue = this.queueByEntity.get(entityId);
+      const next = queue?.shift();
       if (next) {
-        this.pendingByEntity.delete(entityId);
+        if (queue && queue.length === 0) {
+          this.queueByEntity.delete(entityId);
+        }
         void this.runCommand(next.command, next.caller).then(
           () => {
             for (const r of next.resolvers) r.resolve();

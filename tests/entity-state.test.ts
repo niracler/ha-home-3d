@@ -232,14 +232,49 @@ test('resolveBindingAction enforces explicit turn_on/turn_off, offline blocking,
     confirm: true,
   });
 
-  const unsupportedClimateToggle = binding({
-    entity: 'climate.living_ac',
-    tap_action: 'call-service',
-    service: 'climate.toggle',
-  });
+  const climateBinding = binding({ entity: 'climate.living_ac' });
   assert.deepEqual(
-    resolveBindingAction(unsupportedClimateToggle, {
-      'climate.living_ac': { entity_id: 'climate.living_ac', state: 'cool', attributes: {} },
+    resolveBindingAction(climateBinding, {
+      'climate.living_ac': {
+        entity_id: 'climate.living_ac',
+        state: 'off',
+        attributes: { supported_features: 425 },
+      },
+    }),
+    {
+      kind: 'call-service',
+      domain: 'climate',
+      service: 'turn_on',
+      target: { entity_id: 'climate.living_ac' },
+      intent: 'turn_on',
+      confirm: false,
+    },
+  );
+  assert.deepEqual(
+    resolveBindingAction(climateBinding, {
+      'climate.living_ac': {
+        entity_id: 'climate.living_ac',
+        state: 'cool',
+        attributes: { supported_features: 425 },
+      },
+    }),
+    {
+      kind: 'call-service',
+      domain: 'climate',
+      service: 'turn_off',
+      target: { entity_id: 'climate.living_ac' },
+      intent: 'turn_off',
+      confirm: false,
+    },
+  );
+  // Climate device lacking TURN_ON (bit 256) falls back cleanly to more-info when off
+  assert.deepEqual(
+    resolveBindingAction(climateBinding, {
+      'climate.living_ac': {
+        entity_id: 'climate.living_ac',
+        state: 'off',
+        attributes: { supported_features: 1 },
+      },
     }),
     { kind: 'more-info', entityId: 'climate.living_ac' },
   );
