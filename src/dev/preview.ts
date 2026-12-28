@@ -86,12 +86,16 @@ function setTimePreset(preset: 'day' | 'golden' | 'night'): void {
   }
 }
 
-function setMode(mode: '3d' | '2d', animate = true): void {
+function syncModeButtons(mode: '3d' | '2d'): void {
   currentMode = mode;
-  engine.setViewMode(mode, animate);
   for (const btn of controlsEl.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   }
+}
+
+function setMode(mode: '3d' | '2d', animate = true): void {
+  syncModeButtons(mode);
+  engine.setViewMode(mode, animate);
 }
 
 function toggleDoor(forceOpen?: boolean): void {
@@ -113,10 +117,13 @@ controlsEl.addEventListener('click', (ev) => {
   } else if (btn.dataset.time === 'day' || btn.dataset.time === 'golden' || btn.dataset.time === 'night') {
     setTimePreset(btn.dataset.time);
   } else if (btn.dataset.pose === 'front') {
+    syncModeButtons('3d');
     engine.setOrbitPose(36, 52, 3.15, true);
   } else if (btn.dataset.pose === 'back') {
+    syncModeButtons('3d');
     engine.setOrbitPose(-142, 52, 3.15, true);
   } else if (btn.dataset.pose === 'overview') {
+    syncModeButtons('3d');
     engine.setOrbitPose(36, 20, 3.25, true);
   } else if (btn.hasAttribute('data-toggle-door')) {
     toggleDoor();

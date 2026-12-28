@@ -937,6 +937,11 @@ export class HakoniwaSceneEngine {
       distanceScale,
     );
     this.perspControls.maxDistance = Math.max(28, dist * 2.2);
+    const requiredFar = Math.max(120, dist * 4);
+    if (this.perspCamera.far < requiredFar) {
+      this.perspCamera.far = requiredFar;
+      this.perspCamera.updateProjectionMatrix();
+    }
     const x = this.dioramaCenter.x + dist * Math.sin(pol) * Math.sin(az);
     const y = this.dioramaCenter.y + dist * Math.cos(pol);
     const z = this.dioramaCenter.z + dist * Math.sin(pol) * Math.cos(az);
@@ -1283,7 +1288,11 @@ export class HakoniwaSceneEngine {
     this.boundRigs.clear();
     this.meshToBindingId.clear();
     this.pickableMeshes = [];
-    this.hoveredBindingId = null;
+    if (this.hoveredBindingId !== null) {
+      this.hoveredBindingId = null;
+      this.renderer.domElement.style.cursor = 'grab';
+      this.callbacks.onHoverBinding?.(null);
+    }
 
     disposeObjectResources(
       this.modelGroup,
