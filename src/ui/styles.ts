@@ -446,17 +446,20 @@ export const hakoniwaCardStyles = css`
       opacity: 0;
       pointer-events: none;
       will-change: transform;
-      touch-action: manipulation;
+      touch-action: none;
       transition: opacity 0.14s ease;
     }
 
     .marker-dot-btn:focus-visible {
       opacity: 1;
+      pointer-events: auto;
     }
 
+    /* Visual device dots stay non-intercepting so 1-finger orbits and 2-finger pinch/pan always
+       reach CameraControls natively; canvas hit-testing matches closest decluttered dot center. */
     .shell[data-show-markers='true'] .marker-dot-btn {
       opacity: 1;
-      pointer-events: auto;
+      pointer-events: none;
     }
 
     @media (pointer: coarse) {
@@ -465,7 +468,7 @@ export const hakoniwaCardStyles = css`
         height: 44px;
         margin: -22px 0 0 -22px;
         opacity: 1;
-        pointer-events: auto;
+        pointer-events: none;
       }
     }
 

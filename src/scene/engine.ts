@@ -25,8 +25,11 @@ import {
 } from './cutaway-math.ts';
 import {
   SINGLE_TAP_DISAMBIGUATION_MS,
+  declutterMarkerPositions,
   isDoubleTapMatch,
+  resolveClosestMarkerHit,
   shouldDelaySingleTapForDisambiguation,
+  type ScreenMarkerPoint,
   type TapRecord,
 } from './gestures.ts';
 import {
@@ -645,7 +648,11 @@ export class HakoniwaSceneEngine {
 
   private hoveredBindingId: string | null = null;
   private pressedTargetId: string | null = null;
+  private showMarkers = false;
+  private lastDisplayedMarkers = new Map<string, ScreenMarkerPoint>();
   private pointerDownPos: { x: number; y: number; pointerType: string } | null = null;
+  private rightDownPos: { x: number; y: number } | null = null;
+  private suppressNextContextMenu = false;
   private activePointerId: number | null = null;
   private readonly activePointerIds = new Set<number>();
   private longPressTimer: number | null = null;
@@ -753,19 +760,39 @@ export class HakoniwaSceneEngine {
     this.orthoCamera = new THREE.OrthographicCamera(-3.5, 3.5, 3.5, -3.5, 0.1, 80);
 
     this.perspControls = new CameraControls(this.perspCamera, this.renderer.domElement);
-    this.perspControls.dampingFactor = 0.12;
-    this.perspControls.smoothTime = 0.16;
+    this.perspControls.dollyToCursor = true;
+    this.perspControls.smoothTime = 0.14;
+    this.perspControls.draggingSmoothTime = 0.06;
     this.perspControls.minPolarAngle = 0.08;
     this.perspControls.maxPolarAngle = Math.PI / 2 - 0.08;
     this.perspControls.minDistance = 1.2;
     this.perspControls.maxDistance = 28;
+    this.perspControls.dollySpeed = 0.72;
+    this.perspControls.truckSpeed = 1.6;
+    this.perspControls.boundaryEnclosesCamera = false;
+    this.perspControls.boundaryFriction = 0;
+    this.perspControls.restThreshold = 0.01;
+    this.perspControls.mouseButtons.left = CameraControls.ACTION.ROTATE;
+    this.perspControls.mouseButtons.right = CameraControls.ACTION.TRUCK;
+    this.perspControls.mouseButtons.middle = CameraControls.ACTION.TRUCK;
+    this.perspControls.mouseButtons.wheel = CameraControls.ACTION.DOLLY;
+    this.perspControls.touches.one = CameraControls.ACTION.TOUCH_ROTATE;
+    this.perspControls.touches.two = CameraControls.ACTION.TOUCH_DOLLY_TRUCK;
+    this.perspControls.touches.three = CameraControls.ACTION.TOUCH_TRUCK;
 
     this.orthoControls = new CameraControls(this.orthoCamera, this.renderer.domElement);
-    this.orthoControls.smoothTime = 0.14;
+    this.orthoControls.dollyToCursor = true;
+    this.orthoControls.smoothTime = 0.12;
+    this.orthoControls.draggingSmoothTime = 0.05;
     this.orthoControls.minZoom = 0.5;
     this.orthoControls.maxZoom = 4.0;
+    this.orthoControls.truckSpeed = 1.0;
+    this.orthoControls.boundaryEnclosesCamera = false;
+    this.orthoControls.boundaryFriction = 0;
+    this.orthoControls.restThreshold = 0.01;
     this.orthoControls.mouseButtons.left = CameraControls.ACTION.TRUCK;
     this.orthoControls.mouseButtons.right = CameraControls.ACTION.TRUCK;
+    this.orthoControls.mouseButtons.middle = CameraControls.ACTION.TRUCK;
     this.orthoControls.mouseButtons.wheel = CameraControls.ACTION.ZOOM;
     this.orthoControls.touches.one = CameraControls.ACTION.TOUCH_TRUCK;
     this.orthoControls.touches.two = CameraControls.ACTION.TOUCH_ZOOM_TRUCK;
@@ -786,6 +813,8 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.addEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.addEventListener('pointerleave', this.onPointerLeave);
     this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('pointerup', this.onWindowPointerEnd);
+    window.addEventListener('pointercancel', this.onWindowPointerEnd);
 
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1934,6 +1963,10 @@ export class HakoniwaSceneEngine {
     this.readOnly = readOnly;
   }
 
+  setShowMarkers(show: boolean): void {
+    this.showMarkers = show;
+  }
+
   setHoveredBinding(bindingId: string | null): void {
     this.applyHoverHighlight(bindingId);
   }
@@ -2172,9 +2205,10 @@ export class HakoniwaSceneEngine {
 
   getBindingMarkers(): ProjectedBindingMarker[] {
     if (this.boundRigs.size === 0 || this.lastWidth <= 0 || this.lastHeight <= 0) {
+      this.lastDisplayedMarkers.clear();
       return [];
     }
-    const markers: ProjectedBindingMarker[] = [];
+    const raw: ScreenMarkerPoint[] = [];
     for (const rig of this.boundRigs.values()) {
       this.tmpAnchor.copy(rig.localAnchor);
       rig.root.localToWorld(this.tmpAnchor);
@@ -2191,9 +2225,18 @@ export class HakoniwaSceneEngine {
         x <= this.lastWidth + 48 &&
         y >= -48 &&
         y <= this.lastHeight + 48;
-      markers.push({ bindingId: rig.binding.id, x, y, visible });
+      raw.push({ id: rig.binding.id, x, y, visible });
     }
-    return markers;
+    this.lastDisplayedMarkers = declutterMarkerPositions(raw, this.lastWidth, this.lastHeight);
+    return raw.map((item) => {
+      const placed = this.lastDisplayedMarkers.get(item.id) ?? item;
+      return {
+        bindingId: item.id,
+        x: placed.x,
+        y: placed.y,
+        visible: placed.visible,
+      };
+    });
   }
 
   setViewMode(mode: ViewportMode, animate = true): void {
@@ -2985,6 +3028,25 @@ export class HakoniwaSceneEngine {
     const pointerX = clientX - rect.left;
     const pointerY = clientY - rect.top;
 
+    // On touch devices or when visible device dots are active, match the closest visible decluttered
+    // marker dot first (so overlapping dots like AC vs desk outlet always pick the nearest center,
+    // while multi-finger pinch/pan still flows straight through to CameraControls uninterrupted).
+    if (
+      (pointerType === 'touch' || this.isCoarsePointer || this.showMarkers) &&
+      this.lastDisplayedMarkers.size > 0
+    ) {
+      const closestDot = resolveClosestMarkerHit(
+        pointerX,
+        pointerY,
+        this.lastDisplayedMarkers.values(),
+        '',
+        24,
+      );
+      if (closestDot && this.boundRigs.has(closestDot)) {
+        return closestDot;
+      }
+    }
+
     this.pointerNdc.x = (pointerX / rect.width) * 2 - 1;
     this.pointerNdc.y = -(pointerY / rect.height) * 2 + 1;
 
@@ -3246,6 +3308,11 @@ export class HakoniwaSceneEngine {
   }
 
   private onPointerMove = (ev: PointerEvent): void => {
+    if (this.rightDownPos && (ev.buttons & 2) !== 0) {
+      if (Math.hypot(ev.clientX - this.rightDownPos.x, ev.clientY - this.rightDownPos.y) > POINTER_CLICK_MAX_PX) {
+        this.suppressNextContextMenu = true;
+      }
+    }
     if (this.pointerDownPos && this.activePointerId === ev.pointerId) {
       const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
       if (dist > POINTER_CLICK_MAX_PX) {
@@ -3267,6 +3334,11 @@ export class HakoniwaSceneEngine {
   };
 
   private onPointerDown = (ev: PointerEvent): void => {
+    if (ev.button === 2) {
+      this.rightDownPos = { x: ev.clientX, y: ev.clientY };
+      this.suppressNextContextMenu = false;
+      return;
+    }
     this.activePointerIds.add(ev.pointerId);
     // Cancel pending tap or long-press immediately when a second finger joins (pinch/two-finger pan).
     if (this.activePointerIds.size > 1) {
@@ -3402,8 +3474,28 @@ export class HakoniwaSceneEngine {
     this.scheduleTouchInteractionSettle();
   };
 
+  private onWindowPointerEnd = (ev: PointerEvent): void => {
+    if (ev.button === 2) {
+      this.rightDownPos = null;
+    }
+    if (this.activePointerIds.delete(ev.pointerId)) {
+      if (this.activePointerId === ev.pointerId) {
+        this.clearLongPress();
+        this.setPressedFeedback(null);
+        this.pointerDownPos = null;
+        this.activePointerId = null;
+        this.longPressFired = false;
+      }
+      this.scheduleTouchInteractionSettle();
+    }
+  };
+
   private onContextMenu = (ev: MouseEvent): void => {
     ev.preventDefault();
+    const dragged = this.suppressNextContextMenu;
+    this.suppressNextContextMenu = false;
+    this.rightDownPos = null;
+    if (dragged) return;
     if (!this.callbacks.onInspectBinding && !this.callbacks.onLongPressBinding) return;
     const hitTargetId = this.pickBindingAtClientPos(ev.clientX, ev.clientY, 'mouse');
     if (!hitTargetId) return;
@@ -3485,6 +3577,8 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.removeEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('pointerup', this.onWindowPointerEnd);
+    window.removeEventListener('pointercancel', this.onWindowPointerEnd);
 
     this.clearLoadedModel();
     this.interactionManager.dispose();

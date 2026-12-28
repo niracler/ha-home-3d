@@ -18,7 +18,6 @@ import {
 } from '../state/entity-state.ts';
 import type { ViewportMode } from '../scene/cutaway-math.ts';
 import {
-  declutterMarkerPositions,
   resolveClosestMarkerHit,
   shouldDelaySingleTapForDisambiguation,
   type ScreenMarkerPoint,
@@ -383,6 +382,9 @@ export class HakoniwaCardElement extends LitElement {
     if (this.isConnected && this._config && !this._configError && !this.engine) {
       this.mountEngine();
     }
+    if (changed.has('showMarkers')) {
+      this.engine?.setShowMarkers(this.showMarkers);
+    }
     if (
       changed.has('_hoveredTarget') ||
       changed.has('_speechBubble') ||
@@ -699,6 +701,7 @@ export class HakoniwaCardElement extends LitElement {
       },
     });
 
+    this.engine.setShowMarkers(this.showMarkers);
     this._nightSurface = isNightSurface(this.engine.getLightingPlan());
     void this.loadConfiguredDiorama();
   }
@@ -847,19 +850,16 @@ export class HakoniwaCardElement extends LitElement {
     const stageWidth = stage?.clientWidth ?? 0;
     const stageHeight = stage?.clientHeight ?? 0;
 
-    // Declutter close touch markers gently and position DOM dots at 60fps without Lit re-renders.
-    const rawPoints: ScreenMarkerPoint[] = [];
-    for (const m of this.latestMarkers.values()) {
-      rawPoints.push({ id: m.bindingId, x: m.x, y: m.y, visible: m.visible });
-    }
-    this.displayedMarkers = declutterMarkerPositions(rawPoints, stageWidth, stageHeight);
-
+    // Position already-decluttered binding dots directly from the engine's projected coordinates
+    // so visual dots and touch hit-testing stay in exact sync at 60fps.
+    this.displayedMarkers.clear();
     const dotNodes = this.renderRoot.querySelectorAll<HTMLElement>('.marker-dot-btn[data-binding-id]');
     for (const dot of dotNodes) {
       const id = dot.dataset.bindingId;
       if (!id) continue;
-      const m = this.displayedMarkers.get(id);
+      const m = this.latestMarkers.get(id);
       if (m && m.visible) {
+        this.displayedMarkers.set(id, { id, x: m.x, y: m.y, visible: true });
         dot.style.transform = `translate3d(${m.x.toFixed(1)}px, ${m.y.toFixed(1)}px, 0)`;
         dot.dataset.visible = 'true';
       } else {
