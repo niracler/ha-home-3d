@@ -1,0 +1,1333 @@
+import * as THREE from 'three';
+import CameraControls from 'camera-controls';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import type { DeviceBindingConfig, DioramaConfig } from '../schema/diorama.ts';
+import {
+  describeBindingState,
+  type BindingState,
+  type EntityStateMap,
+} from '../state/entity-state.ts';
+import {
+  DEFAULT_CUTAWAY_HEIGHT,
+  computeOrthoHalfHeight,
+  computePerspectiveFitDistance,
+  evaluateCutawayStates,
+  inferWallOutwardNormal,
+  stepWallOpenness,
+  type CutawayWallDescriptor,
+  type ViewportMode,
+} from './cutaway-math.ts';
+import {
+  computeSunLighting,
+  kelvinToHex,
+  type SunLightingPlan,
+  type SunOverride,
+} from './lighting.ts';
+
+CameraControls.install({ THREE });
+
+export interface SceneEngineCallbacks {
+  onSelectBinding?: (bindingId: string, state: BindingState) => void;
+  onHoverBinding?: (bindingId: string | null) => void;
+  onLoaded?: (info: LoadedDioramaInfo) => void;
+  onError?: (error: Error) => void;
+}
+
+export interface LoadedDioramaInfo {
+  modelUrl: string;
+  cutawayWallIds: string[];
+  boundNodeIds: string[];
+  missingBindingObjects: string[];
+}
+
+export interface SceneEngineOptions {
+  themeMode?: 'auto' | 'day' | 'night';
+  initialMode?: ViewportMode;
+  callbacks?: SceneEngineCallbacks;
+}
+
+interface CutawayWallRig {
+  descriptor: CutawayWallDescriptor;
+  root: THREE.Object3D;
+  clipPlane: THREE.Plane;
+  capPlaneMesh: THREE.Mesh;
+  stencilMeshes: THREE.Mesh[];
+  openness: number;
+  targetOpen: boolean;
+}
+
+interface AuthoredLightRef {
+  light: THREE.PointLight | THREE.SpotLight;
+  baseIntensity: number;
+  baseColor: THREE.Color;
+}
+
+interface EmissiveMaterialRef {
+  material: THREE.MeshStandardMaterial;
+  baseEmissive: THREE.Color;
+  baseIntensity: number;
+}
+
+interface BoundNodeRig {
+  binding: DeviceBindingConfig;
+  root: THREE.Object3D;
+  parentWall: CutawayWallRig | null;
+  meshes: THREE.Mesh[];
+  lights: AuthoredLightRef[];
+  emissives: EmissiveMaterialRef[];
+  indicatorEmissives: EmissiveMaterialRef[];
+  doorRestY: number;
+  doorOpenAngleRad: number;
+  doorCurrentProgress: number;
+  doorTargetProgress: number;
+  lastState: BindingState;
+}
+
+const MAX_DPR = 2;
+const SECTION_CAP_COLOR = 0x5c5043;
+const HOVER_EMISSIVE = new THREE.Color(0x6b8aa6);
+const POINTER_CLICK_MAX_PX = 6;
+const DOOR_SMOOTH_TIME_SEC = 0.08;
+const DEFAULT_FOV_DEG = 28;
+const DEFAULT_DISTANCE_SCALE = 3.15;
+
+function isCutawayWallNode(obj: THREE.Object3D): boolean {
+  if (obj.userData?.hakoniwa_cutaway === true) return true;
+  if (obj.userData?.hakoniwa_cutaway === false) return false;
+  return /^wall(?:_|$)/i.test(obj.name);
+}
+
+function normalizePunctualLightIntensity(rawIntensity: number): number {
+  if (!Number.isFinite(rawIntensity) || rawIntensity <= 0) return 5.5;
+  // Blender's default glTF export converts Watts to high candela counts (~54 cd/W);
+  // scale down into Three.js exposure=1.0 range while leaving already-calibrated lights intact.
+  if (rawIntensity > 40) {
+    return Math.min(16, Math.max(3.0, rawIntensity / 300));
+  }
+  return rawIntensity;
+}
+
+function cloneMaterialWithClipping(
+  mat: THREE.Material,
+  clipPlane: THREE.Plane | null,
+  trackedMaterials: Set<THREE.Material>,
+): THREE.Material {
+  trackedMaterials.add(mat);
+  const cloned = mat.clone();
+  if (clipPlane) {
+    cloned.clippingPlanes = [clipPlane];
+    cloned.clipShadows = true;
+  }
+  trackedMaterials.add(cloned);
+  return cloned;
+}
+
+/**
+ * Converts a Home Assistant `[r, g, b]` (0–255 sRGB) triple into a Three.js linear working-space Color.
+ */
+export function haRgbToLinearColor(rgb: readonly [number, number, number]): THREE.Color {
+  return new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+}
+
+function isObjectVisibleInHierarchy(obj: THREE.Object3D): boolean {
+  let cursor: THREE.Object3D | null = obj;
+  while (cursor) {
+    if (!cursor.visible) return false;
+    cursor = cursor.parent;
+  }
+  return true;
+}
+
+/**
+ * Resolves the clicked/hovered binding from nearest-first raycast intersections across all visible
+ * model geometry: skips invisible or plane-clipped hits, passes through unbound transparent panes
+ * (such as window glass), and stops at the first opaque unbound occluder.
+ */
+export function resolvePickedBinding(
+  hits: readonly THREE.Intersection[],
+  meshToBindingId: ReadonlyMap<THREE.Object3D, string>,
+): string | null {
+  for (const hit of hits) {
+    if (!isObjectVisibleInHierarchy(hit.object)) continue;
+    const mesh = hit.object as THREE.Mesh;
+    const mat = Array.isArray(mesh.material)
+      ? (mesh.material[hit.face?.materialIndex ?? 0] ?? mesh.material[0])
+      : mesh.material;
+
+    if (mat?.clippingPlanes && mat.clippingPlanes.length > 0) {
+      const clipped = mat.clippingPlanes.some((plane) => plane.distanceToPoint(hit.point) < -0.005);
+      if (clipped) continue;
+    }
+
+    const bindingId = meshToBindingId.get(mesh);
+    if (bindingId) return bindingId;
+
+    const isOpaque = !mat || !mat.transparent || mat.opacity >= 0.95;
+    if (isOpaque) return null;
+  }
+  return null;
+}
+
+interface ClosableBitmapSource {
+  close: () => void;
+}
+
+function isClosableImageBitmap(value: unknown): value is ClosableBitmapSource {
+  if (typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap) {
+    return true;
+  }
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'close' in value &&
+    typeof (value as { close?: unknown }).close === 'function' &&
+    'width' in value &&
+    'height' in value
+  );
+}
+
+/**
+ * Disposes all unique geometries, materials, textures (excluding any shared scene environment
+ * texture), and ImageBitmap texture sources owned by a loaded model tree.
+ */
+export function disposeObjectResources(
+  root: THREE.Object3D | null,
+  extraGeometries: Iterable<THREE.BufferGeometry> = [],
+  extraMaterials: Iterable<THREE.Material> = [],
+  excludedTexture: THREE.Texture | null = null,
+): void {
+  const geometries = new Set<THREE.BufferGeometry>(extraGeometries);
+  const materials = new Set<THREE.Material>(extraMaterials);
+  const textures = new Set<THREE.Texture>();
+  const bitmaps = new Set<ClosableBitmapSource>();
+
+  if (root) {
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        geometries.add(obj.geometry);
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m) materials.add(m);
+        }
+      }
+    });
+  }
+
+  for (const mat of materials) {
+    for (const val of Object.values(mat)) {
+      if (val instanceof THREE.Texture && val !== excludedTexture) {
+        textures.add(val);
+      }
+    }
+  }
+
+  for (const tex of textures) {
+    const data: unknown = tex.source?.data;
+    if (isClosableImageBitmap(data)) {
+      bitmaps.add(data);
+    }
+    tex.dispose();
+  }
+  for (const bmp of bitmaps) {
+    bmp.close();
+  }
+  for (const geo of geometries) {
+    geo.dispose();
+  }
+  for (const mat of materials) {
+    mat.dispose();
+  }
+}
+
+export class HakoniwaSceneEngine {
+  private readonly container: HTMLElement;
+  private readonly callbacks: SceneEngineCallbacks;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly perspCamera: THREE.PerspectiveCamera;
+  private readonly orthoCamera: THREE.OrthographicCamera;
+  private readonly perspControls: CameraControls;
+  private readonly orthoControls: CameraControls;
+  private readonly loader: GLTFLoader;
+  private readonly pmremGenerator: THREE.PMREMGenerator;
+  private readonly envRenderTarget: THREE.WebGLRenderTarget;
+
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+  private readonly tmpCamPos = new THREE.Vector3();
+  private readonly tmpTarget = new THREE.Vector3();
+
+  private readonly resizeObserver: ResizeObserver;
+  private readonly disposableGeometries = new Set<THREE.BufferGeometry>();
+  private readonly disposableMaterials = new Set<THREE.Material>();
+
+  private viewMode: ViewportMode;
+  private themeMode: 'auto' | 'day' | 'night';
+  private sunOverride?: SunOverride;
+  private lastLightingPlan: SunLightingPlan;
+
+  private dioramaConfig: DioramaConfig | null = null;
+  private modelGroup: THREE.Group | null = null;
+  private dioramaRadius = 3.6;
+  private dioramaCenter = new THREE.Vector3(0, 0.75, 0);
+  private modelFootprint = { width: 5.4, depth: 4.4 };
+  private lastOrbitPreset = { azimuthDeg: 36, polarDeg: 52, distanceScale: DEFAULT_DISTANCE_SCALE };
+  private hasCustom3DCamera = false;
+
+  private cutawayWalls: CutawayWallRig[] = [];
+  private cutawayActive = false;
+  private boundRigs = new Map<string, BoundNodeRig>();
+  private meshToBindingId = new Map<THREE.Object3D, string>();
+  private pickableMeshes: THREE.Mesh[] = [];
+  private latestStates: EntityStateMap = {};
+
+  private hoveredBindingId: string | null = null;
+  private pointerDownPos: { x: number; y: number } | null = null;
+
+  private lastWidth = 0;
+  private lastHeight = 0;
+  private lastDpr = 0;
+
+  private rafId = 0;
+  private inTick = false;
+  private lastFrameTimeMs = 0;
+  private needsRender = true;
+  private disposed = false;
+  private loadSeq = 0;
+  private stateSeq = 0;
+
+  constructor(container: HTMLElement, options: SceneEngineOptions = {}) {
+    this.container = container;
+    this.callbacks = options.callbacks ?? {};
+    this.viewMode = options.initialMode ?? '3d';
+    this.themeMode = options.themeMode ?? 'auto';
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      stencil: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.localClippingEnabled = true;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = this.pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    this.scene.environment = this.envRenderTarget.texture;
+
+    this.hemiLight = new THREE.HemisphereLight(0xd4e6fc, 0x8d7053, 0.58);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.5);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.bias = -0.00025;
+    this.sunLight.shadow.normalBias = 0.018;
+    this.sunLight.shadow.radius = 2.8;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    this.perspCamera = new THREE.PerspectiveCamera(DEFAULT_FOV_DEG, 1, 0.1, 120);
+    this.orthoCamera = new THREE.OrthographicCamera(-3.5, 3.5, 3.5, -3.5, 0.1, 80);
+
+    this.perspControls = new CameraControls(this.perspCamera, this.renderer.domElement);
+    this.perspControls.dampingFactor = 0.12;
+    this.perspControls.smoothTime = 0.16;
+    this.perspControls.minPolarAngle = 0.08;
+    this.perspControls.maxPolarAngle = Math.PI / 2 - 0.08;
+    this.perspControls.minDistance = 2.8;
+    this.perspControls.maxDistance = 28;
+
+    this.orthoControls = new CameraControls(this.orthoCamera, this.renderer.domElement);
+    this.orthoControls.smoothTime = 0.14;
+    this.orthoControls.minZoom = 0.5;
+    this.orthoControls.maxZoom = 4.0;
+    this.orthoControls.mouseButtons.left = CameraControls.ACTION.TRUCK;
+    this.orthoControls.mouseButtons.right = CameraControls.ACTION.TRUCK;
+    this.orthoControls.mouseButtons.wheel = CameraControls.ACTION.ZOOM;
+    this.orthoControls.touches.one = CameraControls.ACTION.TOUCH_TRUCK;
+    this.orthoControls.touches.two = CameraControls.ACTION.TOUCH_ZOOM_TRUCK;
+    this.orthoControls.touches.three = CameraControls.ACTION.TOUCH_TRUCK;
+
+    this.syncControlsEnabled();
+    this.bindControlEvents(this.perspControls, true);
+    this.bindControlEvents(this.orthoControls, false);
+
+    this.loader = new GLTFLoader();
+
+    this.lastLightingPlan = computeSunLighting(undefined, 0, this.themeMode);
+    this.applyLightingPlan(this.lastLightingPlan);
+
+    this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
+    this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.addEventListener('pointerleave', this.onPointerLeave);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(this.container);
+    this.handleResize();
+  }
+
+  private get activeCamera(): THREE.PerspectiveCamera | THREE.OrthographicCamera {
+    return this.viewMode === '2d' ? this.orthoCamera : this.perspCamera;
+  }
+
+  private get activeControls(): CameraControls {
+    return this.viewMode === '2d' ? this.orthoControls : this.perspControls;
+  }
+
+  private syncControlsEnabled(): void {
+    this.perspControls.enabled = this.viewMode === '3d';
+    this.orthoControls.enabled = this.viewMode === '2d';
+  }
+
+  private invalidateShadows(): void {
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  private bindControlEvents(controls: CameraControls, trackCustom3D: boolean): void {
+    controls.addEventListener('update', () => {
+      if (!this.inTick) this.requestRender();
+    });
+    controls.addEventListener('control', () => {
+      if (!this.inTick) this.requestRender();
+    });
+    if (trackCustom3D) {
+      controls.addEventListener('controlstart', () => {
+        this.hasCustom3DCamera = true;
+      });
+    }
+  }
+
+  async loadDiorama(config: DioramaConfig, initialStates?: EntityStateMap): Promise<LoadedDioramaInfo> {
+    const token = ++this.loadSeq;
+    const startStateSeq = this.stateSeq;
+
+    const gltf = await this.loader.loadAsync(config.model);
+    if (this.disposed || token !== this.loadSeq) {
+      disposeObjectResources(gltf.scene, [], [], this.envRenderTarget.texture);
+      throw new Error('Diorama load superseded or engine disposed');
+    }
+
+    this.clearLoadedModel();
+    this.dioramaConfig = config;
+    if (initialStates && this.stateSeq === startStateSeq) {
+      this.latestStates = initialStates;
+    }
+
+    const root = new THREE.Group();
+    root.name = 'HakoniwaModelRoot';
+    root.add(gltf.scene);
+
+    // Center XZ at origin while preserving authored floor elevation at Y = 0.
+    root.updateMatrixWorld(true);
+    const rawBox = new THREE.Box3().setFromObject(gltf.scene);
+    const rawCenter = rawBox.getCenter(new THREE.Vector3());
+    gltf.scene.position.x -= rawCenter.x;
+    gltf.scene.position.z -= rawCenter.z;
+    root.updateMatrixWorld(true);
+
+    const bounds = new THREE.Box3().setFromObject(gltf.scene);
+    const size = bounds.getSize(new THREE.Vector3());
+    const center = bounds.getCenter(new THREE.Vector3());
+    this.dioramaCenter.set(center.x, Math.max(0.55, size.y * 0.34), center.z);
+    this.dioramaRadius = Math.max(1.8, Math.hypot(size.x, size.z) * 0.5);
+    this.modelFootprint = {
+      width: Math.max(1.0, size.x),
+      depth: Math.max(1.0, size.z),
+    };
+
+    gltf.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const isTransparent = mats.some((m) => m && m.transparent);
+        obj.castShadow = !isTransparent;
+        obj.receiveShadow = true;
+      }
+    });
+
+    this.scene.add(root);
+    this.modelGroup = root;
+    this.configureSunShadowFrustum(this.dioramaRadius * 1.6);
+
+    this.setupCutawayWalls(gltf.scene, center);
+    const { boundNodeIds, missingBindingObjects } = this.setupDeviceBindings(gltf.scene, config.bindings);
+
+    this.pickableMeshes = [];
+    gltf.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !obj.userData.hakoniwaInternal) {
+        this.pickableMeshes.push(obj);
+      }
+    });
+
+    this.updateOrthographicFrustum();
+    this.resetView(false);
+    this.updateStates(this.latestStates);
+    this.updateCutaways(0, true);
+    this.updateDoorAnimations(0, true);
+    this.invalidateShadows();
+    this.renderFrame();
+
+    const info: LoadedDioramaInfo = {
+      modelUrl: config.model,
+      cutawayWallIds: this.cutawayWalls.map((w) => w.descriptor.id),
+      boundNodeIds,
+      missingBindingObjects,
+    };
+    this.callbacks.onLoaded?.(info);
+    return info;
+  }
+
+  private configureSunShadowFrustum(extent: number): void {
+    const cam = this.sunLight.shadow.camera;
+    cam.left = -extent;
+    cam.right = extent;
+    cam.top = extent;
+    cam.bottom = -extent;
+    cam.near = 0.5;
+    cam.far = extent * 6;
+    cam.updateProjectionMatrix();
+  }
+
+  private setupCutawayWalls(sceneRoot: THREE.Object3D, dioramaCenter: THREE.Vector3): void {
+    sceneRoot.updateMatrixWorld(true);
+    const wallRoots: THREE.Object3D[] = [];
+
+    const collectWalls = (obj: THREE.Object3D): void => {
+      if (isCutawayWallNode(obj)) {
+        wallRoots.push(obj);
+        return;
+      }
+      for (const child of obj.children) {
+        collectWalls(child);
+      }
+    };
+    collectWalls(sceneRoot);
+
+    wallRoots.forEach((wallRoot, index) => {
+      const box = new THREE.Box3().setFromObject(wallRoot);
+      const wallCenter = box.getCenter(new THREE.Vector3());
+      const fullHeight = Math.max(DEFAULT_CUTAWAY_HEIGHT + 0.1, box.max.y);
+      const explicitNormal = Array.isArray(wallRoot.userData?.hakoniwa_normal)
+        ? (wallRoot.userData.hakoniwa_normal as [number, number, number])
+        : undefined;
+      const outwardNormal = inferWallOutwardNormal(
+        wallRoot.name,
+        { x: wallCenter.x, z: wallCenter.z },
+        { x: dioramaCenter.x, z: dioramaCenter.z },
+        explicitNormal,
+      );
+
+      const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), fullHeight + 0.05);
+      const stencilMeshes: THREE.Mesh[] = [];
+
+      const meshesToProcess: THREE.Mesh[] = [];
+      wallRoot.traverse((node) => {
+        if (node instanceof THREE.Mesh && !node.userData.hakoniwaInternal) {
+          meshesToProcess.push(node);
+        }
+      });
+
+      const backStencilMat = new THREE.MeshBasicMaterial({
+        depthWrite: false,
+        depthTest: false,
+        colorWrite: false,
+        side: THREE.BackSide,
+        clippingPlanes: [clipPlane],
+        stencilWrite: true,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        stencilFail: THREE.IncrementWrapStencilOp,
+        stencilZFail: THREE.IncrementWrapStencilOp,
+        stencilZPass: THREE.IncrementWrapStencilOp,
+      });
+      const frontStencilMat = new THREE.MeshBasicMaterial({
+        depthWrite: false,
+        depthTest: false,
+        colorWrite: false,
+        side: THREE.FrontSide,
+        clippingPlanes: [clipPlane],
+        stencilWrite: true,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        stencilFail: THREE.DecrementWrapStencilOp,
+        stencilZFail: THREE.DecrementWrapStencilOp,
+        stencilZPass: THREE.DecrementWrapStencilOp,
+      });
+      this.disposableMaterials.add(backStencilMat);
+      this.disposableMaterials.add(frontStencilMat);
+
+      for (const mesh of meshesToProcess) {
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map((m) =>
+            cloneMaterialWithClipping(m, clipPlane, this.disposableMaterials),
+          );
+        } else if (mesh.material) {
+          mesh.material = cloneMaterialWithClipping(mesh.material, clipPlane, this.disposableMaterials);
+        }
+
+        const isStructuralWallMesh =
+          mesh === wallRoot ||
+          (!mesh.userData.hakoniwa_no_cap &&
+            !(Array.isArray(mesh.material) ? mesh.material[0]?.transparent : mesh.material?.transparent) &&
+            mesh.parent === wallRoot &&
+            /^wall/i.test(mesh.name));
+
+        if (isStructuralWallMesh) {
+          const backMesh = new THREE.Mesh(mesh.geometry, backStencilMat);
+          backMesh.renderOrder = 10 + index * 3;
+          backMesh.frustumCulled = false;
+          backMesh.visible = false;
+          backMesh.userData.hakoniwaInternal = true;
+          mesh.add(backMesh);
+
+          const frontMesh = new THREE.Mesh(mesh.geometry, frontStencilMat);
+          frontMesh.renderOrder = 11 + index * 3;
+          frontMesh.frustumCulled = false;
+          frontMesh.visible = false;
+          frontMesh.userData.hakoniwaInternal = true;
+          mesh.add(frontMesh);
+
+          stencilMeshes.push(backMesh, frontMesh);
+        }
+      }
+
+      const capGeo = new THREE.PlaneGeometry(
+        Math.max(0.2, box.max.x - box.min.x + 0.16),
+        Math.max(0.2, box.max.z - box.min.z + 0.16),
+      );
+      capGeo.rotateX(-Math.PI / 2);
+      const capMat = new THREE.MeshStandardMaterial({
+        color: SECTION_CAP_COLOR,
+        roughness: 0.9,
+        metalness: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        stencilWrite: true,
+        stencilRef: 0,
+        stencilFunc: THREE.NotEqualStencilFunc,
+        stencilFail: THREE.ZeroStencilOp,
+        stencilZFail: THREE.ZeroStencilOp,
+        stencilZPass: THREE.ZeroStencilOp,
+      });
+      this.disposableGeometries.add(capGeo);
+      this.disposableMaterials.add(capMat);
+
+      const capPlaneMesh = new THREE.Mesh(capGeo, capMat);
+      capPlaneMesh.position.set(wallCenter.x, DEFAULT_CUTAWAY_HEIGHT, wallCenter.z);
+      capPlaneMesh.renderOrder = 12 + index * 3;
+      capPlaneMesh.receiveShadow = true;
+      capPlaneMesh.visible = false;
+      capPlaneMesh.userData.hakoniwaInternal = true;
+      this.scene.add(capPlaneMesh);
+
+      this.cutawayWalls.push({
+        descriptor: {
+          id: wallRoot.name || `wall_${index}`,
+          outwardNormal,
+          fullHeight,
+          cutawayHeight: DEFAULT_CUTAWAY_HEIGHT,
+        },
+        root: wallRoot,
+        clipPlane,
+        capPlaneMesh,
+        stencilMeshes,
+        openness: 1,
+        targetOpen: true,
+      });
+    });
+  }
+
+  private findAncestorWall(obj: THREE.Object3D): CutawayWallRig | null {
+    let cursor: THREE.Object3D | null = obj;
+    while (cursor) {
+      const wall = this.cutawayWalls.find((w) => w.root === cursor);
+      if (wall) return wall;
+      cursor = cursor.parent;
+    }
+    return null;
+  }
+
+  private setupDeviceBindings(
+    sceneRoot: THREE.Object3D,
+    bindings: readonly DeviceBindingConfig[],
+  ): { boundNodeIds: string[]; missingBindingObjects: string[] } {
+    const boundNodeIds: string[] = [];
+    const missingBindingObjects: string[] = [];
+
+    for (const binding of bindings) {
+      const node = sceneRoot.getObjectByName(binding.object);
+      if (!node) {
+        missingBindingObjects.push(binding.object);
+        continue;
+      }
+
+      const parentWall = this.findAncestorWall(node);
+      const meshes: THREE.Mesh[] = [];
+      const lights: AuthoredLightRef[] = [];
+      const emissives: EmissiveMaterialRef[] = [];
+      const indicatorEmissives: EmissiveMaterialRef[] = [];
+
+      node.traverse((child) => {
+        if (child.userData.hakoniwaInternal) return;
+
+        if (child instanceof THREE.PointLight || child instanceof THREE.SpotLight) {
+          const calibrated = normalizePunctualLightIntensity(child.intensity);
+          child.intensity = calibrated;
+          child.decay = 2;
+          if (!child.distance || child.distance <= 0) {
+            child.distance = 6.0;
+          }
+          lights.push({
+            light: child,
+            baseIntensity: calibrated,
+            baseColor: child.color.clone(),
+          });
+        } else if (child instanceof THREE.Mesh) {
+          if (Array.isArray(child.material)) {
+            child.material = child.material.map((m) =>
+              cloneMaterialWithClipping(m, parentWall?.clipPlane ?? null, this.disposableMaterials),
+            );
+          } else if (child.material) {
+            child.material = cloneMaterialWithClipping(
+              child.material,
+              parentWall?.clipPlane ?? null,
+              this.disposableMaterials,
+            );
+          }
+
+          meshes.push(child);
+          this.meshToBindingId.set(child, binding.id);
+
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          const isIndicator = /(?:led|indicator|ring|glow|bulb|shade|emitter)/i.test(child.name);
+          for (const mat of mats) {
+            if (mat instanceof THREE.MeshStandardMaterial) {
+              const hasEmissive = mat.emissiveIntensity > 0 && mat.emissive.getHex() !== 0;
+              if (hasEmissive || isIndicator) {
+                const ref: EmissiveMaterialRef = {
+                  material: mat,
+                  baseEmissive: hasEmissive ? mat.emissive.clone() : new THREE.Color(0xffd296),
+                  baseIntensity: hasEmissive ? mat.emissiveIntensity : 1.6,
+                };
+                emissives.push(ref);
+                if (isIndicator) {
+                  indicatorEmissives.push(ref);
+                }
+              }
+            }
+          }
+        }
+      });
+
+      if (binding.entity.startsWith('light.') && lights.length === 0) {
+        const box = new THREE.Box3().setFromObject(node);
+        const center = box.getCenter(new THREE.Vector3());
+        node.worldToLocal(center);
+        const fallback = new THREE.PointLight(0xffd494, 5.5, 5.5, 2);
+        fallback.position.copy(center);
+        node.add(fallback);
+        lights.push({
+          light: fallback,
+          baseIntensity: 5.5,
+          baseColor: fallback.color.clone(),
+        });
+      }
+
+      const rawOpenAngle = node.userData?.hakoniwa_open_angle;
+      const openAngleDeg = typeof rawOpenAngle === 'number' && Number.isFinite(rawOpenAngle) ? rawOpenAngle : 75;
+
+      const initialState = describeBindingState(binding, this.latestStates);
+      this.boundRigs.set(binding.id, {
+        binding,
+        root: node,
+        parentWall,
+        meshes,
+        lights,
+        emissives,
+        indicatorEmissives,
+        doorRestY: node.rotation.y,
+        doorOpenAngleRad: THREE.MathUtils.degToRad(openAngleDeg),
+        doorCurrentProgress: 0,
+        doorTargetProgress: 0,
+        lastState: initialState,
+      });
+      boundNodeIds.push(binding.id);
+    }
+
+    return { boundNodeIds, missingBindingObjects };
+  }
+
+  updateStates(states: EntityStateMap): void {
+    this.stateSeq += 1;
+    this.latestStates = states;
+    this.refreshLighting();
+
+    for (const rig of this.boundRigs.values()) {
+      const state = describeBindingState(rig.binding, states);
+      rig.lastState = state;
+      this.applyBindingStateVisuals(rig, state);
+    }
+
+    this.invalidateShadows();
+    this.requestRender();
+  }
+
+  private applyBindingStateVisuals(rig: BoundNodeRig, state: BindingState): void {
+    if (state.kind === 'light') {
+      const brightnessScale = state.on ? (state.brightnessPercent ?? 100) / 100 : 0;
+      const resolvedColor =
+        state.rgbColor !== null
+          ? haRgbToLinearColor(state.rgbColor)
+          : state.colorTempKelvin !== null
+            ? new THREE.Color(kelvinToHex(state.colorTempKelvin))
+            : null;
+
+      for (const lightRef of rig.lights) {
+        lightRef.light.color.copy(resolvedColor ?? lightRef.baseColor);
+        lightRef.light.intensity =
+          lightRef.baseIntensity * brightnessScale * this.lastLightingPlan.indoorLightBoost;
+        lightRef.light.visible = state.on && brightnessScale > 0.01;
+      }
+
+      for (const em of rig.emissives) {
+        em.material.emissive.copy(resolvedColor ?? em.baseEmissive);
+        em.material.emissiveIntensity = state.on ? em.baseIntensity * Math.max(0.4, brightnessScale) : 0;
+      }
+      return;
+    }
+
+    if (state.kind === 'binary_sensor' && (state.deviceClass === 'door' || state.deviceClass === 'opening')) {
+      rig.doorTargetProgress = state.on ? 1 : 0;
+      return;
+    }
+
+    if (state.kind === 'climate') {
+      const colorHex =
+        state.hvacAction === 'heating'
+          ? 0xf08c4b
+          : state.hvacAction === 'cooling'
+            ? 0x5cc8e6
+            : state.hvacAction === 'drying'
+              ? 0x8b9be8
+              : 0x5cc89c;
+      for (const em of rig.indicatorEmissives) {
+        em.material.emissive.setHex(colorHex);
+        em.material.emissiveIntensity = state.on ? (state.active ? 1.5 : 0.45) : 0;
+      }
+      return;
+    }
+
+    if (state.kind === 'fan' || state.kind === 'humidifier' || state.kind === 'switch') {
+      const level = state.kind === 'fan' ? Math.max(0.4, (state.percentage ?? 100) / 100) : 1;
+      for (const em of rig.indicatorEmissives) {
+        em.material.emissive.copy(em.baseEmissive);
+        em.material.emissiveIntensity = state.on ? em.baseIntensity * level : 0;
+      }
+      return;
+    }
+
+    if (state.kind === 'unavailable') {
+      for (const lightRef of rig.lights) {
+        lightRef.light.intensity = 0;
+        lightRef.light.visible = false;
+      }
+      for (const em of rig.emissives) {
+        em.material.emissiveIntensity = 0;
+      }
+    }
+  }
+
+  setViewMode(mode: ViewportMode, animate = true): void {
+    if (this.viewMode === mode) return;
+    this.viewMode = mode;
+    this.syncControlsEnabled();
+    this.updateOrthographicFrustum();
+
+    if (mode === '2d') {
+      void this.orthoControls.setLookAt(
+        this.dioramaCenter.x,
+        18,
+        this.dioramaCenter.z + 0.001,
+        this.dioramaCenter.x,
+        0,
+        this.dioramaCenter.z,
+        animate,
+      );
+      void this.orthoControls.zoomTo(1, animate);
+      if (!animate) {
+        this.orthoControls.update(0);
+        this.updateCutaways(0, true);
+        this.invalidateShadows();
+        this.renderFrame();
+        return;
+      }
+    } else {
+      this.applyDefault3DCamera(animate);
+    }
+    this.requestRender();
+  }
+
+  setThemeMode(themeMode: 'auto' | 'day' | 'night'): void {
+    this.themeMode = themeMode;
+    this.sunOverride = undefined;
+    this.refreshLighting();
+    this.updateStates(this.latestStates);
+  }
+
+  setSunOverride(override: SunOverride | undefined): void {
+    this.sunOverride = override;
+    this.refreshLighting();
+    this.updateStates(this.latestStates);
+  }
+
+  /**
+   * Positions the 3D camera at an exact spherical orbit angle (degrees) around the diorama center.
+   * Azimuth 0 = South (+Z), 90 = East (+X), 180 = North (-Z), -90 = West (-X).
+   * Polar 0 = straight down (+Y), 90 = horizon.
+   */
+  setOrbitPose(azimuthDeg: number, polarDeg: number, distanceScale = DEFAULT_DISTANCE_SCALE, animate = true): void {
+    if (this.viewMode !== '3d') {
+      this.viewMode = '3d';
+      this.syncControlsEnabled();
+    }
+    this.lastOrbitPreset = { azimuthDeg, polarDeg, distanceScale };
+    this.hasCustom3DCamera = false;
+    this.positionPerspectiveCamera(azimuthDeg, polarDeg, distanceScale, animate);
+    if (!animate) {
+      this.perspControls.update(0);
+      this.updateCutaways(0, true);
+      this.invalidateShadows();
+      this.renderFrame();
+    } else {
+      this.requestRender();
+    }
+  }
+
+  private getViewportAspect(): number {
+    return Math.max(0.2, this.lastWidth / Math.max(1, this.lastHeight));
+  }
+
+  private positionPerspectiveCamera(
+    azimuthDeg: number,
+    polarDeg: number,
+    distanceScale: number,
+    animate: boolean,
+  ): void {
+    const az = THREE.MathUtils.degToRad(azimuthDeg);
+    const pol = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(polarDeg, 8, 82));
+    const dist = computePerspectiveFitDistance(
+      this.dioramaRadius,
+      this.perspCamera.fov,
+      this.getViewportAspect(),
+      distanceScale,
+    );
+    this.perspControls.maxDistance = Math.max(28, dist * 2.2);
+    const requiredFar = Math.max(120, dist * 4);
+    if (this.perspCamera.far < requiredFar) {
+      this.perspCamera.far = requiredFar;
+      this.perspCamera.updateProjectionMatrix();
+    }
+    const x = this.dioramaCenter.x + dist * Math.sin(pol) * Math.sin(az);
+    const y = this.dioramaCenter.y + dist * Math.cos(pol);
+    const z = this.dioramaCenter.z + dist * Math.sin(pol) * Math.cos(az);
+    void this.perspControls.setLookAt(x, y, z, this.dioramaCenter.x, this.dioramaCenter.y, this.dioramaCenter.z, animate);
+  }
+
+  resetView(animate = true): void {
+    if (this.viewMode === '2d') {
+      void this.orthoControls.setLookAt(
+        this.dioramaCenter.x,
+        18,
+        this.dioramaCenter.z + 0.001,
+        this.dioramaCenter.x,
+        0,
+        this.dioramaCenter.z,
+        animate,
+      );
+      void this.orthoControls.zoomTo(1, animate);
+    } else {
+      this.applyDefault3DCamera(animate);
+    }
+    if (!animate) {
+      this.activeControls.update(0);
+      this.updateCutaways(0, true);
+      this.invalidateShadows();
+      this.renderFrame();
+    } else {
+      this.requestRender();
+    }
+  }
+
+  private applyDefault3DCamera(animate: boolean): void {
+    this.setOrbitPose(36, 52, DEFAULT_DISTANCE_SCALE, animate);
+  }
+
+  private refreshLighting(): void {
+    const sunEntityId = this.dioramaConfig?.environment?.sun_entity;
+    const sunEntity = sunEntityId ? this.latestStates[sunEntityId] : undefined;
+    const northAngle = this.dioramaConfig?.north_angle ?? 0;
+    const plan = computeSunLighting(sunEntity, northAngle, this.themeMode, this.sunOverride);
+    this.lastLightingPlan = plan;
+    this.applyLightingPlan(plan);
+    this.invalidateShadows();
+  }
+
+  private applyLightingPlan(plan: SunLightingPlan): void {
+    this.scene.background = new THREE.Color(plan.backgroundColor);
+    this.scene.environmentIntensity = plan.envIntensity;
+
+    const sunDist = this.dioramaRadius * 3.4;
+    this.sunLight.position.set(
+      this.dioramaCenter.x + plan.direction[0] * sunDist,
+      this.dioramaCenter.y + plan.direction[1] * sunDist,
+      this.dioramaCenter.z + plan.direction[2] * sunDist,
+    );
+    this.sunLight.target.position.copy(this.dioramaCenter);
+    this.sunLight.color.setHex(plan.sunColor);
+    this.sunLight.intensity = plan.sunIntensity;
+
+    this.hemiLight.color.setHex(plan.hemiSkyColor);
+    this.hemiLight.groundColor.setHex(plan.hemiGroundColor);
+    this.hemiLight.intensity = plan.hemiIntensity;
+  }
+
+  private updateCutaways(dtSec: number, immediate: boolean): boolean {
+    if (this.cutawayWalls.length === 0) return false;
+
+    this.activeControls.getPosition(this.tmpCamPos, false);
+    this.activeControls.getTarget(this.tmpTarget, false);
+
+    const prevMap: Record<string, boolean> = {};
+    for (const wall of this.cutawayWalls) {
+      prevMap[wall.descriptor.id] = !wall.targetOpen;
+    }
+
+    const evalRes = evaluateCutawayStates(
+      this.cutawayWalls.map((w) => w.descriptor),
+      this.tmpCamPos,
+      this.tmpTarget,
+      this.viewMode,
+      prevMap,
+      this.cutawayActive,
+    );
+    this.cutawayActive = evalRes.cutawayActive;
+
+    let animating = false;
+    let changed = false;
+    for (const wall of this.cutawayWalls) {
+      const shouldCut = evalRes.cutById[wall.descriptor.id] ?? false;
+      wall.targetOpen = !shouldCut;
+      const targetOpenness = wall.targetOpen ? 1 : 0;
+      const prevOpenness = wall.openness;
+
+      if (immediate) {
+        wall.openness = targetOpenness;
+      } else if (wall.openness !== targetOpenness) {
+        wall.openness = stepWallOpenness(wall.openness, targetOpenness, dtSec);
+        if (wall.openness !== targetOpenness) {
+          animating = true;
+        }
+      }
+
+      if (wall.openness !== prevOpenness) {
+        changed = true;
+      }
+
+      const isFullyOpen = wall.openness >= 0.998;
+      const cutY = isFullyOpen
+        ? wall.descriptor.fullHeight + 0.08
+        : THREE.MathUtils.lerp(wall.descriptor.cutawayHeight, wall.descriptor.fullHeight, wall.openness);
+
+      wall.clipPlane.constant = cutY;
+      wall.capPlaneMesh.position.y = cutY;
+      wall.capPlaneMesh.visible = !isFullyOpen;
+      for (const sm of wall.stencilMeshes) {
+        sm.visible = !isFullyOpen;
+      }
+    }
+
+    if (changed) {
+      this.invalidateShadows();
+    }
+    return animating;
+  }
+
+  private updateDoorAnimations(dtSec: number, immediate: boolean): boolean {
+    let animating = false;
+    let changed = false;
+    for (const rig of this.boundRigs.values()) {
+      if (rig.doorCurrentProgress === rig.doorTargetProgress) continue;
+      if (immediate) {
+        rig.doorCurrentProgress = rig.doorTargetProgress;
+      } else {
+        rig.doorCurrentProgress = stepWallOpenness(
+          rig.doorCurrentProgress,
+          rig.doorTargetProgress,
+          dtSec,
+          DOOR_SMOOTH_TIME_SEC,
+        );
+        if (rig.doorCurrentProgress !== rig.doorTargetProgress) {
+          animating = true;
+        }
+      }
+      rig.root.rotation.y = rig.doorRestY + rig.doorOpenAngleRad * rig.doorCurrentProgress;
+      changed = true;
+    }
+    if (changed) {
+      this.invalidateShadows();
+    }
+    return animating;
+  }
+
+  private updateOrthographicFrustum(): void {
+    const aspect = Math.max(0.2, this.lastWidth / Math.max(1, this.lastHeight));
+    const h = computeOrthoHalfHeight(this.modelFootprint.width, this.modelFootprint.depth, aspect);
+    this.orthoCamera.left = -h * aspect;
+    this.orthoCamera.right = h * aspect;
+    this.orthoCamera.top = h;
+    this.orthoCamera.bottom = -h;
+    this.orthoCamera.updateProjectionMatrix();
+  }
+
+  /**
+   * Synchronous zero-flicker resize handler: ignores no-op notifications, updates projection
+   * matrices and DPR, and renders immediately inside the same ResizeObserver frame.
+   */
+  private handleResize(): void {
+    if (this.disposed) return;
+    const width = Math.floor(this.container.clientWidth);
+    const height = Math.floor(this.container.clientHeight);
+    if (width <= 0 || height <= 0) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    if (width === this.lastWidth && height === this.lastHeight && dpr === this.lastDpr) {
+      return;
+    }
+
+    this.lastWidth = width;
+    this.lastHeight = height;
+    this.lastDpr = dpr;
+
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(width, height, false);
+
+    this.perspCamera.aspect = width / height;
+    this.perspCamera.updateProjectionMatrix();
+    this.updateOrthographicFrustum();
+
+    if (this.modelGroup) {
+      const fitDist = computePerspectiveFitDistance(
+        this.dioramaRadius,
+        this.perspCamera.fov,
+        this.getViewportAspect(),
+        this.lastOrbitPreset.distanceScale,
+      );
+      this.perspControls.maxDistance = Math.max(28, fitDist * 2.2);
+      if (this.viewMode === '3d' && !this.hasCustom3DCamera) {
+        this.positionPerspectiveCamera(
+          this.lastOrbitPreset.azimuthDeg,
+          this.lastOrbitPreset.polarDeg,
+          this.lastOrbitPreset.distanceScale,
+          false,
+        );
+      }
+    }
+
+    this.activeControls.update(0);
+    this.renderFrame();
+  }
+
+  private requestRender(): void {
+    if (this.disposed) return;
+    this.needsRender = true;
+    if (!this.rafId) {
+      this.lastFrameTimeMs = performance.now();
+      this.rafId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private tick = (nowMs: number): void => {
+    this.rafId = 0;
+    if (this.disposed) return;
+
+    const dtSec = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameTimeMs) / 1000));
+    this.lastFrameTimeMs = nowMs;
+
+    this.inTick = true;
+    let controlsUpdated = false;
+    let wallsAnimating = false;
+    let doorsAnimating = false;
+    try {
+      controlsUpdated = this.activeControls.update(dtSec);
+      wallsAnimating = this.updateCutaways(dtSec, false);
+      doorsAnimating = this.updateDoorAnimations(dtSec, false);
+
+      if (this.needsRender || controlsUpdated || wallsAnimating || doorsAnimating) {
+        this.needsRender = false;
+        this.renderFrame();
+      }
+    } finally {
+      this.inTick = false;
+    }
+
+    if (controlsUpdated || wallsAnimating || doorsAnimating) {
+      this.requestRender();
+    }
+  };
+
+  private renderFrame(): void {
+    if (this.disposed || this.lastWidth <= 0 || this.lastHeight <= 0) return;
+    this.renderer.render(this.scene, this.activeCamera);
+  }
+
+  private pickBindingAtEvent(ev: PointerEvent): string | null {
+    if (this.boundRigs.size === 0 || this.pickableMeshes.length === 0) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this.pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+    const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+    return resolvePickedBinding(hits, this.meshToBindingId);
+  }
+
+  private applyHoverHighlight(nextId: string | null): void {
+    if (this.hoveredBindingId === nextId) return;
+
+    if (this.hoveredBindingId) {
+      const prev = this.boundRigs.get(this.hoveredBindingId);
+      if (prev) {
+        for (const mesh of prev.meshes) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) {
+            if (mat instanceof THREE.MeshStandardMaterial && !prev.emissives.some((e) => e.material === mat)) {
+              mat.emissive.setHex(0x000000);
+              mat.emissiveIntensity = 0;
+            }
+          }
+        }
+      }
+    }
+
+    this.hoveredBindingId = nextId;
+    this.renderer.domElement.style.cursor = nextId ? 'pointer' : 'grab';
+
+    if (nextId) {
+      const next = this.boundRigs.get(nextId);
+      if (next) {
+        for (const mesh of next.meshes) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) {
+            if (mat instanceof THREE.MeshStandardMaterial && !next.emissives.some((e) => e.material === mat)) {
+              mat.emissive.copy(HOVER_EMISSIVE);
+              mat.emissiveIntensity = 0.25;
+            }
+          }
+        }
+      }
+    }
+
+    this.callbacks.onHoverBinding?.(nextId);
+    this.requestRender();
+  }
+
+  private onPointerMove = (ev: PointerEvent): void => {
+    if (ev.buttons !== 0) {
+      this.applyHoverHighlight(null);
+      return;
+    }
+    this.applyHoverHighlight(this.pickBindingAtEvent(ev));
+  };
+
+  private onPointerDown = (ev: PointerEvent): void => {
+    if (ev.button !== 0) return;
+    this.pointerDownPos = { x: ev.clientX, y: ev.clientY };
+  };
+
+  private onPointerUp = (ev: PointerEvent): void => {
+    if (ev.button !== 0 || !this.pointerDownPos) return;
+    const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
+    this.pointerDownPos = null;
+    if (dist > POINTER_CLICK_MAX_PX) return;
+
+    const bindingId = this.pickBindingAtEvent(ev);
+    if (!bindingId) return;
+    const rig = this.boundRigs.get(bindingId);
+    if (rig) {
+      this.callbacks.onSelectBinding?.(bindingId, rig.lastState);
+    }
+  };
+
+  private onPointerLeave = (): void => {
+    this.pointerDownPos = null;
+    this.applyHoverHighlight(null);
+  };
+
+  private clearLoadedModel(): void {
+    for (const wall of this.cutawayWalls) {
+      this.scene.remove(wall.capPlaneMesh);
+    }
+    this.cutawayWalls = [];
+    this.boundRigs.clear();
+    this.meshToBindingId.clear();
+    this.pickableMeshes = [];
+    if (this.hoveredBindingId !== null) {
+      this.hoveredBindingId = null;
+      this.renderer.domElement.style.cursor = 'grab';
+      this.callbacks.onHoverBinding?.(null);
+    }
+
+    disposeObjectResources(
+      this.modelGroup,
+      this.disposableGeometries,
+      this.disposableMaterials,
+      this.envRenderTarget.texture,
+    );
+    if (this.modelGroup) {
+      this.scene.remove(this.modelGroup);
+      this.modelGroup = null;
+    }
+
+    this.disposableGeometries.clear();
+    this.disposableMaterials.clear();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    this.resizeObserver.disconnect();
+    this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave);
+
+    this.clearLoadedModel();
+    this.perspControls.dispose();
+    this.orthoControls.dispose();
+    this.envRenderTarget.dispose();
+    this.pmremGenerator.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

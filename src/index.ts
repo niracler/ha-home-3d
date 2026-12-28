@@ -47,3 +47,31 @@ export {
   type TemperatureValue,
   type VacuumState,
 } from './state/entity-state.ts';
+
+export {
+  DEFAULT_CUTAWAY_HEIGHT,
+  computeOrthoHalfHeight,
+  computePerspectiveFitDistance,
+  evaluateCutawayStates,
+  inferWallOutwardNormal,
+  stepWallOpenness,
+  type CutawayWallDescriptor,
+  type ViewportMode,
+} from './scene/cutaway-math.ts';
+
+export {
+  computeSunLighting,
+  extractSunPosition,
+  kelvinToHex,
+  solarToWorldDirection,
+  type DaylightPhase,
+  type SunLightingPlan,
+  type SunOverride,
+} from './scene/lighting.ts';
+
+export {
+  HakoniwaSceneEngine,
+  type LoadedDioramaInfo,
+  type SceneEngineCallbacks,
+  type SceneEngineOptions,
+} from './scene/engine.ts';
