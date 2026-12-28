@@ -41,6 +41,7 @@ export interface SceneEngineCallbacks {
   onLightingChange?: (plan: SunLightingPlan) => void;
   onViewModeChange?: (mode: ViewportMode) => void;
   onRoomChange?: (roomId: string | null) => void;
+  onInteractionChange?: (interacting: boolean) => void;
   onFrameRendered?: (markers: readonly ProjectedBindingMarker[]) => void;
   onLoaded?: (info: LoadedDioramaInfo) => void;
   onError?: (error: Error) => void;
@@ -132,7 +133,12 @@ interface BoundNodeRig {
 }
 
 const MAX_DPR = 2;
-const SECTION_CAP_COLOR = 0x5c5043;
+const TOUCH_INTERACTION_DPR = 1.15;
+const DPR_RESTORE_DELAY_MS = 180;
+const HOVER_PICK_THROTTLE_MS = 32;
+const NON_SHADOW_MESH_RE = /(?:floor|plinth|rug|mat|ao|poster|scroll|led|screen|indicator|bounds)/i;
+const NON_OCCLUDER_MESH_RE = /(?:floor|plinth|rug|mat|ao|bounds)/i;
+const SECTION_CAP_COLOR = 0x26221f;
 const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
 const SCREEN_OFF_COLOR = new THREE.Color(0x1b1f25);
 const POINTER_CLICK_MAX_PX = 6;
@@ -141,9 +147,12 @@ const MAGNETIC_PICK_RADIUS_FINE_PX = 28;
 const MAGNETIC_PICK_RADIUS_TOUCH_PX = 36;
 const OCCLUSION_EPSILON_M = 0.05;
 const DOOR_SMOOTH_TIME_SEC = 0.08;
-const DEFAULT_FOV_DEG = 28;
-const DEFAULT_DISTANCE_SCALE = 3.15;
-const DEFAULT_ROOM_DISTANCE_SCALE = 2.35;
+const DEFAULT_FOV_DEG = 24;
+const DEFAULT_AZIMUTH_DEG = 6;
+const DEFAULT_POLAR_DEG = 19;
+const DEFAULT_DISTANCE_SCALE = 4.15;
+const DEFAULT_ROOM_POLAR_DEG = 22;
+const DEFAULT_ROOM_DISTANCE_SCALE = 2.65;
 
 function isCutawayWallNode(obj: THREE.Object3D): boolean {
   if (obj.userData?.hakoniwa_cutaway === true) return true;
@@ -383,7 +392,13 @@ export class HakoniwaSceneEngine {
   private readonly envRenderTarget: THREE.WebGLRenderTarget;
 
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly fillLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
+  private readonly plinthShadowPlane: THREE.Mesh;
+  private plinthShadowTexture: THREE.CanvasTexture | null = null;
+  private backdropCanvas: HTMLCanvasElement | null = null;
+  private backdropTexture: THREE.CanvasTexture | null = null;
+  private lastBackdropKey = '';
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private readonly tmpLosNdc = new THREE.Vector2();
@@ -408,7 +423,11 @@ export class HakoniwaSceneEngine {
   private dioramaRadius = 3.6;
   private dioramaCenter = new THREE.Vector3(0, 0.75, 0);
   private modelFootprint = { width: 5.4, depth: 4.4 };
-  private lastOrbitPreset = { azimuthDeg: 36, polarDeg: 52, distanceScale: DEFAULT_DISTANCE_SCALE };
+  private lastOrbitPreset = {
+    azimuthDeg: DEFAULT_AZIMUTH_DEG,
+    polarDeg: DEFAULT_POLAR_DEG,
+    distanceScale: DEFAULT_DISTANCE_SCALE,
+  };
   private hasCustom3DCamera = false;
   private hasCustom2DCamera = false;
   private activeRoomId: string | null = null;
@@ -424,12 +443,20 @@ export class HakoniwaSceneEngine {
   private latestStates: EntityStateMap = {};
 
   private hoveredBindingId: string | null = null;
-  private pointerDownPos: { x: number; y: number } | null = null;
+  private pointerDownPos: { x: number; y: number; pointerType: string } | null = null;
   private activePointerId: number | null = null;
   private readonly activePointerIds = new Set<number>();
   private longPressTimer: number | null = null;
   private longPressFired = false;
+  private lastHoverPickMs = 0;
   private effectClockSec = 0;
+
+  private readonly isCoarsePointer: boolean;
+  private interacting = false;
+  private controlsDragging = false;
+  private dprRestoreTimer: number | null = null;
+  private readonly lastShadowSunPos = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private lastShadowCastEnabled = true;
 
   private lastWidth = 0;
   private lastHeight = 0;
@@ -448,6 +475,10 @@ export class HakoniwaSceneEngine {
     this.callbacks = options.callbacks ?? {};
     this.viewMode = options.initialMode ?? '3d';
     this.themeMode = options.themeMode ?? 'auto';
+    this.isCoarsePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -458,9 +489,9 @@ export class HakoniwaSceneEngine {
     this.renderer.localClippingEnabled = true;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isCoarsePointer ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.AgXToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -476,17 +507,40 @@ export class HakoniwaSceneEngine {
     roomEnv.dispose();
     this.scene.environment = this.envRenderTarget.texture;
 
-    this.hemiLight = new THREE.HemisphereLight(0xd4e6fc, 0x8d7053, 0.58);
+    this.hemiLight = new THREE.HemisphereLight(0xf5f4ee, 0xb69c80, 0.64);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.5);
+    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 2.1);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const shadowMapDim = this.isCoarsePointer ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(shadowMapDim, shadowMapDim);
     this.sunLight.shadow.bias = -0.00025;
     this.sunLight.shadow.normalBias = 0.018;
-    this.sunLight.shadow.radius = 2.8;
+    this.sunLight.shadow.radius = this.isCoarsePointer ? 1.8 : 2.8;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    this.fillLight = new THREE.DirectionalLight(0xdbe8f5, 0.26);
+    this.fillLight.castShadow = false;
+    this.scene.add(this.fillLight);
+    this.scene.add(this.fillLight.target);
+
+    const shadowGeo = new THREE.PlaneGeometry(1, 1);
+    shadowGeo.rotateX(-Math.PI / 2);
+    this.plinthShadowTexture = this.createPlinthContactTexture();
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: this.plinthShadowTexture,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.plinthShadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
+    this.plinthShadowPlane.receiveShadow = false;
+    this.plinthShadowPlane.castShadow = false;
+    this.plinthShadowPlane.position.y = -0.18;
+    this.plinthShadowPlane.visible = this.viewMode === '3d';
+    this.plinthShadowPlane.userData.hakoniwaInternal = true;
+    this.scene.add(this.plinthShadowPlane);
 
     this.perspCamera = new THREE.PerspectiveCamera(DEFAULT_FOV_DEG, 1, 0.1, 120);
     this.orthoCamera = new THREE.OrthographicCamera(-3.5, 3.5, 3.5, -3.5, 0.1, 80);
@@ -568,12 +622,55 @@ export class HakoniwaSceneEngine {
       if (!this.inTick) this.requestRender();
     });
     controls.addEventListener('controlstart', () => {
+      this.controlsDragging = true;
       if (isPerspective) {
         this.hasCustom3DCamera = true;
       } else {
         this.hasCustom2DCamera = true;
       }
+      this.beginTouchInteraction();
     });
+    controls.addEventListener('controlend', () => {
+      this.controlsDragging = false;
+      this.scheduleTouchInteractionSettle();
+    });
+  }
+
+  private beginTouchInteraction(): void {
+    if (!this.isCoarsePointer || this.disposed) return;
+    if (this.dprRestoreTimer !== null) {
+      window.clearTimeout(this.dprRestoreTimer);
+      this.dprRestoreTimer = null;
+    }
+    if (!this.interacting) {
+      this.interacting = true;
+      this.callbacks.onInteractionChange?.(true);
+    }
+    const targetDpr = Math.min(this.lastDpr || MAX_DPR, TOUCH_INTERACTION_DPR);
+    if (targetDpr > 0 && this.renderer.getPixelRatio() !== targetDpr) {
+      this.renderer.setPixelRatio(targetDpr);
+    }
+  }
+
+  private scheduleTouchInteractionSettle(): void {
+    if (!this.isCoarsePointer || !this.interacting || this.disposed) return;
+    if (this.dprRestoreTimer !== null) {
+      window.clearTimeout(this.dprRestoreTimer);
+    }
+    this.dprRestoreTimer = window.setTimeout(() => {
+      this.dprRestoreTimer = null;
+      if (this.disposed) return;
+      if (this.controlsDragging || this.activePointerIds.size > 0) {
+        this.scheduleTouchInteractionSettle();
+        return;
+      }
+      this.interacting = false;
+      this.callbacks.onInteractionChange?.(false);
+      if (this.lastDpr > 0 && this.renderer.getPixelRatio() !== this.lastDpr) {
+        this.renderer.setPixelRatio(this.lastDpr);
+        this.requestRender();
+      }
+    }, DPR_RESTORE_DELAY_MS);
   }
 
   /** Supersedes any in-flight `loadDiorama` request so it disposes cleanly instead of replacing the rendered model. */
@@ -619,17 +716,32 @@ export class HakoniwaSceneEngine {
       depth: Math.max(1.0, size.z),
     };
 
+    const meshBox = new THREE.Box3();
+    const meshSize = new THREE.Vector3();
     gltf.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         const isTransparent = mats.some((m) => m && m.transparent);
-        obj.castShadow = !isTransparent;
+        let casts = false;
+        if (!isTransparent && !NON_SHADOW_MESH_RE.test(obj.name)) {
+          meshBox.setFromObject(obj);
+          meshBox.getSize(meshSize);
+          casts = Math.max(meshSize.x, meshSize.y, meshSize.z) >= 0.28;
+        }
+        obj.castShadow = casts;
         obj.receiveShadow = true;
       }
     });
 
     this.scene.add(root);
     this.modelGroup = root;
+    this.plinthShadowPlane.position.set(center.x, bounds.min.y - 0.006, center.z);
+    this.plinthShadowPlane.scale.set(
+      this.modelFootprint.width + 0.85,
+      1,
+      this.modelFootprint.depth + 0.85,
+    );
+    this.plinthShadowPlane.visible = this.viewMode === '3d';
     this.configureSunShadowFrustum(this.dioramaRadius * 1.6);
 
     this.setupCutawayWalls(gltf.scene, center);
@@ -638,7 +750,21 @@ export class HakoniwaSceneEngine {
 
     this.pickableMeshes = [];
     gltf.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && !obj.userData.hakoniwaInternal) {
+      if (!(obj instanceof THREE.Mesh) || obj.userData.hakoniwaInternal) return;
+      if (this.meshToBindingId.has(obj)) {
+        this.pickableMeshes.push(obj);
+        return;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const isOpaque = mats.every((m) => !m || !m.transparent || m.opacity >= 0.95);
+      if (!isOpaque || NON_OCCLUDER_MESH_RE.test(obj.name)) return;
+      if (this.findAncestorWall(obj) !== null || obj.userData?.hakoniwa_structural === true) {
+        this.pickableMeshes.push(obj);
+        return;
+      }
+      meshBox.setFromObject(obj);
+      meshBox.getSize(meshSize);
+      if (meshSize.y >= 0.35) {
         this.pickableMeshes.push(obj);
       }
     });
@@ -799,6 +925,7 @@ export class HakoniwaSceneEngine {
 
         const isStructuralWallMesh =
           mesh === wallRoot ||
+          mesh.userData?.hakoniwa_structural === true ||
           (!mesh.userData.hakoniwa_no_cap &&
             !(Array.isArray(mesh.material) ? mesh.material[0]?.transparent : mesh.material?.transparent) &&
             mesh.parent === wallRoot &&
@@ -1008,7 +1135,7 @@ export class HakoniwaSceneEngine {
           inward.set(0, 0, 1);
         }
         const lightPosWorld = boxCenterWorld.clone().addScaledVector(inward, 0.24);
-        const spill = new THREE.PointLight(0x96c5f5, 0, 2.1, 2);
+        const spill = new THREE.PointLight(0xc2daf2, 0, 1.5, 2);
         spill.position.copy(node.worldToLocal(lightPosWorld));
         spill.visible = false;
         spill.userData.hakoniwaInternal = true;
@@ -1063,7 +1190,6 @@ export class HakoniwaSceneEngine {
       this.applyBindingStateVisuals(rig, state);
     }
 
-    this.invalidateShadows();
     this.requestRender();
   }
 
@@ -1275,7 +1401,7 @@ export class HakoniwaSceneEngine {
         em.material.emissiveIntensity = state.on ? Math.max(1.35, em.baseIntensity * 2.8) : 0;
       }
       if (rig.screenSpillLight) {
-        rig.screenSpillLight.intensity = state.on ? 1.8 : 0;
+        rig.screenSpillLight.intensity = state.on ? 0.55 : 0;
         rig.screenSpillLight.visible = state.on;
       }
       return;
@@ -1350,6 +1476,8 @@ export class HakoniwaSceneEngine {
     this.viewMode = mode;
     this.syncControlsEnabled();
     this.updateOrthographicFrustum();
+    this.applyLightingPlan(this.lastLightingPlan);
+    this.invalidateShadows();
     this.callbacks.onViewModeChange?.(mode);
 
     const shouldAnimate = animate && !this.reducedMotion;
@@ -1521,7 +1649,7 @@ export class HakoniwaSceneEngine {
         roomRig.center,
         roomRig.radius,
         roomRig.config.azimuth ?? this.lastOrbitPreset.azimuthDeg,
-        roomRig.config.polar ?? 48,
+        roomRig.config.polar ?? DEFAULT_ROOM_POLAR_DEG,
         roomRig.config.distance_scale ?? DEFAULT_ROOM_DISTANCE_SCALE,
         animate,
       );
@@ -1605,7 +1733,11 @@ export class HakoniwaSceneEngine {
   }
 
   resetView(animate = true): void {
-    this.lastOrbitPreset = { azimuthDeg: 36, polarDeg: 52, distanceScale: DEFAULT_DISTANCE_SCALE };
+    this.lastOrbitPreset = {
+      azimuthDeg: DEFAULT_AZIMUTH_DEG,
+      polarDeg: DEFAULT_POLAR_DEG,
+      distanceScale: DEFAULT_DISTANCE_SCALE,
+    };
     this.focusRoom(null, animate);
   }
 
@@ -1616,11 +1748,69 @@ export class HakoniwaSceneEngine {
     const plan = computeSunLighting(sunEntity, northAngle, this.themeMode, this.sunOverride);
     this.lastLightingPlan = plan;
     this.applyLightingPlan(plan);
-    this.invalidateShadows();
+  }
+
+  private updateStudioBackdrop(centerHex: number, edgeHex: number, fallbackHex: number): void {
+    const key = `${centerHex}:${edgeHex}`;
+    if (key === this.lastBackdropKey && this.scene.background) return;
+    this.lastBackdropKey = key;
+
+    if (typeof document === 'undefined') {
+      this.scene.background = new THREE.Color(fallbackHex);
+      return;
+    }
+    if (!this.backdropCanvas) {
+      this.backdropCanvas = document.createElement('canvas');
+      this.backdropCanvas.width = 256;
+      this.backdropCanvas.height = 256;
+    }
+    const ctx = this.backdropCanvas.getContext('2d');
+    if (!ctx) {
+      this.scene.background = new THREE.Color(fallbackHex);
+      return;
+    }
+    const centerCss = `#${centerHex.toString(16).padStart(6, '0')}`;
+    const edgeCss = `#${edgeHex.toString(16).padStart(6, '0')}`;
+    const grad = ctx.createRadialGradient(128, 128, 20, 128, 128, 168);
+    grad.addColorStop(0, centerCss);
+    grad.addColorStop(1, edgeCss);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    if (!this.backdropTexture) {
+      this.backdropTexture = new THREE.CanvasTexture(this.backdropCanvas);
+      this.backdropTexture.colorSpace = THREE.SRGBColorSpace;
+    } else {
+      this.backdropTexture.needsUpdate = true;
+    }
+    this.scene.background = this.backdropTexture;
+  }
+
+  private createPlinthContactTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, 128, 128);
+    // Soft blurred rounded-rect contact drop shadow strictly beneath the diorama plinth
+    // (avoids stretched directional void shadows while gently grounding the miniature in 3D).
+    ctx.save();
+    ctx.filter = 'blur(8px)';
+    ctx.fillStyle = 'rgba(8, 7, 6, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(18, 18, 92, 92, 12);
+    ctx.fill();
+    ctx.restore();
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
   }
 
   private applyLightingPlan(plan: SunLightingPlan): void {
-    this.scene.background = new THREE.Color(plan.backgroundColor);
+    const is2D = this.viewMode === '2d';
+    this.updateStudioBackdrop(plan.backdropCenterColor, plan.backdropEdgeColor, plan.backgroundColor);
     this.scene.environmentIntensity = plan.envIntensity;
 
     const sunDist = this.dioramaRadius * 3.4;
@@ -1631,11 +1821,35 @@ export class HakoniwaSceneEngine {
     );
     this.sunLight.target.position.copy(this.dioramaCenter);
     this.sunLight.color.setHex(plan.sunColor);
-    this.sunLight.intensity = plan.sunIntensity;
+    this.sunLight.intensity = is2D ? plan.sunIntensity * 0.45 : plan.sunIntensity;
+    this.sunLight.castShadow = !is2D;
+
+    const sunMoved =
+      !Number.isFinite(this.lastShadowSunPos.x) ||
+      this.sunLight.position.distanceToSquared(this.lastShadowSunPos) > 0.0025;
+    if (sunMoved || this.sunLight.castShadow !== this.lastShadowCastEnabled) {
+      this.lastShadowSunPos.copy(this.sunLight.position);
+      this.lastShadowCastEnabled = this.sunLight.castShadow;
+      this.invalidateShadows();
+    }
+
+    this.fillLight.position.set(
+      this.dioramaCenter.x - plan.direction[0] * sunDist * 0.75,
+      this.dioramaCenter.y + this.dioramaRadius * 2.2,
+      this.dioramaCenter.z - plan.direction[2] * sunDist * 0.75,
+    );
+    this.fillLight.target.position.copy(this.dioramaCenter);
+    this.fillLight.color.setHex(plan.fillColor);
+    this.fillLight.intensity = is2D ? plan.fillIntensity * 0.8 : plan.fillIntensity;
 
     this.hemiLight.color.setHex(plan.hemiSkyColor);
     this.hemiLight.groundColor.setHex(plan.hemiGroundColor);
-    this.hemiLight.intensity = plan.hemiIntensity;
+    this.hemiLight.intensity = is2D ? plan.hemiIntensity * 1.15 : plan.hemiIntensity;
+
+    this.plinthShadowPlane.visible = !is2D;
+    const shadowMat = this.plinthShadowPlane.material as THREE.MeshBasicMaterial;
+    shadowMat.opacity = plan.phase === 'day' ? 0.34 : plan.phase === 'golden' ? 0.38 : 0.46;
+
     this.callbacks.onLightingChange?.(plan);
   }
 
@@ -1756,7 +1970,9 @@ export class HakoniwaSceneEngine {
     this.lastHeight = height;
     this.lastDpr = dpr;
 
-    this.renderer.setPixelRatio(dpr);
+    const effectiveDpr =
+      this.isCoarsePointer && this.interacting ? Math.min(dpr, TOUCH_INTERACTION_DPR) : dpr;
+    this.renderer.setPixelRatio(effectiveDpr);
     this.renderer.setSize(width, height, false);
 
     this.perspCamera.aspect = width / height;
@@ -1869,12 +2085,20 @@ export class HakoniwaSceneEngine {
   }
 
   private pickBindingAtEvent(ev: PointerEvent): string | null {
+    return this.pickBindingAtClientPos(ev.clientX, ev.clientY, ev.pointerType);
+  }
+
+  private pickBindingAtClientPos(
+    clientX: number,
+    clientY: number,
+    pointerType: string,
+  ): string | null {
     if (this.boundRigs.size === 0 || this.pickableMeshes.length === 0) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
-    const pointerX = ev.clientX - rect.left;
-    const pointerY = ev.clientY - rect.top;
+    const pointerX = clientX - rect.left;
+    const pointerY = clientY - rect.top;
 
     this.pointerNdc.x = (pointerX / rect.width) * 2 - 1;
     this.pointerNdc.y = -(pointerY / rect.height) * 2 + 1;
@@ -1884,10 +2108,19 @@ export class HakoniwaSceneEngine {
     const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
     if (exactMatch) return exactMatch;
 
-    // Fall back to occlusion-aware magnetic proximity picking so small devices remain easy to click.
+    // Fall back to occlusion-aware magnetic proximity picking: screen-distance sort first so
+    // the nearest unoccluded candidate wins with a single LOS raycast in the common case.
     const maxRadiusPx =
-      ev.pointerType === 'touch' ? MAGNETIC_PICK_RADIUS_TOUCH_PX : MAGNETIC_PICK_RADIUS_FINE_PX;
-    const candidates: MagneticPickCandidate[] = [];
+      pointerType === 'touch' ? MAGNETIC_PICK_RADIUS_TOUCH_PX : MAGNETIC_PICK_RADIUS_FINE_PX;
+    const shortlist: Array<{
+      bindingId: string;
+      screenX: number;
+      screenY: number;
+      distPx: number;
+      targetWorld: THREE.Vector3;
+      ndcX: number;
+      ndcY: number;
+    }> = [];
 
     for (const rig of this.boundRigs.values()) {
       this.tmpCenter.copy(rig.localCenter);
@@ -1922,26 +2155,44 @@ export class HakoniwaSceneEngine {
       const minDist = useCenter ? centerDist : anchorDist;
       if (minDist > maxRadiusPx) continue;
 
-      const screenX = useCenter ? centerX : anchorX;
-      const screenY = useCenter ? centerY : anchorY;
-      const targetWorld = useCenter ? this.tmpCenter : this.tmpAnchor;
-      const targetNdc = useCenter ? this.tmpProjectedCenter : this.tmpProjectedAnchor;
+      shortlist.push({
+        bindingId: rig.binding.id,
+        screenX: useCenter ? centerX : anchorX,
+        screenY: useCenter ? centerY : anchorY,
+        distPx: minDist,
+        targetWorld: (useCenter ? this.tmpCenter : this.tmpAnchor).clone(),
+        ndcX: useCenter ? this.tmpProjectedCenter.x : this.tmpProjectedAnchor.x,
+        ndcY: useCenter ? this.tmpProjectedCenter.y : this.tmpProjectedAnchor.y,
+      });
+    }
 
-      this.tmpLosNdc.set(targetNdc.x, targetNdc.y);
+    if (shortlist.length === 0) return null;
+    shortlist.sort((a, b) => a.distPx - b.distPx);
+
+    const candidates: MagneticPickCandidate[] = [];
+    let bestUnoccludedDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < shortlist.length; i++) {
+      const item = shortlist[i];
+      if (bestUnoccludedDist < Number.POSITIVE_INFINITY && item.distPx - bestUnoccludedDist > 0.5) {
+        break;
+      }
+      this.tmpLosNdc.set(item.ndcX, item.ndcY);
       this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
       const losHits = this.raycaster.intersectObjects(this.pickableMeshes, false);
-      const targetDistance = this.raycaster.ray.origin.distanceTo(targetWorld);
+      const targetDistance = this.raycaster.ray.origin.distanceTo(item.targetWorld);
       const occluded = isTargetOccludedByHits(
         losHits,
         this.meshToBindingId,
-        rig.binding.id,
+        item.bindingId,
         targetDistance,
       );
-
+      if (!occluded && item.distPx < bestUnoccludedDist) {
+        bestUnoccludedDist = item.distPx;
+      }
       candidates.push({
-        bindingId: rig.binding.id,
-        screenX,
-        screenY,
+        bindingId: item.bindingId,
+        screenX: item.screenX,
+        screenY: item.screenY,
         cameraDistance: targetDistance,
         occluded,
       });
@@ -2011,6 +2262,9 @@ export class HakoniwaSceneEngine {
       this.applyHoverHighlight(null);
       return;
     }
+    const now = performance.now();
+    if (now - this.lastHoverPickMs < HOVER_PICK_THROTTLE_MS) return;
+    this.lastHoverPickMs = now;
     this.applyHoverHighlight(this.pickBindingAtEvent(ev));
   };
 
@@ -2022,19 +2276,23 @@ export class HakoniwaSceneEngine {
       this.pointerDownPos = null;
       this.activePointerId = null;
       this.longPressFired = false;
+      this.beginTouchInteraction();
       return;
     }
     if (!ev.isPrimary || ev.button !== 0) return;
     this.clearLongPress();
-    this.pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    const downPos = { x: ev.clientX, y: ev.clientY, pointerType: ev.pointerType };
+    this.pointerDownPos = downPos;
     this.activePointerId = ev.pointerId;
     this.longPressFired = false;
 
-    const hitBindingId = this.pickBindingAtEvent(ev);
-    if (hitBindingId && this.callbacks.onLongPressBinding) {
+    // Defer raycasting until the hold threshold actually elapses so taps and drag starts stay 0-raycast.
+    if (this.callbacks.onLongPressBinding) {
       this.longPressTimer = window.setTimeout(() => {
         this.longPressTimer = null;
-        if (this.disposed || !this.pointerDownPos || this.activePointerIds.size > 1) return;
+        if (this.disposed || this.pointerDownPos !== downPos || this.activePointerIds.size > 1) return;
+        const hitBindingId = this.pickBindingAtClientPos(downPos.x, downPos.y, downPos.pointerType);
+        if (!hitBindingId) return;
         const rig = this.boundRigs.get(hitBindingId);
         if (!rig) return;
         this.longPressFired = true;
@@ -2045,6 +2303,7 @@ export class HakoniwaSceneEngine {
 
   private onPointerUp = (ev: PointerEvent): void => {
     this.activePointerIds.delete(ev.pointerId);
+    this.scheduleTouchInteractionSettle();
     if (!ev.isPrimary || ev.button !== 0 || !this.pointerDownPos || ev.pointerId !== this.activePointerId) return;
     this.clearLongPress();
     const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
@@ -2068,6 +2327,7 @@ export class HakoniwaSceneEngine {
     this.pointerDownPos = null;
     this.activePointerId = null;
     this.longPressFired = false;
+    this.scheduleTouchInteractionSettle();
   };
 
   private onPointerLeave = (ev: PointerEvent): void => {
@@ -2077,6 +2337,7 @@ export class HakoniwaSceneEngine {
     this.activePointerId = null;
     this.longPressFired = false;
     this.applyHoverHighlight(null);
+    this.scheduleTouchInteractionSettle();
   };
 
   private onContextMenu = (ev: MouseEvent): void => {
@@ -2093,6 +2354,7 @@ export class HakoniwaSceneEngine {
     this.boundRigs.clear();
     this.meshToBindingId.clear();
     this.pickableMeshes = [];
+    this.lastShadowSunPos.set(Number.NaN, Number.NaN, Number.NaN);
     if (this.hoveredBindingId !== null) {
       this.hoveredBindingId = null;
       this.renderer.domElement.style.cursor = 'grab';
@@ -2122,6 +2384,10 @@ export class HakoniwaSceneEngine {
       this.rafId = 0;
     }
     this.clearLongPress();
+    if (this.dprRestoreTimer !== null) {
+      window.clearTimeout(this.dprRestoreTimer);
+      this.dprRestoreTimer = null;
+    }
     this.activePointerIds.clear();
     this.reducedMotionQuery?.removeEventListener?.('change', this.onReducedMotionChange);
     this.reducedMotionQuery = null;
@@ -2134,6 +2400,13 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
 
     this.clearLoadedModel();
+    this.plinthShadowPlane.geometry.dispose();
+    (this.plinthShadowPlane.material as THREE.Material).dispose();
+    this.plinthShadowTexture?.dispose();
+    this.plinthShadowTexture = null;
+    this.backdropTexture?.dispose();
+    this.backdropTexture = null;
+    this.backdropCanvas = null;
     this.perspControls.dispose();
     this.orthoControls.dispose();
     this.envRenderTarget.dispose();

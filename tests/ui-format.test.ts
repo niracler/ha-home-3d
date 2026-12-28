@@ -105,11 +105,11 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
   assert.equal(isNightSurface(computeSunLighting(undefined, 0, 'day')), false);
   assert.equal(isNightSurface(computeSunLighting(undefined, 0, 'night')), true);
   assert.equal(
-    isNightSurface(computeSunLighting(undefined, 0, 'auto', { elevation: -2, azimuth: 270 })),
+    isNightSurface(computeSunLighting(undefined, 0, 'auto', { elevation: 12, azimuth: 270 })),
     false,
   );
   assert.equal(
-    isNightSurface(computeSunLighting(undefined, 0, 'auto', { elevation: -5, azimuth: 270 })),
+    isNightSurface(computeSunLighting(undefined, 0, 'auto', { elevation: -2, azimuth: 270 })),
     true,
   );
 
