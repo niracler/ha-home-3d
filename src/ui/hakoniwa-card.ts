@@ -9,6 +9,7 @@ import {
   createOptimisticSnapshot,
   describeBindingState,
   doesRealStateMatchOptimistic,
+  isEntityAvailable,
   resolveBindingAction,
   type BindingAction,
   type EntityStateMap,
@@ -127,6 +128,7 @@ export class HakoniwaCardElement extends LitElement {
     string,
     { snapshot: EntityStateSnapshot; token: number; timer: number; settled: boolean }
   >();
+  private readonly latestIntentTokenByEntity = new Map<string, number>();
   private optimisticSeq = 0;
 
   constructor() {
@@ -528,15 +530,21 @@ export class HakoniwaCardElement extends LitElement {
       window.clearTimeout(entry.timer);
     }
     this.optimisticOverrides.clear();
+    this.latestIntentTokenByEntity.clear();
   }
 
   private reconcileOptimisticOverrides(realStates: EntityStateMap | undefined): boolean {
     if (this.optimisticOverrides.size === 0) return false;
     let changed = false;
     for (const [entityId, entry] of [...this.optimisticOverrides.entries()]) {
-      if (!entry.settled) continue;
       const real = realStates?.[entityId];
-      if (!real || doesRealStateMatchOptimistic(real, entry.snapshot)) {
+      // Always honor authoritative missing/unavailable/unknown states immediately, even while in flight.
+      if (!real || !isEntityAvailable(real)) {
+        this.clearOptimisticOverride(entityId);
+        changed = true;
+        continue;
+      }
+      if (entry.settled && doesRealStateMatchOptimistic(real, entry.snapshot)) {
         this.clearOptimisticOverride(entityId);
         changed = true;
       }
@@ -660,6 +668,7 @@ export class HakoniwaCardElement extends LitElement {
     const currentEffective = this.getEffectiveStates()[binding.entity];
     const optimistic = createOptimisticSnapshot(currentEffective, action);
     const token = ++this.optimisticSeq;
+    this.latestIntentTokenByEntity.set(binding.entity, token);
 
     // Apply optimistic 3D + UI state and feedback immediately without waiting on network roundtrips.
     if (optimistic) {
@@ -695,14 +704,14 @@ export class HakoniwaCardElement extends LitElement {
       if (current && current.token === token) {
         current.settled = true;
         const real = this._hass?.states?.[binding.entity];
-        if (doesRealStateMatchOptimistic(real, current.snapshot)) {
+        if (!real || !isEntityAvailable(real) || doesRealStateMatchOptimistic(real, current.snapshot)) {
           this.clearOptimisticOverride(binding.entity);
           this.syncEffectiveStates();
         }
       }
     } catch (err) {
       const current = this.optimisticOverrides.get(binding.entity);
-      const isLatestIntent = !optimistic || current?.token === token;
+      const isLatestIntent = this.latestIntentTokenByEntity.get(binding.entity) === token;
       if (current && current.token === token) {
         this.clearOptimisticOverride(binding.entity);
         this.syncEffectiveStates();
