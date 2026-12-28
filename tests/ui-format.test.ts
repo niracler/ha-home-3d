@@ -36,6 +36,21 @@ test('formatBindingStatus renders concise Chinese labels and companion telemetry
   const offlineFormatted = formatBindingStatus(describeBindingState(floorLamp, {}));
   assert.equal(offlineFormatted.label, '未找到');
   assert.equal(offlineFormatted.tone, 'offline');
+
+  // Vacuum distinguishes idle vs docked vs unknown
+  const vacBinding = { id: 'vac', object: 'Vac', entity: 'vacuum.robot', name: '扫地机' };
+  assert.equal(
+    formatBindingStatus(describeBindingState(vacBinding, { 'vacuum.robot': { entity_id: 'vacuum.robot', state: 'idle', attributes: {} } })).label,
+    '待机',
+  );
+  assert.equal(
+    formatBindingStatus(describeBindingState(vacBinding, { 'vacuum.robot': { entity_id: 'vacuum.robot', state: 'docked', attributes: {} } })).label,
+    '已回充',
+  );
+  assert.equal(
+    formatBindingStatus(describeBindingState(vacBinding, { 'vacuum.robot': { entity_id: 'vacuum.robot', state: 'custom_mode', attributes: {} } })).label,
+    '在线',
+  );
 });
 
 test('formatEnvironmentSummary translates HA weather, normalizes temperature, and maps presence', () => {

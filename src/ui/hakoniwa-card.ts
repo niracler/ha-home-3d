@@ -111,12 +111,15 @@ export class HakoniwaCardElement extends LitElement {
   private _hass: HomeAssistantLike | undefined;
   private watchedEntityIds = new Set<string>();
   private loadedModelUrl: string | null = null;
+  private loadedDioramaSignature: string | null = null;
+  private cardLoadGeneration = 0;
   private engine: HakoniwaSceneEngine | null = null;
   private latestMarkers = new Map<string, ProjectedBindingMarker>();
 
   private toastTimer: number | null = null;
   private markerLongPressTimer: number | null = null;
-  private markerLongPressFired = false;
+  private markerPressStartPos: { x: number; y: number } | null = null;
+  private suppressMarkerClickUntilMs = 0;
   private dialogPressedOutside = false;
 
   private readonly serviceQueue = new EntityServiceQueue((busy) => {
@@ -177,8 +180,9 @@ export class HakoniwaCardElement extends LitElement {
   setConfig(rawConfig: unknown): void {
     try {
       const parsed = parseCardConfig(rawConfig);
-      const prevModel = this._config?.diorama.model ?? null;
+      const nextSignature = JSON.stringify(parsed.diorama);
       const prevTheme = this._config?.theme_mode;
+      const dioramaChanged = this.loadedDioramaSignature !== nextSignature;
       this._config = parsed;
       this._configError = null;
       this._loadError = null;
@@ -190,7 +194,7 @@ export class HakoniwaCardElement extends LitElement {
         if (prevTheme !== parsed.theme_mode) {
           this.engine.setThemeMode(parsed.theme_mode);
         }
-        if (prevModel !== parsed.diorama.model) {
+        if (dioramaChanged) {
           void this.loadConfiguredDiorama();
         } else if (this._hass?.states) {
           this.engine.updateStates(this._hass.states);
@@ -371,35 +375,41 @@ export class HakoniwaCardElement extends LitElement {
 
   private async loadConfiguredDiorama(): Promise<void> {
     if (!this.engine || !this._config) return;
-    const targetModel = this._config.diorama.model;
+    const gen = ++this.cardLoadGeneration;
+    const targetEngine = this.engine;
+    const targetDiorama = this._config.diorama;
+    const targetSignature = JSON.stringify(targetDiorama);
     this._loading = true;
     this._loadError = null;
     try {
-      await this.engine.loadDiorama(this._config.diorama, this._hass?.states ?? {});
-      if (this._config?.diorama.model !== targetModel) return;
-      this.loadedModelUrl = targetModel;
+      await targetEngine.loadDiorama(targetDiorama, this._hass?.states ?? {});
+      if (gen !== this.cardLoadGeneration || this.engine !== targetEngine) return;
+      this.loadedModelUrl = targetDiorama.model;
+      this.loadedDioramaSignature = targetSignature;
       this._loading = false;
       this._loadError = null;
       this.dispatchEvent(
         new CustomEvent('hakoniwa-ready', {
           bubbles: true,
           composed: true,
-          detail: { model: targetModel },
+          detail: { model: targetDiorama.model },
         }),
       );
     } catch (err) {
-      if (err instanceof Error && err.message.includes('superseded')) return;
+      if (gen !== this.cardLoadGeneration || this.engine !== targetEngine) return;
       this._loading = false;
       this._loadError = err instanceof Error ? err.message : String(err);
     }
   }
 
   private disposeEngine(): void {
+    this.cardLoadGeneration += 1;
     if (this.engine) {
       this.engine.dispose();
       this.engine = null;
     }
     this.loadedModelUrl = null;
+    this.loadedDioramaSignature = null;
     this.latestMarkers.clear();
   }
 
@@ -477,6 +487,7 @@ export class HakoniwaCardElement extends LitElement {
   ): Promise<void> {
     this._pendingConfirm = { binding, action };
     await this.updateComplete;
+    if (!this.isConnected || this._pendingConfirm?.binding.id !== binding.id) return;
     const dialog = this.renderRoot.querySelector<HTMLDialogElement>('dialog.confirm-dialog');
     if (dialog && !dialog.open) {
       dialog.showModal();
@@ -570,39 +581,55 @@ export class HakoniwaCardElement extends LitElement {
     }
   };
 
-  private onMarkerPointerDown(binding: DeviceBindingConfig, ev: PointerEvent): void {
-    ev.stopPropagation();
+  private clearMarkerLongPress(): void {
     if (this.markerLongPressTimer !== null) {
       window.clearTimeout(this.markerLongPressTimer);
+      this.markerLongPressTimer = null;
     }
-    this.markerLongPressFired = false;
+    this.markerPressStartPos = null;
+  }
+
+  private onMarkerPointerDown(binding: DeviceBindingConfig, ev: PointerEvent): void {
+    ev.stopPropagation();
+    this.clearMarkerLongPress();
+    this.suppressMarkerClickUntilMs = 0;
+    this.markerPressStartPos = { x: ev.clientX, y: ev.clientY };
     this.markerLongPressTimer = window.setTimeout(() => {
       this.markerLongPressTimer = null;
-      this.markerLongPressFired = true;
+      this.markerPressStartPos = null;
+      this.suppressMarkerClickUntilMs = performance.now() + 500;
       this.dispatchMoreInfo(binding.entity);
     }, MARKER_LONG_PRESS_MS);
   }
 
-  private onMarkerPointerUp(binding: DeviceBindingConfig, ev: PointerEvent): void {
+  private onMarkerPointerMove(ev: PointerEvent): void {
+    if (!this.markerPressStartPos) return;
+    const dist = Math.hypot(
+      ev.clientX - this.markerPressStartPos.x,
+      ev.clientY - this.markerPressStartPos.y,
+    );
+    if (dist > 6) {
+      this.clearMarkerLongPress();
+    }
+  }
+
+  private onMarkerPointerUp(ev: PointerEvent): void {
     ev.stopPropagation();
-    if (this.markerLongPressTimer !== null) {
-      window.clearTimeout(this.markerLongPressTimer);
-      this.markerLongPressTimer = null;
-    }
-    if (this.markerLongPressFired) {
-      this.markerLongPressFired = false;
-      return;
-    }
-    this.handleBindingActivate(binding);
+    this.clearMarkerLongPress();
   }
 
   private onMarkerPointerCancel(ev: PointerEvent): void {
     ev.stopPropagation();
-    if (this.markerLongPressTimer !== null) {
-      window.clearTimeout(this.markerLongPressTimer);
-      this.markerLongPressTimer = null;
+    this.clearMarkerLongPress();
+  }
+
+  private onMarkerClick(binding: DeviceBindingConfig, ev: MouseEvent): void {
+    ev.stopPropagation();
+    if (performance.now() < this.suppressMarkerClickUntilMs) {
+      this.suppressMarkerClickUntilMs = 0;
+      return;
     }
-    this.markerLongPressFired = false;
+    this.handleBindingActivate(binding);
   }
 
   private renderHoverTag(states: EntityStateMap) {
@@ -863,8 +890,10 @@ export class HakoniwaCardElement extends LitElement {
                   aria-label=${`${binding.name}：${formatted.label}`}
                   title=${`${binding.name} · ${formatted.label}`}
                   @pointerdown=${(ev: PointerEvent) => this.onMarkerPointerDown(binding, ev)}
-                  @pointerup=${(ev: PointerEvent) => this.onMarkerPointerUp(binding, ev)}
+                  @pointermove=${(ev: PointerEvent) => this.onMarkerPointerMove(ev)}
+                  @pointerup=${(ev: PointerEvent) => this.onMarkerPointerUp(ev)}
                   @pointercancel=${(ev: PointerEvent) => this.onMarkerPointerCancel(ev)}
+                  @click=${(ev: MouseEvent) => this.onMarkerClick(binding, ev)}
                   @contextmenu=${(ev: MouseEvent) => ev.preventDefault()}
                 >
                   <span class="marker-dot-core"></span>

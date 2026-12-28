@@ -516,7 +516,7 @@ export const hakoniwaCardStyles = css`
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.18s ease, transform 0.18s ease;
-      z-index: 8;
+      z-index: 12;
     }
 
     .toast[data-open='true'] {

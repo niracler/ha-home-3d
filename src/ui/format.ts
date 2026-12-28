@@ -205,7 +205,13 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
       if (state.vacuumState === 'paused') {
         return { label: '已暂停', detail: telemetry, tone: 'idle', active: false };
       }
-      return { label: '已回充', detail: telemetry, tone: 'idle', active: false };
+      if (state.vacuumState === 'docked') {
+        return { label: '已回充', detail: telemetry, tone: 'idle', active: false };
+      }
+      if (state.vacuumState === 'idle') {
+        return { label: '待机', detail: telemetry, tone: 'idle', active: false };
+      }
+      return { label: '在线', detail: telemetry, tone: 'idle', active: false };
     case 'cover':
       if (state.coverState === 'open') {
         return {
@@ -221,7 +227,18 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
       if (state.coverState === 'closing') {
         return { label: '关闭中', detail: telemetry, tone: 'idle', active: false };
       }
-      return { label: '已关闭', detail: telemetry, tone: 'idle', active: false };
+      if (state.coverState === 'stopped') {
+        return {
+          label: state.position !== null ? `已停 · ${state.position}%` : '已停止',
+          detail: telemetry,
+          tone: 'idle',
+          active: false,
+        };
+      }
+      if (state.coverState === 'closed') {
+        return { label: '已关闭', detail: telemetry, tone: 'idle', active: false };
+      }
+      return { label: '在线', detail: telemetry, tone: 'idle', active: false };
     case 'sensor':
       if (state.reading.celsius !== null) {
         return {
