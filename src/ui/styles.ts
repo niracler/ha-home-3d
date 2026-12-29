@@ -339,6 +339,7 @@ export const hakoniwaCardStyles = css`
 
     .hover-tag[data-visible='true'] {
       opacity: 1;
+      pointer-events: auto;
     }
 
     .hover-tag-card {
@@ -817,6 +818,48 @@ export const hakoniwaCardStyles = css`
       font-family: var(--_mono);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+    }
+
+    .inspector-room-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--_hover-bg);
+      border: 1px solid var(--_hairline);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--_ink-muted);
+      white-space: nowrap;
+    }
+
+    .inspector-state-pill[data-pending='true'] {
+      color: var(--_warm);
+      background: color-mix(in srgb, var(--_warm) 14%, transparent);
+    }
+
+    .focus-back-btn {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 6px;
+      padding: 4px 10px;
+      min-block-size: max(28px, var(--_target-size));
+      border-radius: 999px;
+      background: var(--_surface);
+      border: 1px solid var(--_hairline-strong);
+      box-shadow: var(--_shadow-dock);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--_ink);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .focus-back-btn:hover {
+      background: var(--_surface-solid);
     }
 
     .inspector-detail-inline {
@@ -1450,6 +1493,14 @@ export const hakoniwaCardStyles = css`
       text-decoration: underline;
     }
 
+    .drawer-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 8;
+      background: transparent;
+      pointer-events: auto;
+    }
+
     /* On-demand Status Drawer (heyanpo.com "At home now" paper card) */
     .drawer {
       position: absolute;
@@ -1640,6 +1691,52 @@ export const hakoniwaCardStyles = css`
     .device-state[data-active='true'] {
       color: var(--_ink);
       font-weight: 500;
+    }
+
+    .device-power-btn {
+      min-inline-size: max(36px, var(--_target-size));
+      min-block-size: max(36px, var(--_target-size));
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 999px;
+      border: 1px solid var(--_hairline-strong);
+      background: transparent;
+      color: var(--_ink-muted);
+      flex: none;
+      transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .device-power-btn:hover {
+      background: var(--_hover-bg);
+      color: var(--_ink);
+    }
+
+    .device-power-btn[aria-pressed='true'] {
+      background: color-mix(in srgb, var(--_warm) 16%, transparent);
+      border-color: color-mix(in srgb, var(--_warm) 48%, transparent);
+      color: var(--_warm);
+    }
+
+    .device-power-btn[data-tone='cool'][aria-pressed='true'] {
+      background: color-mix(in srgb, var(--_cool) 16%, transparent);
+      border-color: color-mix(in srgb, var(--_cool) 48%, transparent);
+      color: var(--_cool);
+    }
+
+    .device-power-btn[data-tone='active'][aria-pressed='true'] {
+      background: color-mix(in srgb, var(--_active) 16%, transparent);
+      border-color: color-mix(in srgb, var(--_active) 48%, transparent);
+      color: var(--_active);
+    }
+
+    .device-power-btn[data-pending='true'] {
+      opacity: 0.72;
+    }
+
+    .device-power-btn .power-icon {
+      width: 15px;
+      height: 15px;
     }
 
     .device-info-btn {

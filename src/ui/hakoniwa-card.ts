@@ -19,7 +19,6 @@ import {
 import type { ViewportMode } from '../scene/cutaway-math.ts';
 import {
   resolveClosestMarkerHit,
-  shouldDelaySingleTapForDisambiguation,
   type ScreenMarkerPoint,
 } from '../scene/gestures.ts';
 import type { SunLightingPlan } from '../scene/lighting.ts';
@@ -34,10 +33,22 @@ import {
   formatBindingStatus,
   formatConfirmPrompt,
   formatEnvironmentSummary,
+  formatPendingStatusLabel,
+  formatUnconfirmedTimeoutMessage,
   groupBindingsByRoom,
   isNightSurface,
   summarizeLiveBindings,
 } from './format.ts';
+import {
+  canShowHoverTag,
+  formatHoverCue,
+  isDrawerControllablePowerBinding,
+  resolveCanvasTapOutcome,
+  resolveEscapeKeyOutcome,
+  resolveQuickAction,
+  type ForegroundOverlay,
+  type PendingIntent,
+} from './foreground-state.ts';
 import {
   renderInspectorSheet,
   type InspectedTarget,
@@ -134,11 +145,10 @@ export class HakoniwaCardElement extends LitElement {
     showMarkers: { type: Boolean, attribute: 'show-markers' },
     _viewMode: { state: true },
     _activeRoomId: { state: true },
+    _focusedTarget: { state: true },
     _nightSurface: { state: true },
-    _drawerOpen: { state: true },
+    _foreground: { state: true },
     _hoveredTarget: { state: true },
-    _inspectedTarget: { state: true },
-    _speechBubble: { state: true },
     _maPlaylists: { state: true },
     _maLoading: { state: true },
     _maError: { state: true },
@@ -157,11 +167,10 @@ export class HakoniwaCardElement extends LitElement {
   declare showMarkers: boolean;
   declare private _viewMode: ViewportMode;
   declare private _activeRoomId: string | null;
+  declare private _focusedTarget: InteractiveTargetRef | null;
   declare private _nightSurface: boolean;
-  declare private _drawerOpen: boolean;
+  declare private _foreground: ForegroundOverlay;
   declare private _hoveredTarget: InteractiveTargetRef | null;
-  declare private _inspectedTarget: InspectedTarget | null;
-  declare private _speechBubble: SpeechBubbleState;
   declare private _maPlaylists: readonly MusicAssistantPlaylist[];
   declare private _maLoading: boolean;
   declare private _maError: string | null;
@@ -176,6 +185,26 @@ export class HakoniwaCardElement extends LitElement {
   declare private _gestureHintLearned: boolean;
   declare private _mobileHintOpen: boolean;
 
+  private get _drawerOpen(): boolean {
+    return this._foreground.kind === 'drawer';
+  }
+
+  private get _inspectedTarget(): InspectedTarget | null {
+    return this._foreground.kind === 'inspector' ? this._foreground.target : null;
+  }
+
+  private get _speechBubble(): SpeechBubbleState {
+    if (this._foreground.kind === 'bubble') {
+      return {
+        targetId: this._foreground.targetId,
+        title: this._foreground.title,
+        text: this._foreground.text,
+        open: true,
+      };
+    }
+    return { targetId: '', text: '', open: false };
+  }
+
   private _config: HakoniwaCardConfig | null = null;
   private _hass: HomeAssistantLike | undefined;
   private watchedEntityIds = new Set<string>();
@@ -189,6 +218,7 @@ export class HakoniwaCardElement extends LitElement {
 
   private toastTimer: number | null = null;
   private bubbleTimer: number | null = null;
+  private bubbleSeq = 0;
   private mobileHintTimer: number | null = null;
   private announceRaf: number | null = null;
   private markerLongPressTimer: number | null = null;
@@ -197,6 +227,7 @@ export class HakoniwaCardElement extends LitElement {
   private markerPressedBindingId: string | null = null;
   private markerTapCanceled = false;
   private suppressNextMarkerClick = false;
+  private hoveringTooltip = false;
   private inspectorReturnFocusEl: HTMLElement | null = null;
   private dialogPressedOutside = false;
 
@@ -212,6 +243,8 @@ export class HakoniwaCardElement extends LitElement {
       timer: number;
       settled: boolean;
       exactState: boolean;
+      pendingIntent: PendingIntent;
+      bindingName: string;
       patchedAttributes?: Record<string, unknown>;
     }
   >();
@@ -226,11 +259,10 @@ export class HakoniwaCardElement extends LitElement {
     this.showMarkers = false;
     this._viewMode = '3d';
     this._activeRoomId = null;
+    this._focusedTarget = null;
     this._nightSurface = false;
-    this._drawerOpen = false;
+    this._foreground = { kind: 'none' };
     this._hoveredTarget = null;
-    this._inspectedTarget = null;
-    this._speechBubble = { targetId: '', text: '', open: false };
     this._maPlaylists = [];
     this._maLoading = false;
     this._maError = null;
@@ -387,11 +419,46 @@ export class HakoniwaCardElement extends LitElement {
     }
     if (
       changed.has('_hoveredTarget') ||
-      changed.has('_speechBubble') ||
-      changed.has('_drawerOpen') ||
+      changed.has('_foreground') ||
       changed.has('showMarkers')
     ) {
       this.syncMarkerDomTransforms();
+    }
+  }
+
+  private clearBubbleTimer(): void {
+    if (this.bubbleTimer !== null) {
+      window.clearTimeout(this.bubbleTimer);
+      this.bubbleTimer = null;
+    }
+  }
+
+  private clearHover(): void {
+    this.hoveringTooltip = false;
+    if (this._hoveredTarget !== null) {
+      this._hoveredTarget = null;
+      this.engine?.setHoveredTarget(null);
+      this.syncMarkerDomTransforms();
+    }
+  }
+
+  private dismissForeground(options?: { restoreFocus?: boolean }): void {
+    const prev = this._foreground;
+    if (prev.kind === 'none') return;
+    this.clearBubbleTimer();
+    this._foreground = { kind: 'none' };
+    if (prev.kind === 'inspector') {
+      if (options?.restoreFocus) {
+        void this.restoreInspectorFocus();
+      } else {
+        this.inspectorReturnFocusEl = null;
+      }
+    } else if (prev.kind === 'drawer' && options?.restoreFocus) {
+      void this.updateComplete.then(() => {
+        if (this.isConnected && this._foreground.kind === 'none') {
+          this.renderRoot.querySelector<HTMLButtonElement>('.live-trigger')?.focus();
+        }
+      });
     }
   }
 
@@ -408,7 +475,11 @@ export class HakoniwaCardElement extends LitElement {
       }
       return;
     }
+    // Switching rooms always clears stale overlays & hover (keeping independent service toasts).
+    this.dismissForeground({ restoreFocus: false });
+    this.clearHover();
     this._activeRoomId = roomId;
+    this._focusedTarget = null;
     if (announce) {
       const room = roomId ? this._config?.diorama.rooms.find((r) => r.id === roomId) : null;
       this.announce(room ? `已切换到${room.name}` : '已切换到全景', false);
@@ -420,6 +491,16 @@ export class HakoniwaCardElement extends LitElement {
     if (!this.engine) return;
     this._viewMode = mode;
     this.engine.setViewMode(mode, animate);
+    // Keep an open Inspector only when its target remains visible in the new projection.
+    if (this._foreground.kind === 'inspector') {
+      const targetId = this._foreground.target.id;
+      if (!this.engine.isTargetVisibleOnScreen(targetId)) {
+        this.dismissForeground({ restoreFocus: false });
+      }
+    } else if (this._foreground.kind === 'bubble') {
+      this.dismissForeground({ restoreFocus: false });
+    }
+    this.clearHover();
     if (announce) {
       this.announce(mode === '2d' ? '已切换到 2D 平面图' : '已切换到 3D 视图', false);
     }
@@ -427,12 +508,25 @@ export class HakoniwaCardElement extends LitElement {
 
   /** Programmatic helper for dev preview & testing harnesses. */
   setDrawerOpen(open: boolean): void {
-    this._drawerOpen = open;
+    if (open) {
+      this.clearBubbleTimer();
+      this.clearHover();
+      this._foreground = { kind: 'drawer' };
+    } else if (this._foreground.kind === 'drawer') {
+      this._foreground = { kind: 'none' };
+    }
   }
 
   private async toggleDrawer(open: boolean, manageFocus = true): Promise<void> {
     if (this._drawerOpen === open) return;
-    this._drawerOpen = open;
+    if (open) {
+      this.clearBubbleTimer();
+      this.clearHover();
+      this._mobileHintOpen = false;
+      this._foreground = { kind: 'drawer' };
+    } else if (this._foreground.kind === 'drawer') {
+      this._foreground = { kind: 'none' };
+    }
     if (!manageFocus) return;
     await this.updateComplete;
     if (!this.isConnected || this._drawerOpen !== open) return;
@@ -445,14 +539,15 @@ export class HakoniwaCardElement extends LitElement {
 
   /** Programmatic helper for dev preview & testing harnesses. */
   setHoveredBinding(bindingId: string | null): void {
-    this._hoveredTarget = bindingId ? { kind: 'binding', id: bindingId } : null;
+    this._hoveredTarget =
+      bindingId && canShowHoverTag(this._foreground) ? { kind: 'binding', id: bindingId } : null;
     this.engine?.setHoveredTarget(bindingId);
     this.syncMarkerDomTransforms();
   }
 
   /** Programmatic helper for dev preview & testing harnesses (supports Bindings and Exhibits). */
   setHoveredTarget(targetId: string | null): void {
-    if (!targetId) {
+    if (!targetId || !canShowHoverTag(this._foreground)) {
       this._hoveredTarget = null;
       this.engine?.setHoveredTarget(null);
       this.syncMarkerDomTransforms();
@@ -487,12 +582,10 @@ export class HakoniwaCardElement extends LitElement {
           : null;
       }
 
-      this._inspectedTarget = target;
-      this._drawerOpen = false;
+      this.clearBubbleTimer();
+      this._foreground = { kind: 'inspector', target };
       this._mobileHintOpen = false;
-      // Clear any active hover tag immediately so it never overlaps behind the open Inspector Sheet.
-      this._hoveredTarget = null;
-      this.engine?.setHoveredTarget(null);
+      this.clearHover();
       if (options?.fromUser) {
         this.markGestureHintLearned();
       }
@@ -506,10 +599,12 @@ export class HakoniwaCardElement extends LitElement {
       return;
     }
 
-    this._inspectedTarget = null;
-    if (prevTarget && options?.restoreFocus !== false) {
+    if (this._foreground.kind === 'inspector') {
+      this._foreground = { kind: 'none' };
+    }
+    if (prevTarget && options?.restoreFocus) {
       void this.restoreInspectorFocus();
-    } else if (!prevTarget) {
+    } else if (!prevTarget || options?.restoreFocus === false) {
       this.inspectorReturnFocusEl = null;
     }
   }
@@ -647,17 +742,54 @@ export class HakoniwaCardElement extends LitElement {
       readOnly: this._config.read_only,
       callbacks: {
         onHoverTarget: (target) => {
+          if (!target && this.hoveringTooltip) return;
+          if (!canShowHoverTag(this._foreground)) {
+            this._hoveredTarget = null;
+            this.syncMarkerDomTransforms();
+            return;
+          }
           this._hoveredTarget = target;
           this.syncMarkerDomTransforms();
         },
+        onCameraDragStart: () => {
+          this.clearHover();
+          if (this._foreground.kind === 'bubble') {
+            this.dismissForeground({ restoreFocus: false });
+          }
+        },
         onSelectBinding: (bindingId) => {
-          const binding = this._config?.diorama.bindings.find((b) => b.id === bindingId);
-          if (binding) {
-            this.handleBindingActivate(binding, { alreadyAnimated: true });
+          const outcome = resolveCanvasTapOutcome(this._foreground, {
+            kind: 'binding',
+            id: bindingId,
+          });
+          if (outcome.type === 'dismiss') {
+            this.dismissForeground({ restoreFocus: false });
+            return;
+          }
+          if (outcome.type === 'switch_inspector') {
+            this.inspectTarget({ kind: 'binding', id: outcome.bindingId }, { fromUser: true });
+            return;
+          }
+          if (outcome.type === 'activate_binding') {
+            this.dismissForeground({ restoreFocus: false });
+            const binding = this._config?.diorama.bindings.find((b) => b.id === outcome.bindingId);
+            if (binding) {
+              this.handleBindingActivate(binding, { alreadyAnimated: true });
+            }
           }
         },
         onSelectExhibit: (exhibitId, result) => {
-          this.handleExhibitSelected(exhibitId, result.bubbleText);
+          const outcome = resolveCanvasTapOutcome(this._foreground, {
+            kind: 'exhibit',
+            id: exhibitId,
+          });
+          if (outcome.type === 'dismiss') {
+            this.dismissForeground({ restoreFocus: false });
+            return;
+          }
+          if (outcome.type === 'activate_exhibit') {
+            this.handleExhibitSelected(outcome.exhibitId, result.bubbleText);
+          }
         },
         onInspectBinding: (bindingId) => {
           const binding = this._config?.diorama.bindings.find((b) => b.id === bindingId);
@@ -666,13 +798,16 @@ export class HakoniwaCardElement extends LitElement {
           }
         },
         onEmptyCanvasTap: () => {
-          if (this._inspectedTarget) {
-            this.inspectTarget(null, { restoreFocus: false });
+          const outcome = resolveCanvasTapOutcome(this._foreground, { kind: 'empty' });
+          if (outcome.type === 'dismiss') {
+            this.dismissForeground({ restoreFocus: false });
           }
         },
         onFocusTarget: (target) => {
+          this._focusedTarget = target;
           if (target) {
             this.markGestureHintLearned();
+            this.clearHover();
           }
         },
         onLightingChange: (plan: SunLightingPlan) => {
@@ -884,13 +1019,10 @@ export class HakoniwaCardElement extends LitElement {
     // Update desktop hover tag position with safe edge clamping and independent arrow alignment.
     const hoverTag = this.renderRoot.querySelector<HTMLElement>('.hover-tag');
     if (hoverTag) {
-      const hoveredId = this._hoveredTarget?.id;
-      const suppressedByInspector =
-        Boolean(this._inspectedTarget) && hoveredId === this._inspectedTarget?.id;
-      const m =
-        hoveredId && !suppressedByInspector
-          ? (this.engine?.getTargetScreenAnchor(hoveredId) ?? this.latestMarkers.get(hoveredId))
-          : undefined;
+      const hoveredId = canShowHoverTag(this._foreground) ? this._hoveredTarget?.id : undefined;
+      const m = hoveredId
+        ? (this.engine?.getTargetScreenAnchor(hoveredId) ?? this.latestMarkers.get(hoveredId))
+        : undefined;
       if (m && m.visible && stageWidth > 0 && stageHeight > 0) {
         const hoverCard = hoverTag.querySelector<HTMLElement>('.hover-tag-card');
         const halfW = Math.max(92, Math.min(138, (hoverCard?.offsetWidth || 220) * 0.5));
@@ -908,7 +1040,7 @@ export class HakoniwaCardElement extends LitElement {
     // Track active 3D speech / status bubble with edge-clamped card and target-aligned pointer arrow.
     const bubbleEl = this.renderRoot.querySelector<HTMLElement>('.speech-bubble');
     if (bubbleEl) {
-      const bubbleId = this._speechBubble.open ? this._speechBubble.targetId : '';
+      const bubbleId = this._foreground.kind === 'bubble' ? this._foreground.targetId : '';
       const anchor = bubbleId ? this.engine?.getTargetScreenAnchor(bubbleId) : null;
       if (anchor && anchor.visible && stageWidth > 0 && stageHeight > 0) {
         const bubbleCard = bubbleEl.querySelector<HTMLElement>('.speech-bubble-card');
@@ -926,15 +1058,17 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private showSpeechBubble(targetId: string, text: string, title?: string): void {
-    if (this.bubbleTimer !== null) {
-      window.clearTimeout(this.bubbleTimer);
-    }
-    this._speechBubble = { targetId, title, text, open: true };
+    this.clearBubbleTimer();
+    this.clearHover();
+    const token = ++this.bubbleSeq;
+    this._foreground = { kind: 'bubble', targetId, title, text, token };
     this.announce(title ? `${title}，${text}` : text, false);
     this.syncMarkerDomTransforms();
     this.bubbleTimer = window.setTimeout(() => {
       this.bubbleTimer = null;
-      this._speechBubble = { targetId: '', text: '', open: false };
+      if (this._foreground.kind === 'bubble' && this._foreground.token === token) {
+        this._foreground = { kind: 'none' };
+      }
     }, BUBBLE_DURATION_MS);
   }
 
@@ -1034,6 +1168,10 @@ export class HakoniwaCardElement extends LitElement {
     const patchedAttributes = Object.keys(mergedPatched).length > 0 ? mergedPatched : undefined;
     const exactState = Boolean(prevEntry?.exactState || patch.state !== undefined);
 
+    const bindingName =
+      this._config?.diorama.bindings.find((b) => b.entity === entityId)?.name ?? entityId;
+    const pendingIntent: PendingIntent =
+      patch.state === 'on' ? 'turn_on' : patch.state === 'off' ? 'turn_off' : 'update';
     const token = ++this.optimisticSeq;
     this.latestIntentTokenByEntity.set(entityId, token);
     this.clearOptimisticOverride(entityId);
@@ -1042,6 +1180,11 @@ export class HakoniwaCardElement extends LitElement {
       if (!active || active.token !== token) return;
       this.clearOptimisticOverride(entityId);
       this.syncEffectiveStates();
+      const binding = this._config?.diorama.bindings.find((b) => b.entity === entityId);
+      if (this.isConnected && binding) {
+        const realState = describeBindingState(binding, this._hass?.states ?? {});
+        this.showToast(formatUnconfirmedTimeoutMessage(binding.name, realState), entityId, true, binding.id);
+      }
     }, OPTIMISTIC_TIMEOUT_MS);
     this.optimisticOverrides.set(entityId, {
       snapshot: nextSnapshot,
@@ -1049,6 +1192,8 @@ export class HakoniwaCardElement extends LitElement {
       timer,
       settled: false,
       exactState,
+      pendingIntent,
+      bindingName,
       patchedAttributes,
     });
     this.syncEffectiveStates();
@@ -1221,19 +1366,19 @@ export class HakoniwaCardElement extends LitElement {
   };
 
   private handleRunQuickAction = (binding: DeviceBindingConfig, qa: QuickActionConfig): void => {
-    const [domain, service] = qa.service.split('.');
-    if (!domain || !service) return;
-    const payload: Record<string, unknown> = {
-      ...(qa.service_data ?? {}),
-      ...(qa.entity_id ? { entity_id: qa.entity_id } : {}),
-    };
-    this.handleInspectorInvokeService(
-      qa.entity_id ?? binding.entity,
-      domain,
-      service,
-      payload,
-      `${binding.name} · ${qa.label}`,
-    );
+    const states = this.getEffectiveStates();
+    const action = resolveQuickAction(binding, qa, states);
+    if (action.kind === 'disabled') {
+      const reasonText = action.reason === 'missing' ? '未找到实体' : '当前离线';
+      this.showToast(`${binding.name} · ${qa.label} · ${reasonText}`, qa.entity_id ?? binding.entity, true, binding.id);
+      return;
+    }
+    if (action.kind !== 'call-service') return;
+    if (action.confirm) {
+      void this.openConfirmDialog(binding, action);
+      return;
+    }
+    void this.executeServiceAction(binding, action);
   };
 
   private handlePlayPlaylist = (binding: DeviceBindingConfig, playlist: MusicAssistantPlaylist): void => {
@@ -1300,6 +1445,11 @@ export class HakoniwaCardElement extends LitElement {
     if (action.kind === 'disabled') {
       const reasonText = action.reason === 'missing' ? '未找到实体' : '当前离线';
       this.showToast(`${binding.name} · ${reasonText}`, binding.entity, true, binding.id);
+      return;
+    }
+
+    if (action.kind === 'more-info' && binding.tap_action === 'more-info') {
+      this.dispatchMoreInfo(binding.entity);
       return;
     }
 
@@ -1380,35 +1530,55 @@ export class HakoniwaCardElement extends LitElement {
       return;
     }
     const hass = this._hass;
-    const currentEffective = this.getEffectiveStates()[binding.entity];
+    const targetEntityId =
+      typeof action.target?.entity_id === 'string' ? action.target.entity_id : binding.entity;
+    const currentEffective = this.getEffectiveStates()[targetEntityId];
     const optimistic = createOptimisticSnapshot(currentEffective, action);
     const token = ++this.optimisticSeq;
-    this.latestIntentTokenByEntity.set(binding.entity, token);
+    const pendingIntent: PendingIntent =
+      action.intent === 'turn_on'
+        ? 'turn_on'
+        : action.intent === 'turn_off'
+          ? 'turn_off'
+          : 'update';
+    this.latestIntentTokenByEntity.set(targetEntityId, token);
 
-    // Apply optimistic 3D + UI state and feedback immediately without waiting on network roundtrips.
+    // Apply immediate 3D visual preview while clearly marking UI status as pending ("正在开启/关闭")
+    // until matching real Home Assistant state arrives, and surface explicit timeout warnings.
     if (optimistic) {
-      this.clearOptimisticOverride(binding.entity);
+      this.clearOptimisticOverride(targetEntityId);
       const timer = window.setTimeout(() => {
-        const active = this.optimisticOverrides.get(binding.entity);
+        const active = this.optimisticOverrides.get(targetEntityId);
         if (!active || active.token !== token) return;
-        this.clearOptimisticOverride(binding.entity);
+        this.clearOptimisticOverride(targetEntityId);
         this.syncEffectiveStates();
+        if (this.isConnected) {
+          const realState = describeBindingState(binding, this._hass?.states ?? {});
+          this.showToast(
+            formatUnconfirmedTimeoutMessage(binding.name, realState),
+            targetEntityId,
+            true,
+            binding.id,
+          );
+        }
       }, OPTIMISTIC_TIMEOUT_MS);
-      this.optimisticOverrides.set(binding.entity, {
+      this.optimisticOverrides.set(targetEntityId, {
         snapshot: optimistic,
         token,
         timer,
         settled: false,
         exactState: false,
+        pendingIntent,
+        bindingName: binding.name,
       });
       this.syncEffectiveStates();
     }
-    this.showToast(formatActionFeedback(binding.name, action), binding.entity, false, binding.id);
+    this.showToast(formatActionFeedback(binding.name, action), targetEntityId, false, binding.id);
 
     try {
       await this.serviceQueue.enqueue(
         {
-          entityId: binding.entity,
+          entityId: targetEntityId,
           domain: action.domain,
           service: action.service,
           serviceData: { ...action.serviceData, ...action.target },
@@ -1416,25 +1586,25 @@ export class HakoniwaCardElement extends LitElement {
         },
         (domain, service, data) => hass.callService(domain, service, data),
       );
-      const current = this.optimisticOverrides.get(binding.entity);
+      const current = this.optimisticOverrides.get(targetEntityId);
       if (current && current.token === token) {
         current.settled = true;
-        const real = this._hass?.states?.[binding.entity];
+        const real = this._hass?.states?.[targetEntityId];
         if (!real || !isEntityAvailable(real) || doesRealStateMatchOptimistic(real, current.snapshot)) {
-          this.clearOptimisticOverride(binding.entity);
+          this.clearOptimisticOverride(targetEntityId);
           this.syncEffectiveStates();
         }
       }
     } catch (err) {
-      const current = this.optimisticOverrides.get(binding.entity);
-      const isLatestIntent = this.latestIntentTokenByEntity.get(binding.entity) === token;
+      const current = this.optimisticOverrides.get(targetEntityId);
+      const isLatestIntent = this.latestIntentTokenByEntity.get(targetEntityId) === token;
       if (current && current.token === token) {
-        this.clearOptimisticOverride(binding.entity);
+        this.clearOptimisticOverride(targetEntityId);
         this.syncEffectiveStates();
       }
       if (this.isConnected && isLatestIntent) {
         const reason = err instanceof Error ? err.message : '指令发送失败';
-        this.showToast(`${binding.name} · ${reason}`, binding.entity, true);
+        this.showToast(`${binding.name} · ${reason}`, targetEntityId, true);
       }
     }
   }
@@ -1492,16 +1662,19 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private onKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key === 'Escape' && !this._pendingConfirm) {
-      if (this._inspectedTarget) {
-        this.inspectTarget(null, { restoreFocus: true });
-      } else if (this._drawerOpen) {
-        void this.toggleDrawer(false, true);
-      } else if (this._hoveredTarget) {
-        this._hoveredTarget = null;
-        this.engine?.setHoveredTarget(null);
-        this.syncMarkerDomTransforms();
-      }
+    if (ev.key !== 'Escape') return;
+    const outcome = resolveEscapeKeyOutcome({
+      hasConfirmDialog: Boolean(this._pendingConfirm),
+      foreground: this._foreground,
+      hasHover: Boolean(this._hoveredTarget),
+      hasFocusedTarget: Boolean(this._focusedTarget),
+    });
+    if (outcome === 'dismiss_foreground') {
+      this.dismissForeground({ restoreFocus: true });
+    } else if (outcome === 'clear_hover') {
+      this.clearHover();
+    } else if (outcome === 'exit_focus') {
+      this.engine?.exitFocus(true);
     }
   };
 
@@ -1735,67 +1908,53 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private renderHoverTag(states: EntityStateMap) {
-    const hovered = this._hoveredTarget;
-    // Avoid overlapping a hover tooltip directly over an active 3D bubble or an already-open Inspector.
-    if (
-      hovered &&
-      ((this._speechBubble.open && this._speechBubble.targetId === hovered.id) ||
-        (this._inspectedTarget && this._inspectedTarget.id === hovered.id))
-    ) {
+    const hovered = canShowHoverTag(this._foreground) ? this._hoveredTarget : null;
+    if (!hovered) {
       return html`<div class="hover-tag" data-visible="false" aria-hidden="true"></div>`;
     }
     const binding =
-      hovered?.kind === 'binding'
+      hovered.kind === 'binding'
         ? this._config?.diorama.bindings.find((b) => b.id === hovered.id)
         : undefined;
     const exhibit =
-      hovered?.kind === 'exhibit'
+      hovered.kind === 'exhibit'
         ? this._config?.diorama.exhibits.find((e) => e.id === hovered.id)
         : undefined;
-    const formatted = binding ? formatBindingStatus(describeBindingState(binding, states)) : null;
-    const readOnly = Boolean(this._config?.read_only);
-    const bindingHint = binding
-      ? readOnly
-        ? '单击互动 · 双击特写'
-        : `${shouldDelaySingleTapForDisambiguation(binding, false) ? '单击开关' : '单击互动'} · 右键调节 · 双击特写`
-      : null;
+    const pendingIntent = binding ? this.optimisticOverrides.get(binding.entity)?.pendingIntent : undefined;
+    const cue = formatHoverCue(
+      hovered,
+      { binding, exhibit },
+      states,
+      Boolean(this._config?.read_only),
+      pendingIntent,
+    );
 
     return html`
-      <div class="hover-tag" data-visible="false" aria-hidden="true">
-        ${binding && formatted
+      <div
+        class="hover-tag"
+        role="tooltip"
+        data-visible="false"
+        @pointerenter=${() => {
+          this.hoveringTooltip = true;
+        }}
+        @pointerleave=${() => {
+          this.hoveringTooltip = false;
+          this.clearHover();
+        }}
+      >
+        ${cue
           ? html`
               <div class="hover-tag-card">
                 <div class="hover-tag-row">
-                  <span class="status-dot" data-tone=${formatted.tone}></span>
-                  <span class="hover-tag-name">${binding.name}</span>
-                  <span class="hover-tag-state">${formatted.label}</span>
+                  ${hovered.kind === 'binding'
+                    ? html`<span class="status-dot" data-tone=${cue.tone} aria-hidden="true"></span>`
+                    : nothing}
+                  <span class="hover-tag-name">${cue.title}</span>
+                  <span class="hover-tag-state">${cue.cue}</span>
                 </div>
-                ${formatted.detail
-                  ? html`<div class="hover-tag-detail">${formatted.detail}</div>`
-                  : nothing}
-                ${binding.note
-                  ? html`<p class="hover-tag-note">${binding.note}</p>`
-                  : nothing}
-                ${!this._gestureHintLearned && bindingHint
-                  ? html`<div class="hover-tag-hint">${bindingHint}</div>`
-                  : nothing}
               </div>
             `
-          : exhibit
-            ? html`
-                <div class="hover-tag-card">
-                  <div class="hover-tag-row">
-                    <span class="hover-tag-name">${exhibit.name}</span>
-                  </div>
-                  ${exhibit.note
-                    ? html`<p class="hover-tag-note">${exhibit.note}</p>`
-                    : nothing}
-                  ${!this._gestureHintLearned
-                    ? html`<div class="hover-tag-hint">单击互动 · 双击特写</div>`
-                    : nothing}
-                </div>
-              `
-            : nothing}
+          : nothing}
       </div>
     `;
   }
@@ -1888,7 +2047,12 @@ export class HakoniwaCardElement extends LitElement {
                     ${group.bindings.map((binding) => {
                       const state = describeBindingState(binding, states);
                       const formatted = formatBindingStatus(state);
-                      const busy = this._busyEntities.has(binding.entity);
+                      const pendingIntent = this.optimisticOverrides.get(binding.entity)?.pendingIntent;
+                      const busy = this._busyEntities.has(binding.entity) || Boolean(pendingIntent);
+                      const showPowerBtn = isDrawerControllablePowerBinding(binding, state, config.read_only);
+                      const isOn = 'on' in state ? state.on : false;
+                      const powerTone: 'warm' | 'cool' | 'active' =
+                        formatted.tone === 'warm' || formatted.tone === 'cool' ? formatted.tone : 'active';
                       return html`
                         <li
                           class="device-row"
@@ -1900,6 +2064,7 @@ export class HakoniwaCardElement extends LitElement {
                             class="device-main-btn"
                             data-busy=${busy ? 'true' : 'false'}
                             aria-busy=${busy ? 'true' : 'false'}
+                            aria-label=${`查看 ${binding.name} 详情，${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}`}
                             @focus=${(ev: FocusEvent) => {
                               if (
                                 ev.currentTarget instanceof HTMLElement &&
@@ -1909,7 +2074,11 @@ export class HakoniwaCardElement extends LitElement {
                               }
                             }}
                             @blur=${() => this.engine?.setHoveredBinding(null)}
-                            @click=${() => this.handleBindingActivate(binding)}
+                            @click=${() =>
+                              this.inspectTarget(
+                                { kind: 'binding', id: binding.id },
+                                { manageFocus: true, fromUser: true },
+                              )}
                           >
                             <span class="device-left">
                               <span class="status-dot" data-tone=${formatted.tone} aria-hidden="true"></span>
@@ -1921,21 +2090,42 @@ export class HakoniwaCardElement extends LitElement {
                               </span>
                             </span>
                             <span class="device-state" data-active=${formatted.active ? 'true' : 'false'}>
-                              ${formatted.label}
+                              ${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            class="device-info-btn"
-                            aria-label=${`展开 ${binding.name} 聚焦控制条`}
-                            @click=${() =>
-                              this.inspectTarget(
-                                { kind: 'binding', id: binding.id },
-                                { manageFocus: true, fromUser: true },
-                              )}
-                          >
-                            <span aria-hidden="true">›</span>
-                          </button>
+                          ${showPowerBtn
+                            ? html`
+                                <button
+                                  type="button"
+                                  class="device-power-btn"
+                                  data-tone=${powerTone}
+                                  data-pending=${pendingIntent ? 'true' : 'false'}
+                                  aria-pressed=${isOn ? 'true' : 'false'}
+                                  aria-label=${`${isOn ? '关闭' : '开启'} ${binding.name}`}
+                                  @click=${(ev: MouseEvent) => {
+                                    ev.stopPropagation();
+                                    const drawerBody = this.renderRoot.querySelector<HTMLElement>('.drawer-body');
+                                    const savedScrollTop = drawerBody?.scrollTop ?? 0;
+                                    this.handleInspectorTogglePower(binding);
+                                    void this.updateComplete.then(() => {
+                                      if (drawerBody && drawerBody.isConnected) {
+                                        drawerBody.scrollTop = savedScrollTop;
+                                      }
+                                    });
+                                  }}
+                                >
+                                  <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
+                                    <path
+                                      d="M8 2.2v4.6M5.1 4.2a4.8 4.8 0 1 0 5.8 0"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="1.65"
+                                      stroke-linecap="round"
+                                    />
+                                  </svg>
+                                </button>
+                              `
+                            : nothing}
                         </li>
                       `;
                     })}
@@ -2057,6 +2247,33 @@ export class HakoniwaCardElement extends LitElement {
     const allOffline =
       overview.totalCount > 0 && overview.offlineCount === overview.totalCount;
 
+    const activeRoom = this._activeRoomId
+      ? config.diorama.rooms.find((r) => r.id === this._activeRoomId) ?? null
+      : null;
+    const focusedItem = this._focusedTarget
+      ? this._focusedTarget.kind === 'binding'
+        ? config.diorama.bindings.find((b) => b.id === this._focusedTarget?.id) ?? null
+        : config.diorama.exhibits.find((e) => e.id === this._focusedTarget?.id) ?? null
+      : null;
+    const focusedRoom = focusedItem?.room
+      ? config.diorama.rooms.find((r) => r.id === focusedItem.room) ?? null
+      : activeRoom;
+    const headerTitle = focusedItem
+      ? [focusedRoom?.name, focusedItem.name].filter(Boolean).join(' / ')
+      : activeRoom
+        ? activeRoom.name
+        : config.title;
+    const inspectedBinding =
+      this._inspectedTarget?.kind === 'binding'
+        ? (config.diorama.bindings.find((b) => b.id === this._inspectedTarget?.id) ?? null)
+        : null;
+    const inspectedRoomName = inspectedBinding?.room
+      ? (config.diorama.rooms.find((r) => r.id === inspectedBinding.room)?.name ?? null)
+      : null;
+    const inspectedPendingIntent = inspectedBinding
+      ? this.optimisticOverrides.get(inspectedBinding.entity)?.pendingIntent
+      : undefined;
+
     return html`
       <ha-card class="card-frame" part="card">
         <div
@@ -2093,8 +2310,22 @@ export class HakoniwaCardElement extends LitElement {
 
           <header class="hud-header">
             <div class="title-block">
-              ${config.title ? html`<h2 class="title">${config.title}</h2>` : nothing}
-              ${config.subtitle ? html`<p class="subtitle">${config.subtitle}</p>` : nothing}
+              ${headerTitle ? html`<h2 class="title">${headerTitle}</h2>` : nothing}
+              ${!focusedItem && !activeRoom && config.subtitle
+                ? html`<p class="subtitle">${config.subtitle}</p>`
+                : nothing}
+              ${focusedItem
+                ? html`
+                    <button
+                      type="button"
+                      class="focus-back-btn"
+                      @click=${() => this.engine?.exitFocus(true)}
+                    >
+                      <span aria-hidden="true">←</span>
+                      <span>${activeRoom ? `返回${activeRoom.name}` : '返回全景'}</span>
+                    </button>
+                  `
+                : nothing}
             </div>
 
             <div class="telemetry-corner">
@@ -2184,7 +2415,7 @@ export class HakoniwaCardElement extends LitElement {
                 type="button"
                 class="dock-tab"
                 data-room-id="overview"
-                aria-pressed=${this._activeRoomId === null ? 'true' : 'false'}
+                aria-pressed=${this._activeRoomId === null && !this._focusedTarget ? 'true' : 'false'}
                 @click=${() => this.focusRoom(null, true, true)}
               >
                 全景
@@ -2195,7 +2426,7 @@ export class HakoniwaCardElement extends LitElement {
                     type="button"
                     class="dock-tab"
                     data-room-id=${room.id}
-                    aria-pressed=${this._activeRoomId === room.id ? 'true' : 'false'}
+                    aria-pressed=${this._activeRoomId === room.id && !this._focusedTarget ? 'true' : 'false'}
                     @click=${() => this.focusRoom(room.id, true, true)}
                   >
                     ${room.name}
@@ -2236,10 +2467,9 @@ export class HakoniwaCardElement extends LitElement {
 
           ${renderInspectorSheet({
             target: this._inspectedTarget,
-            binding:
-              this._inspectedTarget?.kind === 'binding'
-                ? (config.diorama.bindings.find((b) => b.id === this._inspectedTarget?.id) ?? null)
-                : null,
+            binding: inspectedBinding,
+            roomName: inspectedRoomName,
+            pendingIntent: inspectedPendingIntent,
             states,
             readOnly: config.read_only,
             playlists: this._maPlaylists,
@@ -2278,6 +2508,23 @@ export class HakoniwaCardElement extends LitElement {
             ${this._assertiveAnnouncement}
           </div>
 
+          ${this._drawerOpen
+            ? html`
+                <div
+                  class="drawer-backdrop"
+                  aria-hidden="true"
+                  @pointerdown=${(ev: PointerEvent) => {
+                    ev.stopPropagation();
+                    ev.preventDefault();
+                    this.dismissForeground({ restoreFocus: false });
+                  }}
+                  @click=${(ev: MouseEvent) => {
+                    ev.stopPropagation();
+                    ev.preventDefault();
+                  }}
+                ></div>
+              `
+            : nothing}
           ${this.renderStatusDrawer(config, states, envSummary, overview)}
           ${this.renderConfirmDialog()}
 

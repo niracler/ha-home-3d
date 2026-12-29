@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import CameraControls from 'camera-controls';
+import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
@@ -12,6 +13,7 @@ import {
   describeBindingState,
   type BindingState,
   type EntityStateMap,
+  type TelemetryReading,
 } from '../state/entity-state.ts';
 import {
   DEFAULT_CUTAWAY_HEIGHT,
@@ -24,11 +26,17 @@ import {
   type ViewportMode,
 } from './cutaway-math.ts';
 import {
-  SINGLE_TAP_DISAMBIGUATION_MS,
+  POINTER_DRAG_THRESHOLD_PX,
+  TapDisambiguator,
+  beginPointerGesture,
+  cancelPointerGesture,
+  consumePointerGestureLongPress,
   declutterMarkerPositions,
-  isDoubleTapMatch,
+  finishPointerGesture,
   resolveClosestMarkerHit,
   shouldDelaySingleTapForDisambiguation,
+  updatePointerGestureMove,
+  type PointerGestureState,
   type ScreenMarkerPoint,
   type TapRecord,
 } from './gestures.ts';
@@ -47,6 +55,9 @@ import {
 } from './lighting.ts';
 
 CameraControls.install({ THREE });
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
 export interface ProjectedBindingMarker {
   bindingId: string;
@@ -68,6 +79,7 @@ export interface SceneEngineCallbacks {
   onHoverBinding?: (bindingId: string | null) => void;
   onHoverTarget?: (target: InteractiveTargetRef | null) => void;
   onEmptyCanvasTap?: () => void;
+  onCameraDragStart?: () => void;
   onFocusTarget?: (target: InteractiveTargetRef | null) => void;
   onLightingChange?: (plan: SunLightingPlan) => void;
   onViewModeChange?: (mode: ViewportMode) => void;
@@ -151,6 +163,7 @@ interface RoomRig {
 interface BoundNodeRig {
   binding: DeviceBindingConfig;
   root: THREE.Object3D;
+  interactionTarget: THREE.Object3D;
   parentWall: CutawayWallRig | null;
   localAnchor: THREE.Vector3;
   localCenter: THREE.Vector3;
@@ -196,7 +209,6 @@ const SECTION_CAP_COLOR = 0x26221f;
 const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
 const PRESS_EMISSIVE = new THREE.Color(0xaed2ee);
 const SCREEN_OFF_COLOR = new THREE.Color(0x1b1f25);
-const POINTER_CLICK_MAX_PX = 6;
 const LONG_PRESS_MS = 420;
 const MAGNETIC_PICK_RADIUS_FINE_PX = 28;
 const MAGNETIC_PICK_RADIUS_TOUCH_PX = 36;
@@ -260,6 +272,62 @@ export function decideNextFrameSchedule(input: FrameScheduleInput): FrameSchedul
   if (input.needsRender || input.activeAnimating) return 'immediate';
   if (input.ambientAnimating) return 'ambient';
   return 'stop';
+}
+
+/**
+ * Wraps a door node's visual children into a dedicated child pivot so Home Assistant magnetic
+ * sensor rotation (`node.rotation.y`) stays completely decoupled from decorative knock offsets.
+ */
+export function wrapDoorKnockPivot(node: THREE.Object3D): THREE.Group {
+  const existing = node.children.find(
+    (c): c is THREE.Group => c instanceof THREE.Group && c.userData?.hakoniwaDoorKnockPivot === true,
+  );
+  if (existing) return existing;
+
+  const pivot = new THREE.Group();
+  pivot.name = 'HakoniwaDoorKnockPivot';
+  pivot.userData.hakoniwaDoorKnockPivot = true;
+  const movable = node.children.filter((c) => !c.userData?.hakoniwaInternal);
+  for (const child of movable) {
+    pivot.add(child);
+  }
+  node.add(pivot);
+  return pivot;
+}
+
+const PERCENT_METRIC_RE = /(?:cpu|load|util|percent|usage)/i;
+
+/**
+ * Selects a normalized `[0, 1]` fan speed load factor from switch telemetry readings by matching
+ * explicit units first (`%` before `W`), preventing high-wattage sensors from saturating fan speed.
+ */
+export function selectFanLoadFactor(telemetry: readonly TelemetryReading[]): number {
+  const available = telemetry.filter((t) => t.availability === 'available' && t.value !== null);
+  if (available.length === 0) return 0.35;
+
+  const percentReading = available.find((t) => t.unit?.trim() === '%');
+  if (percentReading && percentReading.value !== null) {
+    return Math.max(0, Math.min(1, percentReading.value / 100));
+  }
+
+  const namedCpuReading = available.find(
+    (t) =>
+      (!t.unit || t.unit.trim() === '') &&
+      PERCENT_METRIC_RE.test(t.entityId) &&
+      t.value !== null &&
+      t.value >= 0 &&
+      t.value <= 100,
+  );
+  if (namedCpuReading && namedCpuReading.value !== null) {
+    return Math.max(0, Math.min(1, namedCpuReading.value / 100));
+  }
+
+  const wattReading = available.find((t) => t.unit !== null && /^w$/i.test(t.unit.trim()));
+  if (wattReading && wattReading.value !== null) {
+    return Math.max(0.15, Math.min(1, wattReading.value / 350));
+  }
+
+  return 0.35;
 }
 
 /**
@@ -590,6 +658,7 @@ export function disposeObjectResources(
     bmp.close();
   }
   for (const geo of geometries) {
+    geo.disposeBoundsTree?.();
     geo.dispose();
   }
   for (const mat of materials) {
@@ -658,6 +727,7 @@ export class HakoniwaSceneEngine {
   private hasCustom3DCamera = false;
   private hasCustom2DCamera = false;
   private activeRoomId: string | null = null;
+  private preFocusRoomId: string | null = null;
   private focusedTargetId: string | null = null;
   private reducedMotion = false;
   private reducedMotionQuery: MediaQueryList | null = null;
@@ -676,16 +746,12 @@ export class HakoniwaSceneEngine {
   private pressedTargetId: string | null = null;
   private showMarkers = false;
   private lastDisplayedMarkers = new Map<string, ScreenMarkerPoint>();
-  private pointerDownPos: { x: number; y: number; pointerType: string } | null = null;
+  private activePointerGesture: PointerGestureState | null = null;
   private rightDownPos: { x: number; y: number } | null = null;
   private suppressNextContextMenu = false;
-  private activePointerId: number | null = null;
   private readonly activePointerIds = new Set<number>();
   private longPressTimer: number | null = null;
-  private longPressFired = false;
-  private lastTapRecord: TapRecord | null = null;
-  private pendingSingleTapTimer: number | null = null;
-  private pendingSingleTapTargetId: string | null = null;
+  private readonly tapDisambiguator: TapDisambiguator;
   private lastHoverPickMs = 0;
   private effectClockSec = 0;
 
@@ -743,6 +809,21 @@ export class HakoniwaSceneEngine {
 
     this.scene = new THREE.Scene();
     this.interactionManager = new InteractionEffectManager(this.scene, () => this.requestRender());
+    this.tapDisambiguator = new TapDisambiguator({
+      onSingleTap: (targetId) => {
+        if (!this.disposed) {
+          this.executeSingleTapTarget(targetId);
+        }
+      },
+      onDoubleTap: (targetId) => {
+        if (this.disposed) return;
+        if (targetId) {
+          this.focusObject(targetId, true);
+        } else {
+          this.resetView(true);
+        }
+      },
+    });
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
@@ -943,6 +1024,8 @@ export class HakoniwaSceneEngine {
     });
     controls.addEventListener('controlstart', () => {
       this.controlsDragging = true;
+      this.applyHoverHighlight(null);
+      this.callbacks.onCameraDragStart?.();
       if (isPerspective) {
         this.hasCustom3DCamera = true;
       } else {
@@ -1073,15 +1156,21 @@ export class HakoniwaSceneEngine {
     this.pickableMeshes = [];
     gltf.scene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || obj.userData.hakoniwaInternal) return;
-      if (this.meshToBindingId.has(obj)) {
-        this.pickableMeshes.push(obj);
-        return;
+      const include =
+        this.meshToBindingId.has(obj) ||
+        (Array.isArray(obj.material) ? obj.material : [obj.material]).some(
+          (m) => !m || !m.transparent || m.opacity >= 0.95,
+        );
+      if (!include) return;
+      if (
+        obj.geometry &&
+        obj.geometry.attributes?.position &&
+        obj.geometry.attributes.position.count >= 3 &&
+        !obj.geometry.boundsTree
+      ) {
+        obj.geometry.computeBoundsTree();
       }
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      const hasOpaqueFace = mats.some((m) => !m || !m.transparent || m.opacity >= 0.95);
-      if (hasOpaqueFace) {
-        this.pickableMeshes.push(obj);
-      }
+      this.pickableMeshes.push(obj);
     });
 
     this.updateOrthographicFrustum();
@@ -1493,9 +1582,18 @@ export class HakoniwaSceneEngine {
       const louverRestX = louverMesh ? (louverMesh as THREE.Object3D).rotation.x : 0;
 
       const initialState = describeBindingState(binding, this.latestStates);
+      const isDoorBinding =
+        binding.entity.startsWith('binary_sensor.') &&
+        (binding.interaction === 'knock' ||
+          (initialState.kind === 'binary_sensor' &&
+            (initialState.deviceClass === 'door' || initialState.deviceClass === 'opening')) ||
+          /(?:door|entry|门)/i.test(`${binding.entity} ${binding.object} ${binding.name}`));
+      const interactionTarget = isDoorBinding ? wrapDoorKnockPivot(node) : node;
+
       this.boundRigs.set(binding.id, {
         binding,
         root: node,
+        interactionTarget,
         parentWall,
         localAnchor,
         localCenter,
@@ -2034,8 +2132,7 @@ export class HakoniwaSceneEngine {
       }
 
       if (rig.rotorNode && state.kind === 'switch') {
-        const cpuReading = state.telemetry.find((t) => t.availability === 'available' && t.value !== null)?.value;
-        const loadFactor = cpuReading !== null && cpuReading !== undefined ? Math.max(0, Math.min(1, cpuReading / 100)) : 0.35;
+        const loadFactor = selectFanLoadFactor(state.telemetry);
         rig.rotorTargetSpeed = state.on ? 6.5 + loadFactor * 10.5 : 0;
       }
 
@@ -2132,7 +2229,7 @@ export class HakoniwaSceneEngine {
       const effect = bindingRig.binding.interaction ?? 'pulse';
       const result = this.interactionManager.trigger({
         id: bindingRig.binding.id,
-        target: bindingRig.root,
+        target: bindingRig.interactionTarget,
         effect,
         dioramaCenter: this.dioramaCenter,
         reducedMotion: this.reducedMotion,
@@ -2186,6 +2283,9 @@ export class HakoniwaSceneEngine {
       : box.getCenter(new THREE.Vector3());
     const objRadius = THREE.MathUtils.clamp(Math.hypot(size.x, size.y, size.z) * 0.5, 0.32, 1.45);
 
+    if (this.focusedTargetId === null) {
+      this.preFocusRoomId = this.activeRoomId;
+    }
     this.focusedTargetId = targetId;
     this.hasCustom3DCamera = true;
     this.hasCustom2DCamera = true;
@@ -2252,6 +2352,57 @@ export class HakoniwaSceneEngine {
     } else {
       this.requestRender();
     }
+    return true;
+  }
+
+  /** Exits object close-up focus and restores the room or overview camera active beforehand. */
+  exitFocus(animate = true): boolean {
+    if (this.focusedTargetId === null) return false;
+    const restoreRoomId = this.preFocusRoomId;
+    this.preFocusRoomId = null;
+    this.focusedTargetId = null;
+    this.callbacks.onFocusTarget?.(null);
+    return this.focusRoom(restoreRoomId, animate);
+  }
+
+  getFocusedTargetId(): string | null {
+    return this.focusedTargetId;
+  }
+
+  isTargetVisibleOnScreen(targetId: string): boolean {
+    if (this.lastWidth <= 0 || this.lastHeight <= 0) return false;
+    const rig = this.boundRigs.get(targetId) ?? this.exhibitRigs.get(targetId);
+    if (!rig) return false;
+    const anchor = this.getTargetScreenAnchor(targetId);
+    if (!anchor || !anchor.visible) return false;
+    return !this.isRigOccludedFromCamera(targetId, rig);
+  }
+
+  private isRigOccludedFromCamera(
+    targetId: string,
+    rig: Pick<BoundNodeRig, 'root' | 'parentWall' | 'localCenter' | 'localAnchor'>,
+  ): boolean {
+    if (this.pickableMeshes.length === 0) return false;
+
+    const testPointVisible = (localPt: THREE.Vector3): boolean => {
+      this.tmpCenter.copy(localPt);
+      rig.root.localToWorld(this.tmpCenter);
+      if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
+        return false;
+      }
+      this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
+      if (this.tmpProjectedCenter.z < -1 || this.tmpProjectedCenter.z > 1) {
+        return false;
+      }
+      this.tmpLosNdc.set(this.tmpProjectedCenter.x, this.tmpProjectedCenter.y);
+      this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
+      const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+      const targetDistance = this.raycaster.ray.origin.distanceTo(this.tmpCenter);
+      return !isTargetOccludedByHits(hits, this.meshToBindingId, targetId, targetDistance);
+    };
+
+    if (testPointVisible(rig.localCenter)) return false;
+    if (testPointVisible(rig.localAnchor)) return false;
     return true;
   }
 
@@ -2345,7 +2496,7 @@ export class HakoniwaSceneEngine {
       this.tmpAnchor.project(this.activeCamera);
       const x = (this.tmpAnchor.x * 0.5 + 0.5) * this.lastWidth;
       const y = (-this.tmpAnchor.y * 0.5 + 0.5) * this.lastHeight;
-      const visible =
+      const inBounds =
         !clipped &&
         this.tmpAnchor.z >= -1 &&
         this.tmpAnchor.z <= 1 &&
@@ -2353,6 +2504,7 @@ export class HakoniwaSceneEngine {
         x <= this.lastWidth + 48 &&
         y >= -48 &&
         y <= this.lastHeight + 48;
+      const visible = inBounds && !this.isRigOccludedFromCamera(rig.binding.id, rig);
       raw.push({ id: rig.binding.id, x, y, visible });
     }
     this.lastDisplayedMarkers = declutterMarkerPositions(raw, this.lastWidth, this.lastHeight);
@@ -3223,8 +3375,8 @@ export class HakoniwaSceneEngine {
     const pointerY = clientY - rect.top;
 
     // On touch devices or when visible device dots are active, match the closest visible decluttered
-    // marker dot first (so overlapping dots like AC vs desk outlet always pick the nearest center,
-    // while multi-finger pinch/pan still flows straight through to CameraControls uninterrupted).
+    // marker dot first — while STILL verifying BVH line-of-sight occlusion so touch never picks
+    // a device hidden behind a solid unclipped wall.
     if (
       (pointerType === 'touch' || this.isCoarsePointer || this.showMarkers) &&
       this.lastDisplayedMarkers.size > 0
@@ -3236,7 +3388,8 @@ export class HakoniwaSceneEngine {
         '',
         24,
       );
-      if (closestDot && this.boundRigs.has(closestDot)) {
+      const dotRig = closestDot ? this.boundRigs.get(closestDot) : undefined;
+      if (closestDot && dotRig && !this.isRigOccludedFromCamera(closestDot, dotRig)) {
         return closestDot;
       }
     }
@@ -3454,23 +3607,6 @@ export class HakoniwaSceneEngine {
     }
   }
 
-  private clearPendingSingleTap(): void {
-    if (this.pendingSingleTapTimer !== null) {
-      window.clearTimeout(this.pendingSingleTapTimer);
-      this.pendingSingleTapTimer = null;
-    }
-    this.pendingSingleTapTargetId = null;
-  }
-
-  private flushPendingSingleTap(): void {
-    if (this.pendingSingleTapTimer === null) return;
-    const pendingId = this.pendingSingleTapTargetId;
-    this.clearPendingSingleTap();
-    if (!this.disposed) {
-      this.executeSingleTapTarget(pendingId);
-    }
-  }
-
   private invokeInspectBinding(bindingId: string, state: BindingState): void {
     if (this.callbacks.onInspectBinding) {
       this.callbacks.onInspectBinding(bindingId, state);
@@ -3503,13 +3639,12 @@ export class HakoniwaSceneEngine {
 
   private onPointerMove = (ev: PointerEvent): void => {
     if (this.rightDownPos && (ev.buttons & 2) !== 0) {
-      if (Math.hypot(ev.clientX - this.rightDownPos.x, ev.clientY - this.rightDownPos.y) > POINTER_CLICK_MAX_PX) {
+      if (Math.hypot(ev.clientX - this.rightDownPos.x, ev.clientY - this.rightDownPos.y) > POINTER_DRAG_THRESHOLD_PX) {
         this.suppressNextContextMenu = true;
       }
     }
-    if (this.pointerDownPos && this.activePointerId === ev.pointerId) {
-      const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
-      if (dist > POINTER_CLICK_MAX_PX) {
+    if (this.activePointerGesture && this.activePointerGesture.pointerId === ev.pointerId) {
+      if (updatePointerGestureMove(this.activePointerGesture, ev.clientX, ev.clientY)) {
         this.clearLongPress();
         this.setPressedFeedback(null);
       }
@@ -3534,45 +3669,59 @@ export class HakoniwaSceneEngine {
       return;
     }
     this.activePointerIds.add(ev.pointerId);
-    // Cancel pending tap or long-press immediately when a second finger joins (pinch/two-finger pan).
+    // Cancel pending tap or long-press permanently when a second finger joins (pinch/two-finger pan).
     if (this.activePointerIds.size > 1) {
       this.clearLongPress();
       this.setPressedFeedback(null);
-      this.pointerDownPos = null;
-      this.activePointerId = null;
-      this.longPressFired = false;
+      cancelPointerGesture(this.activePointerGesture);
+      this.activePointerGesture = null;
       this.beginTouchInteraction();
       return;
     }
     if (!ev.isPrimary || ev.button !== 0) return;
     this.clearLongPress();
-    const downPos = { x: ev.clientX, y: ev.clientY, pointerType: ev.pointerType };
-    this.pointerDownPos = downPos;
-    this.activePointerId = ev.pointerId;
-    this.longPressFired = false;
 
-    // Immediate 0ms tactile press highlight so direct-power taps feel responsive during the 260ms
-    // double-tap disambiguation window without causing double clicks.
-    const immediateTarget = this.hoveredBindingId ?? this.pickBindingAtEvent(ev);
+    // Always fresh-pick at pointerdown coordinates (never reuse stale throttled hoveredBindingId).
+    const immediateTarget = this.pickBindingAtEvent(ev);
+    const gesture = beginPointerGesture(
+      ev.pointerId,
+      ev.clientX,
+      ev.clientY,
+      ev.pointerType,
+      immediateTarget,
+    );
+    this.activePointerGesture = gesture;
+
     if (immediateTarget) {
       this.setPressedFeedback(immediateTarget);
     }
 
-    // Defer long-press inspection until the hold threshold actually elapses.
-    if (this.callbacks.onInspectBinding || this.callbacks.onLongPressBinding) {
+    // Defer long-press handling until the hold threshold elapses. Long-pressing an IoT Binding
+    // opens its Inspector Sheet; long-pressing an Exhibit consumes the gesture cleanly without
+    // opening an Inspector or firing a surprise single-tap on release.
+    if (immediateTarget) {
       this.longPressTimer = window.setTimeout(() => {
         this.longPressTimer = null;
-        if (this.disposed || this.pointerDownPos !== downPos || this.activePointerIds.size > 1) return;
-        const hitTargetId = immediateTarget ?? this.pickBindingAtClientPos(downPos.x, downPos.y, downPos.pointerType);
-        if (!hitTargetId) return;
-        // Long-press Inspector Sheet applies strictly to IoT Device Bindings, never Exhibits.
-        const rig = this.boundRigs.get(hitTargetId);
-        if (!rig) return;
-        this.longPressFired = true;
-        this.setPressedFeedback(null);
-        this.clearPendingSingleTap();
-        this.lastTapRecord = null;
-        this.invokeInspectBinding(hitTargetId, rig.lastState);
+        if (
+          this.disposed ||
+          this.activePointerGesture !== gesture ||
+          gesture.exceededDrag ||
+          gesture.canceled ||
+          this.activePointerIds.size > 1
+        ) {
+          return;
+        }
+        const rig = this.boundRigs.get(immediateTarget);
+        if (rig && (this.callbacks.onInspectBinding || this.callbacks.onLongPressBinding)) {
+          consumePointerGestureLongPress(gesture);
+          this.setPressedFeedback(null);
+          this.tapDisambiguator.reset();
+          this.invokeInspectBinding(immediateTarget, rig.lastState);
+        } else if (this.exhibitRigs.has(immediateTarget)) {
+          consumePointerGestureLongPress(gesture);
+          this.setPressedFeedback(null);
+          this.tapDisambiguator.reset();
+        }
       }, LONG_PRESS_MS);
     }
   };
@@ -3599,61 +3748,39 @@ export class HakoniwaSceneEngine {
       this.focusedTargetId === targetId &&
       this.exhibitRigs.get(targetId)?.exhibit.interaction === 'marisa';
 
-    if (!isFocusedMarisaStreak && isDoubleTapMatch(this.lastTapRecord, nowTap)) {
-      this.clearPendingSingleTap();
-      this.lastTapRecord = null;
-      if (targetId) {
-        this.focusObject(targetId, true);
-      } else {
-        this.resetView(true);
-      }
-      return;
-    }
-
-    // A new non-double-tap interaction on another target (or blank canvas) must preserve any
-    // previously queued independent single tap instead of silently discarding it.
-    this.flushPendingSingleTap();
-    this.lastTapRecord = nowTap;
-
     const bindingRig = targetId ? this.boundRigs.get(targetId) ?? null : null;
-    if (shouldDelaySingleTapForDisambiguation(bindingRig?.binding ?? null, this.readOnly)) {
-      this.pendingSingleTapTargetId = targetId;
-      this.pendingSingleTapTimer = window.setTimeout(() => {
-        const queuedId = this.pendingSingleTapTargetId;
-        this.pendingSingleTapTimer = null;
-        this.pendingSingleTapTargetId = null;
-        if (this.disposed) return;
-        this.executeSingleTapTarget(queuedId);
-      }, SINGLE_TAP_DISAMBIGUATION_MS);
-    } else {
-      this.executeSingleTapTarget(targetId);
-    }
+    this.tapDisambiguator.handleTap(nowTap, {
+      shouldDelaySingleTap: shouldDelaySingleTapForDisambiguation(bindingRig?.binding ?? null, this.readOnly),
+      bypassDoubleTap: isFocusedMarisaStreak,
+    });
   }
 
   private onPointerUp = (ev: PointerEvent): void => {
     this.activePointerIds.delete(ev.pointerId);
     this.scheduleTouchInteractionSettle();
-    if (!ev.isPrimary || ev.button !== 0 || !this.pointerDownPos || ev.pointerId !== this.activePointerId) return;
+    const gesture = this.activePointerGesture;
+    if (!ev.isPrimary || ev.button !== 0 || !gesture || ev.pointerId !== gesture.pointerId) return;
     this.clearLongPress();
     this.setPressedFeedback(null);
-    const dist = Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y);
-    const consumedByLongPress = this.longPressFired;
-    this.pointerDownPos = null;
-    this.activePointerId = null;
-    this.longPressFired = false;
-    if (consumedByLongPress || dist > POINTER_CLICK_MAX_PX) return;
+    this.activePointerGesture = null;
 
-    const targetId = this.pickBindingAtEvent(ev);
-    this.processPointerTap(targetId, ev.clientX, ev.clientY);
+    if (gesture.canceled || gesture.longPressConsumed || gesture.exceededDrag) {
+      return;
+    }
+
+    const upTarget = this.pickBindingAtEvent(ev);
+    const result = finishPointerGesture(gesture, ev.clientX, ev.clientY, upTarget);
+    if (!result.isTap) return;
+
+    this.processPointerTap(result.targetId, ev.clientX, ev.clientY);
   };
 
   private onPointerCancel = (ev: PointerEvent): void => {
     this.activePointerIds.delete(ev.pointerId);
     this.clearLongPress();
     this.setPressedFeedback(null);
-    this.pointerDownPos = null;
-    this.activePointerId = null;
-    this.longPressFired = false;
+    cancelPointerGesture(this.activePointerGesture);
+    this.activePointerGesture = null;
     this.scheduleTouchInteractionSettle();
   };
 
@@ -3661,9 +3788,8 @@ export class HakoniwaSceneEngine {
     this.activePointerIds.delete(ev.pointerId);
     this.clearLongPress();
     this.setPressedFeedback(null);
-    this.pointerDownPos = null;
-    this.activePointerId = null;
-    this.longPressFired = false;
+    cancelPointerGesture(this.activePointerGesture);
+    this.activePointerGesture = null;
     this.applyHoverHighlight(null);
     this.scheduleTouchInteractionSettle();
   };
@@ -3673,12 +3799,11 @@ export class HakoniwaSceneEngine {
       this.rightDownPos = null;
     }
     if (this.activePointerIds.delete(ev.pointerId)) {
-      if (this.activePointerId === ev.pointerId) {
+      if (this.activePointerGesture && this.activePointerGesture.pointerId === ev.pointerId) {
         this.clearLongPress();
         this.setPressedFeedback(null);
-        this.pointerDownPos = null;
-        this.activePointerId = null;
-        this.longPressFired = false;
+        cancelPointerGesture(this.activePointerGesture);
+        this.activePointerGesture = null;
       }
       this.scheduleTouchInteractionSettle();
     }
@@ -3697,8 +3822,7 @@ export class HakoniwaSceneEngine {
     if (!rig) return;
     this.setPressedFeedback(null);
     this.applyHoverHighlight(null);
-    this.clearPendingSingleTap();
-    this.lastTapRecord = null;
+    this.tapDisambiguator.reset();
     this.invokeInspectBinding(hitTargetId, rig.lastState);
   };
 
@@ -3706,8 +3830,8 @@ export class HakoniwaSceneEngine {
     this.interactionManager.clearAll();
     this.prevInteractionsActive = false;
     this.markersDirty = true;
-    this.clearPendingSingleTap();
-    this.lastTapRecord = null;
+    this.tapDisambiguator.reset();
+    this.activePointerGesture = null;
     this.pressedTargetId = null;
     for (const wall of this.cutawayWalls) {
       this.scene.remove(wall.capPlaneMesh);
@@ -3715,6 +3839,7 @@ export class HakoniwaSceneEngine {
     this.cutawayWalls = [];
     this.roomRigs.clear();
     this.activeRoomId = null;
+    this.preFocusRoomId = null;
     this.focusedTargetId = null;
     this.boundRigs.clear();
     this.exhibitRigs.clear();
@@ -3756,7 +3881,8 @@ export class HakoniwaSceneEngine {
     this.disposed = true;
     this.pauseRenderLoop();
     this.clearLongPress();
-    this.clearPendingSingleTap();
+    this.tapDisambiguator.reset();
+    this.activePointerGesture = null;
     if (this.dprRestoreTimer !== null) {
       window.clearTimeout(this.dprRestoreTimer);
       this.dprRestoreTimer = null;

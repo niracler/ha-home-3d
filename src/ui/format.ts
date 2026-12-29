@@ -469,12 +469,23 @@ export function formatActionFeedback(name: string, action: BindingAction): strin
     return name;
   }
   if (action.intent === 'turn_on') {
-    return `${name} · 已开启`;
+    return `${name} · 正在开启…`;
   }
   if (action.intent === 'turn_off') {
-    return `${name} · 已关闭`;
+    return `${name} · 正在关闭…`;
   }
-  return `${name} · 已发送指令`;
+  return `${name} · 正在执行…`;
+}
+
+export function formatPendingStatusLabel(intent: 'turn_on' | 'turn_off' | 'update'): string {
+  if (intent === 'turn_on') return '正在开启';
+  if (intent === 'turn_off') return '正在关闭';
+  return '同步中';
+}
+
+export function formatUnconfirmedTimeoutMessage(name: string, realState: BindingState): string {
+  const realLabel = formatBindingStatus(realState).label;
+  return `${name} · 未确认，当前仍为${realLabel}`;
 }
 
 export function formatConfirmPrompt(

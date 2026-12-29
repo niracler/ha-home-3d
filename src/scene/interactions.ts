@@ -799,6 +799,10 @@ export class InteractionEffectManager {
       }
     }
 
+    if (bubbleText === null && quotes && quotes.length > 0) {
+      bubbleText = quotes[(streak - 1) % quotes.length] ?? quotes[0] ?? null;
+    }
+
     this.activeById.set(id, active);
     return { bubbleText, secretTriggered: secretBurst };
   }
@@ -934,12 +938,17 @@ export class InteractionEffectManager {
       }
 
       if (active.halo) {
-        const pulse =
-          effect === 'blink'
-            ? Math.max(0, Math.sin(t * Math.PI * 4))
-            : Math.sin(t * Math.PI);
-        active.halo.material.opacity = pulse * active.halo.maxOpacity;
-        active.halo.mesh.scale.setScalar(active.halo.baseScale * (0.85 + pulse * 0.25));
+        if (reducedMotion) {
+          active.halo.material.opacity = active.halo.maxOpacity * 0.72;
+          active.halo.mesh.scale.setScalar(active.halo.baseScale);
+        } else {
+          const pulse =
+            effect === 'blink'
+              ? Math.max(0, Math.sin(t * Math.PI * 4))
+              : Math.sin(t * Math.PI);
+          active.halo.material.opacity = pulse * active.halo.maxOpacity;
+          active.halo.mesh.scale.setScalar(active.halo.baseScale * (0.85 + pulse * 0.25));
+        }
         active.halo.mesh.quaternion.copy(camera.quaternion);
       }
 

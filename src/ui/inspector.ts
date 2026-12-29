@@ -12,6 +12,7 @@ import {
   formatBindingStatus,
   formatHumidifierModeLabel,
   formatHvacModeLabel,
+  formatPendingStatusLabel,
   formatRelativeChanged,
 } from './format.ts';
 import { isRenderableArtworkUrl, type MusicAssistantPlaylist } from './music-assistant.ts';
@@ -44,6 +45,8 @@ export interface InspectorCallbacks {
 export interface InspectorRenderContext {
   target: InspectedTarget | null;
   binding: DeviceBindingConfig | null;
+  roomName?: string | null;
+  pendingIntent?: 'turn_on' | 'turn_off' | 'update';
   states: EntityStateMap;
   readOnly: boolean;
   playlists: readonly MusicAssistantPlaylist[];
@@ -195,7 +198,7 @@ function renderLightControls(
             <label class="slider-field">
               <span class="slider-label-row">
                 <span>色温</span>
-                <span class="slider-value">${kelvin} K</span>
+                <span class="slider-value">${state.on ? `${kelvin} K` : '关'}</span>
               </span>
               <input
                 type="range"
@@ -207,7 +210,7 @@ function renderLightControls(
                 .value=${String(kelvin)}
                 style=${sliderStyle(kelvin, state.minColorTempKelvin, state.maxColorTempKelvin)}
                 aria-label=${`${binding.name}色温`}
-                aria-valuetext=${`${kelvin} 开尔文`}
+                aria-valuetext=${state.on ? `${kelvin} 开尔文` : '已关'}
                 @input=${(ev: Event) => handleColorTemp(ev, false)}
                 @change=${(ev: Event) => handleColorTemp(ev, true)}
               />
@@ -992,7 +995,18 @@ function renderMediaControls(
  * with zero redundant subtitles, category pills, focus crosshair, or HA more-info clutter.
  */
 export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResult {
-  const { target, binding, states, readOnly, playlists, playlistsLoading, playlistsError, callbacks } = ctx;
+  const {
+    target,
+    binding,
+    roomName,
+    pendingIntent,
+    states,
+    readOnly,
+    playlists,
+    playlistsLoading,
+    playlistsError,
+    callbacks,
+  } = ctx;
   const open = Boolean(target && binding);
 
   if (!open || !target || !binding) {
@@ -1095,9 +1109,12 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
       <div class="inspector-header">
         <div class="inspector-title-row">
           <span class="status-dot" data-tone=${formatted.tone} aria-hidden="true"></span>
+          ${roomName ? html`<span class="inspector-room-tag">${roomName}</span>` : nothing}
           <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
-          <span class="inspector-state-pill">${formatted.label}</span>
-          ${formatted.detail && state.kind !== 'sensor' && state.kind !== 'binary_sensor'
+          <span class="inspector-state-pill" data-pending=${pendingIntent ? 'true' : 'false'}>
+            ${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}
+          </span>
+          ${!pendingIntent && formatted.detail && state.kind !== 'sensor' && state.kind !== 'binary_sensor'
             ? html`<span class="inspector-detail-inline">${formatted.detail}</span>`
             : nothing}
         </div>

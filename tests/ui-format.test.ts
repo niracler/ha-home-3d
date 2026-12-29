@@ -133,7 +133,7 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
   const prompt = formatConfirmPrompt(workstation.name, toggleAction);
   assert.equal(prompt.heading, '关闭「电脑工位插座」？');
   assert.equal(prompt.confirmLabel, '确认关闭');
-  assert.equal(formatActionFeedback(workstation.name, toggleAction), '电脑工位插座 · 已关闭');
+  assert.equal(formatActionFeedback(workstation.name, toggleAction), '电脑工位插座 · 正在关闭…');
   assert.equal(formatHvacModeLabel('fan_only'), '送风');
   assert.equal(formatHumidifierModeLabel('sleep'), '睡眠');
   assert.equal(
