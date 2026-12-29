@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {
   computeLightDimmingFactors,
+  computeSunShadowIntensity,
   computeTrackpadPinchScale,
   findEmbeddedInteractionClip,
   isBillboardSpriteNode,
@@ -73,4 +74,9 @@ test('computeTrackpadPinchScale maps ctrlKey wheel pinch deltas cleanly and boun
   assert.equal(computeTrackpadPinchScale(0), 1);
   assert.equal(computeTrackpadPinchScale(Number.NaN), 1);
   assert.equal(computeTrackpadPinchScale(-9999), computeTrackpadPinchScale(-120));
+});
+
+test('computeSunShadowIntensity suppresses directional shadows in 2D via uniform without toggling castShadow', () => {
+  assert.equal(computeSunShadowIntensity('3d'), 1);
+  assert.equal(computeSunShadowIntensity('2d'), 0);
 });
