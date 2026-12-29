@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://niracler.github.io/hakoniwa/">Live Demo</a> ·
   <a href="./README.zh-CN.md">简体中文</a> ·
   <a href="./GLOSSARY.md">Glossary</a> ·
   <a href="./docs/adr/">ADRs</a>
@@ -86,7 +87,7 @@ Hakoniwa renders a single glTF 2.0 `.glb` miniature in both **3D perspective** (
 <details>
 <summary>Does this repository expose my real apartment layout or private Home Assistant entities?</summary>
 
-No. All personal floorplans, coordinates, photos, and private Home Assistant domains live strictly inside `*.local.ts` and `public/local-assets/`, both excluded by `.gitignore` and `tsconfig.json`. Every public commit, screenshot, and test runs exclusively against the bundled **Sample Diorama** (`public/studio.glb` and `src/sample/studio.ts`).
+No. All personal floorplans, coordinates, photos, and private Home Assistant domains live strictly inside `*.local.ts` and `public/local-assets/`, both excluded by `.gitignore` and `tsconfig.json`. Every public commit, screenshot, and test runs exclusively against the bundled **Sample Diorama** (`public/sample/studio.glb` and `src/sample/studio.ts`).
 
 </details>
 
