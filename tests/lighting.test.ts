@@ -148,7 +148,19 @@ test('parseRoomIlluminance handles continuous lux curves, enum light levels, and
     attributes: { device_class: 'enum' },
   });
   assert.deepEqual(strongEnum, { factor: 1, lux: null, label: '光照强' });
-  assert.deepEqual(weakEnum, { factor: 0.42, lux: null, label: '光照弱' });
+  assert.deepEqual(weakEnum, { factor: 0.68, lux: null, label: '光照弱' });
+
+  // Doorway-mounted shaded sensor calibrated to 20 lx full-daylight ceiling
+  const doorwayMid = parseRoomIlluminance(
+    { entity_id: 'sensor.bedroom_lux', state: '12', attributes: { unit_of_measurement: 'lx' } },
+    20,
+  );
+  const doorwayFull = parseRoomIlluminance(
+    { entity_id: 'sensor.bedroom_lux', state: '20', attributes: { unit_of_measurement: 'lx' } },
+    20,
+  );
+  assert.ok(doorwayMid && doorwayMid.factor > 0.8 && doorwayMid.factor < 0.92);
+  assert.equal(doorwayFull?.factor, 1);
 
   assert.equal(
     parseRoomIlluminance({ entity_id: 'sensor.offline', state: 'unavailable', attributes: {} }),

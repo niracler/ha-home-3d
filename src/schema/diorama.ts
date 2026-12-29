@@ -134,6 +134,11 @@ export const roomConfigSchema = z
         'Optional illuminance sensor entity (continuous lx or enum/binary light level) modulating this Room’s daytime natural light.',
       examples: ['sensor.bedroom_illuminance', 'sensor.living_light_level'],
     }),
+    illuminance_full_lux: z.number().positive().max(100000).optional().meta({
+      description:
+        'Optional full-daylight lux calibration reference for continuous illuminance sensors in this Room (e.g. 20 for a shaded doorway sensor; defaults to 200).',
+      examples: [20, 200],
+    }),
   })
   .strict()
   .meta({

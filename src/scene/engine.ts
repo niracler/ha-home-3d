@@ -1588,7 +1588,10 @@ export class HakoniwaSceneEngine {
         roomRig.targetDaylightFactor = 1;
         continue;
       }
-      const reading = parseRoomIlluminance(this.latestStates[entityId]);
+      const reading = parseRoomIlluminance(
+        this.latestStates[entityId],
+        roomRig.config.illuminance_full_lux,
+      );
       roomRig.targetDaylightFactor = computeEffectiveRoomDaylightFactor(reading, sunElev);
     }
 

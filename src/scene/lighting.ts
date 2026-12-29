@@ -15,7 +15,7 @@ export interface RoomIlluminanceReading {
 const ILLUMINANCE_BRIGHT_RE = /^(?:强|亮|明亮|充足|bright|high|strong|light|on|true)$/i;
 const ILLUMINANCE_MEDIUM_RE = /^(?:中|适中|一般|medium|normal|moderate)$/i;
 const ILLUMINANCE_WEAK_RE = /^(?:弱|暗|微弱|昏暗|weak|low|dim|dark|off|false)$/i;
-const INDOOR_FULL_LUX = 250;
+const DEFAULT_INDOOR_FULL_LUX = 200;
 const MIN_ROOM_DAYLIGHT_FACTOR = 0.2;
 
 /**
@@ -24,14 +24,16 @@ const MIN_ROOM_DAYLIGHT_FACTOR = 0.2;
  */
 export function parseRoomIlluminance(
   entity: EntityStateSnapshot | undefined,
+  fullLux = DEFAULT_INDOOR_FULL_LUX,
 ): RoomIlluminanceReading | null {
   if (!isEntityAvailable(entity) || !entity) return null;
 
   const numeric = parseNumericValue(entity.state);
   if (numeric !== null && numeric >= 0) {
+    const safeFullLux = Number.isFinite(fullLux) && fullLux > 0 ? fullLux : DEFAULT_INDOOR_FULL_LUX;
     const normalized = Math.max(
       0,
-      Math.min(1, Math.log10(numeric + 1) / Math.log10(INDOOR_FULL_LUX + 1)),
+      Math.min(1, Math.log10(numeric + 1) / Math.log10(safeFullLux + 1)),
     );
     const factor = MIN_ROOM_DAYLIGHT_FACTOR + (1 - MIN_ROOM_DAYLIGHT_FACTOR) * Math.pow(normalized, 1.2);
     const rawUnit = entity.attributes?.unit_of_measurement;
@@ -50,10 +52,10 @@ export function parseRoomIlluminance(
     return { factor: 1.0, lux: null, label: '光照强' };
   }
   if (ILLUMINANCE_MEDIUM_RE.test(stateText)) {
-    return { factor: 0.72, lux: null, label: '光照适中' };
+    return { factor: 0.82, lux: null, label: '光照适中' };
   }
   if (ILLUMINANCE_WEAK_RE.test(stateText)) {
-    return { factor: 0.42, lux: null, label: '光照弱' };
+    return { factor: 0.68, lux: null, label: '光照弱' };
   }
   return null;
 }
