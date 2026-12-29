@@ -1,3 +1,5 @@
+import { MathUtils } from 'three';
+
 export type ViewportMode = '3d' | '2d';
 
 export interface Vec2XZ {
@@ -109,7 +111,8 @@ export function evaluateCutawayStates(
 }
 
 /**
- * Crisp frame-rate-independent exponential smoothing (`0 = fully cut`, `1 = full wall height`).
+ * Crisp frame-rate-independent exponential smoothing (`0 = fully cut`, `1 = full wall height`),
+ * delegated to Three.js's built-in `MathUtils.damp`.
  * Default `responseTimeSec = 0.045` settles ~95% in ~135 ms for snappy architectural feel.
  */
 export function stepWallOpenness(
@@ -119,12 +122,8 @@ export function stepWallOpenness(
   responseTimeSec = 0.045,
 ): number {
   if (dtSec <= 0) return current;
-  const factor = 1 - Math.exp(-dtSec / responseTimeSec);
-  const next = current + (target - current) * factor;
-  if (Math.abs(target - next) < 0.002) {
-    return target;
-  }
-  return next;
+  const next = MathUtils.damp(current, target, 1 / responseTimeSec, dtSec);
+  return Math.abs(target - next) < 0.002 ? target : next;
 }
 
 /**

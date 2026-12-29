@@ -26,7 +26,12 @@ import {
   HakoniwaSceneEngine,
   type InteractiveTargetRef,
   type ProjectedBindingMarker,
+  type SafeAreaInsets,
 } from '../scene/engine.ts';
+import {
+  createPointVirtualElement,
+  positionFloatingElement,
+} from './floating.ts';
 import {
   formatActionFeedback,
   formatAnimateBubble,
@@ -50,7 +55,9 @@ import {
   type PendingIntent,
 } from './foreground-state.ts';
 import {
+  renderControlIcon,
   renderInspectorSheet,
+  renderPowerGlyph,
   type InspectedTarget,
 } from './inspector.ts';
 import {
@@ -189,6 +196,10 @@ export class HakoniwaCardElement extends LitElement {
     return this._foreground.kind === 'drawer';
   }
 
+  private get _viewMenuOpen(): boolean {
+    return this._foreground.kind === 'view_menu';
+  }
+
   private get _inspectedTarget(): InspectedTarget | null {
     return this._foreground.kind === 'inspector' ? this._foreground.target : null;
   }
@@ -219,6 +230,9 @@ export class HakoniwaCardElement extends LitElement {
   private toastTimer: number | null = null;
   private bubbleTimer: number | null = null;
   private bubbleSeq = 0;
+  private hoverPosSeq = 0;
+  private bubblePosSeq = 0;
+  private viewMenuPosSeq = 0;
   private mobileHintTimer: number | null = null;
   private announceRaf: number | null = null;
   private markerLongPressTimer: number | null = null;
@@ -421,6 +435,12 @@ export class HakoniwaCardElement extends LitElement {
       this.engine?.setInspectedTarget(
         this._foreground.kind === 'inspector' ? this._foreground.target.id : null,
       );
+      if (this._foreground.kind !== 'inspector') {
+        this.engine?.setOverlaySafeArea(null, null, true);
+      }
+      if (this._foreground.kind === 'view_menu') {
+        void this.positionViewMenu();
+      }
     }
     if (
       changed.has('_hoveredTarget') ||
@@ -453,6 +473,7 @@ export class HakoniwaCardElement extends LitElement {
     this.clearBubbleTimer();
     this._foreground = { kind: 'none' };
     this.engine?.setInspectedTarget(null);
+    this.engine?.setOverlaySafeArea(null, null, true);
     if (prev.kind === 'inspector') {
       if (options?.restoreFocus) {
         void this.restoreInspectorFocus();
@@ -465,6 +486,74 @@ export class HakoniwaCardElement extends LitElement {
           this.renderRoot.querySelector<HTMLButtonElement>('.live-trigger')?.focus();
         }
       });
+    } else if (prev.kind === 'view_menu' && options?.restoreFocus) {
+      void this.updateComplete.then(() => {
+        if (this.isConnected && this._foreground.kind === 'none') {
+          this.renderRoot.querySelector<HTMLButtonElement>('.view-menu-trigger')?.focus();
+        }
+      });
+    }
+  }
+
+  private async toggleViewMenu(open: boolean, manageFocus = true): Promise<void> {
+    if (this._viewMenuOpen === open) return;
+    if (open) {
+      this.clearBubbleTimer();
+      this.clearHover();
+      this._mobileHintOpen = false;
+      this._foreground = { kind: 'view_menu' };
+    } else if (this._foreground.kind === 'view_menu') {
+      this._foreground = { kind: 'none' };
+    }
+    if (!manageFocus) return;
+    await this.updateComplete;
+    if (!this.isConnected) return;
+    if (open && this._viewMenuOpen) {
+      await this.positionViewMenu();
+      this.renderRoot.querySelector<HTMLButtonElement>('.view-menu-btn')?.focus();
+    } else if (!open && !this._viewMenuOpen) {
+      this.renderRoot.querySelector<HTMLButtonElement>('.view-menu-trigger')?.focus();
+    }
+  }
+
+  private measureBaseSafeArea(): SafeAreaInsets {
+    const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
+    const header = this.renderRoot.querySelector<HTMLElement>('.hud-header');
+    const dock = this.renderRoot.querySelector<HTMLElement>('.control-dock');
+    if (!stage) {
+      return { top: 72, right: 20, bottom: 72, left: 20 };
+    }
+    const stageRect = stage.getBoundingClientRect();
+    const headerBottom = header ? Math.max(0, header.getBoundingClientRect().bottom - stageRect.top) : 64;
+    const dockTop = dock ? Math.max(0, stageRect.bottom - dock.getBoundingClientRect().top) : 64;
+    const padX = stage.clientWidth <= 560 ? 12 : 20;
+    return {
+      top: Math.round(headerBottom + 10),
+      right: padX,
+      bottom: Math.round(dockTop + 12),
+      left: padX,
+    };
+  }
+
+  private syncBaseSafeArea(): void {
+    this.engine?.setBaseSafeArea(this.measureBaseSafeArea());
+  }
+
+  private async positionViewMenu(): Promise<void> {
+    await this.updateComplete;
+    if (!this.isConnected || !this._viewMenuOpen) return;
+    const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
+    const trigger = this.renderRoot.querySelector<HTMLElement>('.view-menu-trigger');
+    const menu = this.renderRoot.querySelector<HTMLElement>('#hakoniwa-view-menu');
+    if (!stage || !trigger || !menu) return;
+    const seq = ++this.viewMenuPosSeq;
+    await positionFloatingElement(trigger, menu, stage, {
+      placement: 'top-end',
+      offsetPx: 10,
+      padding: 12,
+    });
+    if (seq === this.viewMenuPosSeq && this._viewMenuOpen) {
+      menu.dataset.positioned = 'true';
     }
   }
 
@@ -609,6 +698,7 @@ export class HakoniwaCardElement extends LitElement {
     if (this._foreground.kind === 'inspector') {
       this._foreground = { kind: 'none' };
       this.engine?.setInspectedTarget(null);
+      this.engine?.setOverlaySafeArea(null, null, true);
     }
     if (prevTarget && options?.restoreFocus) {
       void this.restoreInspectorFocus();
@@ -623,15 +713,28 @@ export class HakoniwaCardElement extends LitElement {
 
     const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
     const sheet = this.renderRoot.querySelector<HTMLElement>('.inspector-sheet');
-    if (stage && sheet && stage.clientWidth <= 560) {
-      const sheetHeight = sheet.offsetHeight || 300;
-      this.engine?.ensureTargetVisibleAboveBottomSheet(target.id, sheetHeight, true);
+    if (stage && sheet) {
+      const base = this.measureBaseSafeArea();
+      const stageRect = stage.getBoundingClientRect();
+      const sheetRect = sheet.getBoundingClientRect();
+      const overlayInsets: SafeAreaInsets =
+        stage.clientWidth <= 560
+          ? {
+              ...base,
+              bottom: Math.max(base.bottom, Math.round(stageRect.bottom - sheetRect.top + 14)),
+            }
+          : {
+              ...base,
+              right: Math.max(base.right, Math.round(stageRect.right - sheetRect.left + 16)),
+            };
+      this.engine?.setBaseSafeArea(base);
+      this.engine?.setOverlaySafeArea(overlayInsets, target.id, true);
     }
 
     if (manageFocus && sheet) {
       const firstControl =
         sheet.querySelector<HTMLElement>(
-          '.inspector-controls button:not(:disabled), .inspector-controls input:not(:disabled)',
+          '.inspector-controls button:not(:disabled), .inspector-controls input:not(:disabled), .inspector-controls ha-control-slider',
         ) ?? sheet.querySelector<HTMLElement>('.inspector-icon-btn');
       firstControl?.focus({ preventScroll: true });
     }
@@ -839,6 +942,7 @@ export class HakoniwaCardElement extends LitElement {
           for (const m of markers) {
             this.latestMarkers.set(m.bindingId, m);
           }
+          this.syncBaseSafeArea();
           this.syncMarkerDomTransforms();
         },
       },
@@ -1024,42 +1128,53 @@ export class HakoniwaCardElement extends LitElement {
       }
     }
 
-    // Update desktop hover tag position with safe edge clamping and independent arrow alignment.
+    this.syncBaseSafeArea();
+    // Update desktop hover tag position via @floating-ui/dom Virtual Element (flip/shift/arrow).
     const hoverTag = this.renderRoot.querySelector<HTMLElement>('.hover-tag');
     if (hoverTag) {
       const hoveredId = canShowHoverTag(this._foreground) ? this._hoveredTarget?.id : undefined;
       const m = hoveredId
         ? (this.engine?.getTargetScreenAnchor(hoveredId) ?? this.latestMarkers.get(hoveredId))
         : undefined;
-      if (m && m.visible && stageWidth > 0 && stageHeight > 0) {
-        const hoverCard = hoverTag.querySelector<HTMLElement>('.hover-tag-card');
-        const halfW = Math.max(92, Math.min(138, (hoverCard?.offsetWidth || 220) * 0.5));
-        const clampedX = Math.max(halfW + 12, Math.min(stageWidth - halfW - 12, m.x));
-        const clampedY = Math.max(108, Math.min(stageHeight - 76, m.y));
-        const arrowOffset = Math.max(-(halfW - 18), Math.min(halfW - 18, m.x - clampedX));
-        hoverTag.style.setProperty('--_arrow-offset', `${arrowOffset.toFixed(1)}px`);
-        hoverTag.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
-        hoverTag.dataset.visible = 'true';
+      if (stage && m && m.visible && stageWidth > 0 && stageHeight > 0) {
+        const seq = ++this.hoverPosSeq;
+        const arrowEl = hoverTag.querySelector<HTMLElement>('.floating-arrow');
+        void positionFloatingElement(createPointVirtualElement(stage, m), hoverTag, stage, {
+          placement: 'top',
+          offsetPx: 14,
+          padding: this.measureBaseSafeArea(),
+          arrowEl,
+        }).then(() => {
+          if (seq === this.hoverPosSeq && canShowHoverTag(this._foreground) && this._hoveredTarget?.id === hoveredId) {
+            hoverTag.dataset.visible = 'true';
+          }
+        });
       } else {
+        this.hoverPosSeq += 1;
         hoverTag.dataset.visible = 'false';
       }
     }
 
-    // Track active 3D speech / status bubble with edge-clamped card and target-aligned pointer arrow.
+    // Track active 3D speech / status bubble via @floating-ui/dom Virtual Element (flip/shift/arrow).
     const bubbleEl = this.renderRoot.querySelector<HTMLElement>('.speech-bubble');
     if (bubbleEl) {
       const bubbleId = this._foreground.kind === 'bubble' ? this._foreground.targetId : '';
       const anchor = bubbleId ? this.engine?.getTargetScreenAnchor(bubbleId) : null;
-      if (anchor && anchor.visible && stageWidth > 0 && stageHeight > 0) {
-        const bubbleCard = bubbleEl.querySelector<HTMLElement>('.speech-bubble-card');
-        const halfW = Math.max(88, Math.min(132, (bubbleCard?.offsetWidth || 220) * 0.5));
-        const clampedX = Math.max(halfW + 12, Math.min(stageWidth - halfW - 12, anchor.x));
-        const clampedY = Math.max(116, Math.min(stageHeight - 96, anchor.y));
-        const arrowOffset = Math.max(-(halfW - 18), Math.min(halfW - 18, anchor.x - clampedX));
-        bubbleEl.style.setProperty('--_arrow-offset', `${arrowOffset.toFixed(1)}px`);
-        bubbleEl.style.transform = `translate3d(${clampedX.toFixed(1)}px, ${clampedY.toFixed(1)}px, 0)`;
-        bubbleEl.dataset.visible = 'true';
+      if (stage && anchor && anchor.visible && stageWidth > 0 && stageHeight > 0) {
+        const seq = ++this.bubblePosSeq;
+        const arrowEl = bubbleEl.querySelector<HTMLElement>('.floating-arrow');
+        void positionFloatingElement(createPointVirtualElement(stage, anchor), bubbleEl, stage, {
+          placement: 'top',
+          offsetPx: 16,
+          padding: this.measureBaseSafeArea(),
+          arrowEl,
+        }).then(() => {
+          if (seq === this.bubblePosSeq && this._foreground.kind === 'bubble' && this._foreground.targetId === bubbleId) {
+            bubbleEl.dataset.visible = 'true';
+          }
+        });
       } else {
+        this.bubblePosSeq += 1;
         bubbleEl.dataset.visible = 'false';
       }
     }
@@ -1961,6 +2076,7 @@ export class HakoniwaCardElement extends LitElement {
                   <span class="hover-tag-state">${cue.cue}</span>
                 </div>
               </div>
+              <span class="floating-arrow hover-tag-arrow" aria-hidden="true"></span>
             `
           : nothing}
       </div>
@@ -1978,6 +2094,7 @@ export class HakoniwaCardElement extends LitElement {
                   : nothing}
                 <div class="speech-bubble-body">${this._speechBubble.text}</div>
               </div>
+              <span class="floating-arrow speech-bubble-arrow" aria-hidden="true"></span>
             `
           : nothing}
       </div>
@@ -2016,7 +2133,7 @@ export class HakoniwaCardElement extends LitElement {
               void this.toggleDrawer(false, true);
             }}
           >
-            <span aria-hidden="true">×</span>
+            ${renderControlIcon('mdi:close', html`<span aria-hidden="true">×</span>`)}
           </button>
         </div>
 
@@ -2122,15 +2239,7 @@ export class HakoniwaCardElement extends LitElement {
                                     });
                                   }}
                                 >
-                                  <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
-                                    <path
-                                      d="M8 2.2v4.6M5.1 4.2a4.8 4.8 0 1 0 5.8 0"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      stroke-width="1.65"
-                                      stroke-linecap="round"
-                                    />
-                                  </svg>
+                                  ${renderPowerGlyph()}
                                 </button>
                               `
                             : nothing}
@@ -2466,7 +2575,81 @@ export class HakoniwaCardElement extends LitElement {
                 3D
               </button>
             </div>
+            <span class="dock-divider" aria-hidden="true"></span>
+            <button
+              type="button"
+              class="dock-tab view-menu-trigger"
+              aria-label="视角控制"
+              aria-controls="hakoniwa-view-menu"
+              aria-expanded=${this._viewMenuOpen ? 'true' : 'false'}
+              @click=${() => {
+                void this.toggleViewMenu(!this._viewMenuOpen, true);
+              }}
+            >
+              视角
+            </button>
           </nav>
+
+          ${this._viewMenuOpen
+            ? html`
+                <div
+                  id="hakoniwa-view-menu"
+                  class="view-menu"
+                  role="group"
+                  aria-label="单指视角控制"
+                  data-positioned="false"
+                >
+                  <button
+                    type="button"
+                    class="view-menu-btn"
+                    aria-label="放大视角"
+                    @click=${() => this.engine?.zoomView('in')}
+                  >
+                    ${renderControlIcon('mdi:magnify-plus-outline', '+')}
+                    <span>放大</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="view-menu-btn"
+                    aria-label="缩小视角"
+                    @click=${() => this.engine?.zoomView('out')}
+                  >
+                    ${renderControlIcon('mdi:magnify-minus-outline', '−')}
+                    <span>缩小</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="view-menu-btn"
+                    aria-label=${this._viewMode === '2d' ? '向左平移' : '向左旋转'}
+                    @click=${() => this.engine?.nudgeView(-1, 0)}
+                  >
+                    ${renderControlIcon(this._viewMode === '2d' ? 'mdi:arrow-left' : 'mdi:rotate-left', '↺')}
+                    <span>${this._viewMode === '2d' ? '左移' : '左转'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="view-menu-btn"
+                    aria-label=${this._viewMode === '2d' ? '向右平移' : '向右旋转'}
+                    @click=${() => this.engine?.nudgeView(1, 0)}
+                  >
+                    ${renderControlIcon(this._viewMode === '2d' ? 'mdi:arrow-right' : 'mdi:rotate-right', '↻')}
+                    <span>${this._viewMode === '2d' ? '右移' : '右转'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="view-menu-btn"
+                    aria-label="复位全景"
+                    @click=${() => {
+                      this.engine?.resetView(true);
+                      this.dismissForeground({ restoreFocus: false });
+                    }}
+                  >
+                    ${renderControlIcon('mdi:home-outline', '⌂')}
+                    <span>复位</span>
+                  </button>
+                </div>
+              `
+            : nothing}
 
           ${this._mobileHintOpen && !this._inspectedTarget && !this._drawerOpen
             ? html`
@@ -2519,7 +2702,7 @@ export class HakoniwaCardElement extends LitElement {
             ${this._assertiveAnnouncement}
           </div>
 
-          ${this._drawerOpen
+          ${this._drawerOpen || this._viewMenuOpen
             ? html`
                 <div
                   class="drawer-backdrop"

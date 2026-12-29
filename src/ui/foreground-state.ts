@@ -15,7 +15,8 @@ export type ForegroundOverlay =
   | { kind: 'none' }
   | { kind: 'bubble'; targetId: string; title?: string; text: string; token: number }
   | { kind: 'inspector'; target: InspectedTarget }
-  | { kind: 'drawer' };
+  | { kind: 'drawer' }
+  | { kind: 'view_menu' };
 
 export type CanvasTapInput =
   | { kind: 'empty' }
@@ -53,7 +54,7 @@ export function resolveCanvasTapOutcome(
   foreground: ForegroundOverlay,
   tap: CanvasTapInput,
 ): CanvasTapOutcome {
-  if (foreground.kind === 'drawer') {
+  if (foreground.kind === 'drawer' || foreground.kind === 'view_menu') {
     return { type: 'dismiss' };
   }
 

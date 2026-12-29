@@ -335,6 +335,7 @@ export const hakoniwaCardStyles = css`
       opacity: 0;
       transition: opacity 0.14s ease;
       will-change: transform;
+      z-index: 5;
     }
 
     .hover-tag[data-visible='true'] {
@@ -343,7 +344,6 @@ export const hakoniwaCardStyles = css`
     }
 
     .hover-tag-card {
-      transform: translate(-50%, calc(-100% - 14px));
       background: var(--_surface);
       backdrop-filter: blur(14px) saturate(1.1);
       -webkit-backdrop-filter: blur(14px) saturate(1.1);
@@ -357,15 +357,21 @@ export const hakoniwaCardStyles = css`
       position: relative;
     }
 
-    .hover-tag-card::after {
-      content: '';
+    .floating-arrow {
       position: absolute;
-      left: calc(50% + var(--_arrow-offset, 0px));
-      top: 100%;
+      pointer-events: none;
+    }
+
+    .hover-tag-arrow {
       width: 1px;
       height: 11px;
       background: var(--_hairline-strong);
-      transform: translateX(-50%);
+      top: 100%;
+    }
+
+    .hover-tag[data-placement='bottom'] .hover-tag-arrow {
+      top: auto;
+      bottom: 100%;
     }
 
     .hover-tag-row {
@@ -387,31 +393,6 @@ export const hakoniwaCardStyles = css`
       font-family: var(--_mono);
       font-size: 11.5px;
       font-variant-numeric: tabular-nums;
-    }
-
-    .hover-tag-detail {
-      margin-top: 2px;
-      padding-inline-start: 14px;
-      font-size: 11px;
-      color: var(--_ink-subtle);
-      font-family: var(--_mono);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .hover-tag-note {
-      margin: 5px 0 0;
-      font-size: 11.5px;
-      line-height: 1.5;
-      color: var(--_ink-muted);
-      text-wrap: pretty;
-    }
-
-    .hover-tag-hint {
-      margin-top: 6px;
-      font-size: 10.5px;
-      line-height: 1.3;
-      color: var(--_ink-subtle);
-      letter-spacing: 0.01em;
     }
 
     .mobile-hint-pill {
@@ -588,10 +569,48 @@ export const hakoniwaCardStyles = css`
       transition: transform 0.22s ease-out, opacity 0.18s ease;
     }
 
-    .control-dock[data-hidden='true'] {
+    .view-menu {
+      position: absolute;
+      top: 0;
+      left: 0;
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 5px 6px;
+      max-width: calc(100% - 24px);
+      border-radius: 12px;
+      background: var(--_surface-solid);
+      border: 1px solid var(--_hairline-strong);
+      box-shadow: var(--_shadow-drawer);
+      z-index: 9;
       opacity: 0;
-      transform: translateX(-50%) translateY(14px);
-      pointer-events: none;
+      transition: opacity 0.14s ease;
+    }
+
+    .view-menu[data-positioned='true'] {
+      opacity: 1;
+    }
+
+    .view-menu-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-block-size: max(38px, var(--_target-size));
+      min-inline-size: max(38px, var(--_target-size));
+      padding: 0 9px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--_ink);
+      white-space: nowrap;
+      transition: background-color 0.14s ease;
+    }
+
+    .view-menu-btn:hover {
+      background: var(--_hover-bg);
     }
 
     .dock-group {
@@ -702,7 +721,6 @@ export const hakoniwaCardStyles = css`
     }
 
     .speech-bubble-card {
-      transform: translate(-50%, calc(-100% - 16px));
       background: var(--_surface);
       backdrop-filter: blur(14px) saturate(1.15);
       -webkit-backdrop-filter: blur(14px) saturate(1.15);
@@ -737,26 +755,33 @@ export const hakoniwaCardStyles = css`
       color: var(--_ink);
     }
 
-    .speech-bubble-card::after {
-      content: '';
-      position: absolute;
-      left: calc(50% + var(--_arrow-offset, 0px));
+    .speech-bubble-arrow {
       top: 100%;
       width: 8px;
       height: 8px;
       background: var(--_surface-solid);
       border-right: 1px solid var(--_hairline-strong);
       border-bottom: 1px solid var(--_hairline-strong);
-      transform: translate(-50%, -4px) rotate(45deg);
+      transform: translateY(-4px) rotate(45deg);
+    }
+
+    .speech-bubble[data-placement='bottom'] .speech-bubble-arrow {
+      top: auto;
+      bottom: 100%;
+      border-right: none;
+      border-bottom: none;
+      border-left: 1px solid var(--_hairline-strong);
+      border-top: 1px solid var(--_hairline-strong);
+      transform: translateY(4px) rotate(45deg);
     }
 
     /* Minimalist non-blocking Inspector Sheet (heyanpo.com top-right glass card on desktop; bottom sheet on narrow mobile) */
     .inspector-sheet {
       position: absolute;
-      top: 72px;
+      top: 78px;
       right: 20px;
       width: min(336px, calc(100% - 40px));
-      max-height: calc(100% - 148px);
+      max-height: calc(100% - 154px);
       display: flex;
       flex-direction: column;
       background: var(--_surface);
@@ -874,13 +899,46 @@ export const hakoniwaCardStyles = css`
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-block-size: max(34px, var(--_target-size));
-      min-inline-size: max(34px, var(--_target-size));
+      min-block-size: max(36px, var(--_target-size));
+      min-inline-size: max(36px, var(--_target-size));
       border-radius: 8px;
       font-size: 16px;
       color: var(--_ink-muted);
       flex: none;
       transition: background-color 0.14s ease, color 0.14s ease, scale 0.12s ease;
+    }
+
+    .ha-ctrl-icon {
+      --mdc-icon-size: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+    }
+
+    ha-control-slider.hakoniwa-ha-slider {
+      display: block;
+      inline-size: 100%;
+      margin-top: 8px;
+      --control-slider-thickness: 34px;
+      --control-slider-border-radius: 10px;
+      --control-slider-color: var(--_accent);
+      --control-slider-background: var(--_hairline-strong);
+      --control-slider-background-opacity: 0.45;
+    }
+
+    ha-control-slider.hakoniwa-ha-slider[data-variant='brightness'] {
+      --control-slider-color: var(--_warm);
+    }
+
+    ha-control-slider.hakoniwa-ha-slider[data-variant='kelvin'] {
+      --control-slider-color: var(--_ink);
+      --control-slider-background: linear-gradient(to right, #ffb76b 0%, #fff4e0 52%, #b9dcff 100%);
+      --control-slider-background-opacity: 1;
+    }
+
+    .slider-compact ha-control-slider.hakoniwa-ha-slider {
+      --control-slider-thickness: 30px;
     }
 
     .inspector-icon-btn:hover {
@@ -1203,8 +1261,8 @@ export const hakoniwaCardStyles = css`
     }
 
     .rgb-swatch {
-      width: max(28px, var(--_target-size));
-      height: max(28px, var(--_target-size));
+      width: max(34px, var(--_target-size));
+      height: max(34px, var(--_target-size));
       border-radius: 999px;
       position: relative;
       display: inline-flex;
@@ -1322,8 +1380,8 @@ export const hakoniwaCardStyles = css`
     }
 
     .transport-btn {
-      min-inline-size: max(32px, var(--_target-size));
-      min-block-size: max(32px, var(--_target-size));
+      min-inline-size: max(36px, var(--_target-size));
+      min-block-size: max(36px, var(--_target-size));
       border-radius: 999px;
       display: inline-flex;
       align-items: center;
@@ -1476,23 +1534,6 @@ export const hakoniwaCardStyles = css`
       line-height: 1;
     }
 
-    .toast-link {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-block-size: var(--_target-size);
-      min-inline-size: var(--_target-size);
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--_accent);
-      padding-inline: 8px 4px;
-      border-inline-start: 1px solid var(--_hairline);
-    }
-
-    .toast-link:hover {
-      text-decoration: underline;
-    }
-
     .drawer-backdrop {
       position: absolute;
       inset: 0;
@@ -1504,10 +1545,10 @@ export const hakoniwaCardStyles = css`
     /* On-demand Status Drawer (heyanpo.com "At home now" paper card) */
     .drawer {
       position: absolute;
-      top: 72px;
+      top: 78px;
       right: 20px;
       width: min(326px, calc(100% - 40px));
-      max-height: calc(100% - 144px);
+      max-height: calc(100% - 150px);
       display: flex;
       flex-direction: column;
       background: var(--_surface-solid);
@@ -1694,8 +1735,8 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-power-btn {
-      min-inline-size: max(36px, var(--_target-size));
-      min-block-size: max(36px, var(--_target-size));
+      min-inline-size: max(38px, var(--_target-size));
+      min-block-size: max(38px, var(--_target-size));
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -1704,6 +1745,7 @@ export const hakoniwaCardStyles = css`
       background: transparent;
       color: var(--_ink-muted);
       flex: none;
+      margin-inline-start: 6px;
       transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
     }
 
@@ -1725,9 +1767,9 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-power-btn[data-tone='active'][aria-pressed='true'] {
-      background: color-mix(in srgb, var(--_active) 16%, transparent);
-      border-color: color-mix(in srgb, var(--_active) 48%, transparent);
-      color: var(--_active);
+      background: color-mix(in srgb, var(--_accent) 16%, transparent);
+      border-color: color-mix(in srgb, var(--_accent) 48%, transparent);
+      color: var(--_accent);
     }
 
     .device-power-btn[data-pending='true'] {
@@ -1737,24 +1779,6 @@ export const hakoniwaCardStyles = css`
     .device-power-btn .power-icon {
       width: 15px;
       height: 15px;
-    }
-
-    .device-info-btn {
-      min-inline-size: var(--_target-size);
-      min-block-size: var(--_target-size);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 8px;
-      font-size: 15px;
-      color: var(--_ink-muted);
-      flex: none;
-      transition: background-color 0.15s ease, color 0.15s ease;
-    }
-
-    .device-info-btn:hover {
-      background: var(--_hover-bg);
-      color: var(--_ink);
     }
 
     .drawer-empty {
@@ -2037,6 +2061,7 @@ export const hakoniwaCardStyles = css`
       .hover-tag,
       .speech-bubble,
       .inspector-sheet,
+      .view-menu,
       .control-dock,
       .drawer,
       .toast,
@@ -2051,6 +2076,7 @@ export const hakoniwaCardStyles = css`
     }
 
     @media (forced-colors: active) {
+      .view-menu,
       .control-dock,
       .inspector-sheet,
       .speech-bubble-card,
