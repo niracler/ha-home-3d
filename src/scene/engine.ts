@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import CameraControls from 'camera-controls';
 import { acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type {
   DeviceBindingConfig,
@@ -218,6 +219,7 @@ const DPR_RESTORE_DELAY_MS = 180;
 const AMBIENT_FRAME_INTERVAL_MS = 50;
 const HOVER_PICK_THROTTLE_MS = 32;
 const NON_SHADOW_MESH_RE = /(?:floor|plinth|rug|mat|ao|poster|scroll|led|screen|indicator|bounds)/i;
+const CONTACT_AO_MESH_RE = /^contact[_-]?ao(?:_|$)/i;
 const SECTION_CAP_COLOR = 0x26221f;
 const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
 const PRESS_EMISSIVE = new THREE.Color(0xaed2ee);
@@ -355,6 +357,63 @@ export function haRgbToLinearColor(rgb: readonly [number, number, number]): THRE
  * `PropertyBinding.sanitizeNodeName` transform because `GLTFLoader` strips characters such as `:`
  * from exported node names (e.g. `sprite:sp_marisa` -> `spritesp_marisa`).
  */
+/**
+ * Resolves an embedded glTF 2.0 `AnimationClip` authored for a specific Binding or Exhibit
+ * (e.g., skeletal plush tail wag or morph-target mattress dent) before falling back to procedural
+ * rigid-body micro-animations.
+ */
+export function findEmbeddedInteractionClip(
+  clips: readonly THREE.AnimationClip[],
+  targetId: string,
+  objectName: string,
+  effectName?: string,
+): THREE.AnimationClip | null {
+  if (clips.length === 0) return null;
+  const normalize = (value: string): string =>
+    value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+  const normId = normalize(targetId);
+  const normObj = normalize(objectName);
+  const shortObj = normObj.includes('_') ? normObj.replace(/^(?:furniture|device|sprite|door_poster)_/, '') : normObj;
+  const normEffect = effectName ? normalize(effectName) : '';
+
+  const candidates = [
+    `interact_${normId}`,
+    `interact_${normObj}`,
+    shortObj !== normObj ? `interact_${shortObj}` : '',
+    normId,
+    normObj,
+    shortObj !== normObj ? shortObj : '',
+    normEffect ? `interact_${normEffect}` : '',
+  ].filter(Boolean);
+
+  for (const key of candidates) {
+    const found = clips.find((clip) => normalize(clip.name) === key);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Perceptual indoor lighting curves separating lamp diffuser glow from room spill so low
+ * dim levels (e.g., 4%) remain softly legible while 0% / 4% / 50% / 100% stay visually distinct.
+ */
+export function isContactAoMeshName(name: string): boolean {
+  return CONTACT_AO_MESH_RE.test(name);
+}
+
+export function computeLightDimmingFactors(
+  on: boolean,
+  brightnessPercent: number | null,
+): { lightFactor: number; emissiveFactor: number } {
+  if (!on) return { lightFactor: 0, emissiveFactor: 0 };
+  const raw = THREE.MathUtils.clamp((brightnessPercent ?? 100) / 100, 0, 1);
+  return {
+    lightFactor: Math.pow(raw, 0.85),
+    emissiveFactor: 0.20 + 0.80 * Math.pow(raw, 0.78),
+  };
+}
+
 export function findSceneNodeByName(
   sceneRoot: THREE.Object3D,
   objectName: string,
@@ -720,6 +779,12 @@ export class HakoniwaSceneEngine {
   private intersectionObserver: IntersectionObserver | null = null;
   private isContainerIntersecting = true;
   private readonly interactionManager: InteractionEffectManager;
+  private animationMixer: THREE.AnimationMixer | null = null;
+  private animationClips: THREE.AnimationClip[] = [];
+  private readonly activeEmbeddedActions = new Set<THREE.AnimationAction>();
+  private readonly onAnimationFinished = (ev: { action: THREE.AnimationAction }): void => {
+    this.activeEmbeddedActions.delete(ev.action);
+  };
   private readonly disposableGeometries = new Set<THREE.BufferGeometry>();
   private readonly disposableMaterials = new Set<THREE.Material>();
   private readonly effectTextures: EffectTextureCache = {
@@ -941,6 +1006,7 @@ export class HakoniwaSceneEngine {
     this.bindControlEvents(this.orthoControls, false);
 
     this.loader = new GLTFLoader();
+    this.loader.setMeshoptDecoder(MeshoptDecoder);
 
     this.lastLightingPlan = computeSunLighting(undefined, 0, this.themeMode);
     this.applyLightingPlan(this.lastLightingPlan);
@@ -1160,6 +1226,21 @@ export class HakoniwaSceneEngine {
     gltf.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        if (isContactAoMeshName(obj.name)) {
+          obj.userData.hakoniwaInternal = true;
+          obj.castShadow = false;
+          obj.receiveShadow = false;
+          obj.renderOrder = 1;
+          for (const mat of mats) {
+            if (!mat) continue;
+            mat.transparent = true;
+            mat.depthWrite = false;
+            mat.polygonOffset = true;
+            mat.polygonOffsetFactor = -1;
+            mat.polygonOffsetUnits = -1;
+          }
+          return;
+        }
         const isTransparent = mats.some((m) => m && m.transparent);
         let casts = false;
         if (!isTransparent && !NON_SHADOW_MESH_RE.test(obj.name)) {
@@ -1174,6 +1255,11 @@ export class HakoniwaSceneEngine {
 
     this.scene.add(root);
     this.modelGroup = root;
+    this.animationClips = gltf.animations ?? [];
+    if (this.animationClips.length > 0) {
+      this.animationMixer = new THREE.AnimationMixer(gltf.scene);
+      this.animationMixer.addEventListener('finished', this.onAnimationFinished);
+    }
     this.plinthShadowPlane.position.set(center.x, bounds.min.y - 0.006, center.z);
     this.plinthShadowPlane.scale.set(
       this.modelFootprint.width + 0.85,
@@ -1552,7 +1638,13 @@ export class HakoniwaSceneEngine {
         }
       });
 
-      const nodeBox = new THREE.Box3().setFromObject(node);
+      const nodeBox = new THREE.Box3();
+      for (const mesh of meshes) {
+        nodeBox.expandByObject(mesh);
+      }
+      if (nodeBox.isEmpty()) {
+        nodeBox.setFromObject(node);
+      }
       const boxSize = nodeBox.getSize(new THREE.Vector3());
       const boxCenterWorld = nodeBox.getCenter(new THREE.Vector3());
 
@@ -1727,7 +1819,13 @@ export class HakoniwaSceneEngine {
         }
       });
 
-      const nodeBox = new THREE.Box3().setFromObject(node);
+      const nodeBox = new THREE.Box3();
+      for (const mesh of meshes) {
+        nodeBox.expandByObject(mesh);
+      }
+      if (nodeBox.isEmpty()) {
+        nodeBox.setFromObject(node);
+      }
       const boxCenterWorld = nodeBox.getCenter(new THREE.Vector3());
       const anchorWorld = boxCenterWorld.clone();
       anchorWorld.y = nodeBox.isEmpty() ? 0.6 : nodeBox.max.y + 0.06;
@@ -1814,7 +1912,7 @@ export class HakoniwaSceneEngine {
 
   private applyBindingStateVisuals(rig: BoundNodeRig, state: BindingState): void {
     if (state.kind === 'light') {
-      const brightnessScale = state.on ? (state.brightnessPercent ?? 100) / 100 : 0;
+      const { lightFactor, emissiveFactor } = computeLightDimmingFactors(state.on, state.brightnessPercent);
       const resolvedColor =
         state.rgbColor !== null
           ? haRgbToLinearColor(state.rgbColor)
@@ -1825,14 +1923,14 @@ export class HakoniwaSceneEngine {
       for (const lightRef of rig.lights) {
         lightRef.light.color.copy(resolvedColor ?? lightRef.baseColor);
         lightRef.targetIntensity = state.on
-          ? lightRef.baseIntensity * brightnessScale * this.lastLightingPlan.indoorLightBoost
+          ? lightRef.baseIntensity * lightFactor * this.lastLightingPlan.indoorLightBoost
           : 0;
       }
 
       for (const em of rig.emissives) {
         em.material.emissive.copy(resolvedColor ?? em.baseEmissive);
         em.targetIntensity = state.on
-          ? Math.max(1.25, em.baseIntensity * 1.45) * Math.max(0.55, brightnessScale)
+          ? Math.max(1.25, em.baseIntensity * 1.45) * emissiveFactor
           : 0;
       }
       return;
@@ -2044,10 +2142,36 @@ export class HakoniwaSceneEngine {
     return { x, y, visible };
   }
 
+  private playEmbeddedClip(clip: THREE.AnimationClip): boolean {
+    if (!this.animationMixer || this.reducedMotion) return false;
+    const action = this.animationMixer.clipAction(clip);
+    action.stop();
+    action.reset();
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = false;
+    action.play();
+    this.activeEmbeddedActions.add(action);
+    this.requestRender();
+    return true;
+  }
+
   triggerInteraction(targetId: string, quotesOverride?: readonly string[]): TriggerInteractionResult {
     const bindingRig = this.boundRigs.get(targetId);
     if (bindingRig) {
       const effect = bindingRig.binding.interaction ?? 'pulse';
+      const embedded = findEmbeddedInteractionClip(
+        this.animationClips,
+        bindingRig.binding.id,
+        bindingRig.binding.object,
+        effect,
+      );
+      if (embedded && this.playEmbeddedClip(embedded)) {
+        const bubbleText =
+          quotesOverride && quotesOverride.length > 0
+            ? quotesOverride[Math.floor(Math.random() * quotesOverride.length)] ?? null
+            : null;
+        return { bubbleText, secretTriggered: false };
+      }
       const result = this.interactionManager.trigger({
         id: bindingRig.binding.id,
         target: bindingRig.interactionTarget,
@@ -2068,6 +2192,29 @@ export class HakoniwaSceneEngine {
         linkedObjName && this.modelGroup
           ? findSceneNodeByName(this.modelGroup, linkedObjName) ?? null
           : null;
+      const embedded = findEmbeddedInteractionClip(
+        this.animationClips,
+        exhibitRig.exhibit.id,
+        exhibitRig.exhibit.object,
+        effect,
+      );
+      if (embedded && this.playEmbeddedClip(embedded)) {
+        const quotes = quotesOverride ?? exhibitRig.exhibit.quotes;
+        const bubbleText =
+          quotes && quotes.length > 0
+            ? quotes[Math.floor(Math.random() * quotes.length)] ?? null
+            : null;
+        if (linkedTarget && linkedObjName) {
+          this.interactionManager.trigger({
+            id: `linked:${linkedObjName}`,
+            target: linkedTarget,
+            effect: 'pulse',
+            dioramaCenter: this.dioramaCenter,
+            reducedMotion: this.reducedMotion,
+          });
+        }
+        return { bubbleText, secretTriggered: false };
+      }
       const result = this.interactionManager.trigger({
         id: exhibitRig.exhibit.id,
         target: exhibitRig.root,
@@ -3115,13 +3262,20 @@ export class HakoniwaSceneEngine {
     let effectsAnimating = false;
     let interactionsAnimating = false;
     let interactionsChanged = false;
+    let embeddedAnimating = false;
     try {
       controlsUpdated = this.activeControls.update(dtSec);
       cutaways = this.updateCutaways(dtSec, this.reducedMotion);
       doors = this.updateDoorAnimations(dtSec, this.reducedMotion);
       visuals = this.updateSmoothDeviceVisuals(dtSec, this.reducedMotion);
       effectsAnimating = this.updateDeviceEffects(dtSec);
-      interactionsAnimating = this.interactionManager.update(dtSec, this.activeCamera, this.reducedMotion);
+      if (this.animationMixer && this.activeEmbeddedActions.size > 0) {
+        this.animationMixer.update(dtSec);
+        embeddedAnimating = this.activeEmbeddedActions.size > 0;
+        this.invalidateShadows();
+      }
+      interactionsAnimating =
+        this.interactionManager.update(dtSec, this.activeCamera, this.reducedMotion) || embeddedAnimating;
       interactionsChanged = interactionsAnimating || this.prevInteractionsActive;
       this.prevInteractionsActive = interactionsAnimating;
 
@@ -3761,6 +3915,14 @@ export class HakoniwaSceneEngine {
 
   private clearLoadedModel(): void {
     this.interactionManager.clearAll();
+    if (this.animationMixer) {
+      this.animationMixer.removeEventListener('finished', this.onAnimationFinished);
+      this.animationMixer.stopAllAction();
+      this.animationMixer.uncacheRoot(this.animationMixer.getRoot());
+      this.animationMixer = null;
+    }
+    this.animationClips = [];
+    this.activeEmbeddedActions.clear();
     this.prevInteractionsActive = false;
     this.markersDirty = true;
     this.tapDisambiguator.reset();
