@@ -3,7 +3,9 @@ import test from 'node:test';
 import * as THREE from 'three';
 import {
   computeLightDimmingFactors,
+  computeTrackpadPinchScale,
   findEmbeddedInteractionClip,
+  isBillboardSpriteNode,
   isContactAoMeshName,
 } from '../src/scene/engine.ts';
 
@@ -52,4 +54,23 @@ test('isContactAoMeshName matches ContactAO decals without catching regular furn
   assert.equal(isContactAoMeshName('ContactAO'), true);
   assert.equal(isContactAoMeshName('furniture:bed_main'), false);
   assert.equal(isContactAoMeshName('Mesh_100'), false);
+});
+
+test('isBillboardSpriteNode detects both glTF extras and sprite node names as resilient fallback', () => {
+  assert.equal(isBillboardSpriteNode({ name: 'sprite:sp_marisa', userData: { category: 'sprite' } }), true);
+  assert.equal(isBillboardSpriteNode({ name: 'spritesp_marisa', userData: {} }), true);
+  assert.equal(isBillboardSpriteNode({ name: 'sprite:sp_marisa', userData: {} }), true);
+  assert.equal(isBillboardSpriteNode({ name: 'sprite_marisa', userData: {} }), true);
+  assert.equal(isBillboardSpriteNode({ name: 'Custom_Doll', userData: { hakoniwa_billboard: true } }), true);
+  assert.equal(isBillboardSpriteNode({ name: 'furniture:bed_blahaj', userData: {} }), false);
+});
+
+test('computeTrackpadPinchScale maps ctrlKey wheel pinch deltas cleanly and bounds extreme spikes', () => {
+  const zoomIn = computeTrackpadPinchScale(-12);
+  const zoomOut = computeTrackpadPinchScale(12);
+  assert.ok(zoomIn > 1.1 && zoomIn < 1.3, `expected smooth zoom-in, got ${zoomIn}`);
+  assert.ok(zoomOut < 0.9 && zoomOut > 0.75, `expected smooth zoom-out, got ${zoomOut}`);
+  assert.equal(computeTrackpadPinchScale(0), 1);
+  assert.equal(computeTrackpadPinchScale(Number.NaN), 1);
+  assert.equal(computeTrackpadPinchScale(-9999), computeTrackpadPinchScale(-120));
 });

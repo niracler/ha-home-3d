@@ -220,6 +220,7 @@ const AMBIENT_FRAME_INTERVAL_MS = 50;
 const HOVER_PICK_THROTTLE_MS = 32;
 const NON_SHADOW_MESH_RE = /(?:floor|plinth|rug|mat|ao|poster|scroll|led|screen|indicator|bounds)/i;
 const CONTACT_AO_MESH_RE = /^contact[_-]?ao(?:_|$)/i;
+const SPRITE_NODE_RE = /^sprite(?:[:_]|sp_|$)/i;
 const SECTION_CAP_COLOR = 0x26221f;
 const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
 const PRESS_EMISSIVE = new THREE.Color(0xaed2ee);
@@ -400,6 +401,24 @@ export function findEmbeddedInteractionClip(
  */
 export function isContactAoMeshName(name: string): boolean {
   return CONTACT_AO_MESH_RE.test(name);
+}
+
+export function isBillboardSpriteNode(obj: Pick<THREE.Object3D, 'name' | 'userData'>): boolean {
+  return (
+    obj.userData?.category === 'sprite' ||
+    obj.userData?.hakoniwa_billboard === true ||
+    SPRITE_NODE_RE.test(obj.name)
+  );
+}
+
+/**
+ * Converts a synthetic trackpad pinch `wheel` event's `deltaY` (`ctrlKey === true`) into a
+ * bounded positive zoom scale factor (> 1 zooms in, < 1 zooms out).
+ */
+export function computeTrackpadPinchScale(deltaY: number): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return 1;
+  const clamped = THREE.MathUtils.clamp(-deltaY, -120, 120);
+  return Math.exp(clamped * 0.012);
 }
 
 export function computeLightDimmingFactors(
@@ -841,6 +860,8 @@ export class HakoniwaSceneEngine {
   private rightDownPos: { x: number; y: number } | null = null;
   private suppressNextContextMenu = false;
   private readonly activePointerIds = new Set<number>();
+  private webkitPinchActive = false;
+  private lastWebkitGestureScale = 1;
   private longPressTimer: number | null = null;
   private readonly tapDisambiguator: TapDisambiguator;
   private lastHoverPickMs = 0;
@@ -970,6 +991,8 @@ export class HakoniwaSceneEngine {
     this.perspControls.maxPolarAngle = Math.PI / 2 - 0.08;
     this.perspControls.minDistance = 1.2;
     this.perspControls.maxDistance = 28;
+    this.perspControls.minZoom = 1;
+    this.perspControls.maxZoom = 1;
     this.perspControls.dollySpeed = 0.72;
     this.perspControls.truckSpeed = 1.6;
     this.perspControls.boundaryEnclosesCamera = false;
@@ -1017,6 +1040,19 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.addEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.addEventListener('pointerleave', this.onPointerLeave);
     this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
+    this.renderer.domElement.addEventListener('wheel', this.onPinchWheelCapture, {
+      passive: false,
+      capture: true,
+    });
+    this.renderer.domElement.addEventListener('gesturestart', this.onWebkitGestureStart as EventListener, {
+      passive: false,
+    });
+    this.renderer.domElement.addEventListener('gesturechange', this.onWebkitGestureChange as EventListener, {
+      passive: false,
+    });
+    this.renderer.domElement.addEventListener('gestureend', this.onWebkitGestureEnd as EventListener, {
+      passive: false,
+    });
     window.addEventListener('pointerup', this.onWindowPointerEnd);
     window.addEventListener('pointercancel', this.onWindowPointerEnd);
 
@@ -1852,9 +1888,7 @@ export class HakoniwaSceneEngine {
     this.billboardSprites = [];
     sceneRoot.traverse((obj) => {
       if (obj.userData?.hakoniwaInternal) return;
-      const isSpriteNode =
-        obj.userData?.category === 'sprite' || obj.userData?.hakoniwa_billboard === true;
-      if (!isSpriteNode) return;
+      if (!isBillboardSpriteNode(obj)) return;
 
       const quad =
         obj instanceof THREE.Mesh
@@ -1877,10 +1911,10 @@ export class HakoniwaSceneEngine {
 
   private updateBillboardSprites(): void {
     if (this.billboardSprites.length === 0) return;
-    for (const { wrapper, quad } of this.billboardSprites) {
-      const ancestor = wrapper.parent;
-      if (ancestor) {
-        ancestor.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
+    for (const { quad } of this.billboardSprites) {
+      const parent = quad.parent;
+      if (parent) {
+        parent.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
         quad.quaternion.copy(this.tmpParentQuat);
       } else {
         quad.quaternion.copy(this.activeCamera.quaternion);
@@ -3342,11 +3376,70 @@ export class HakoniwaSceneEngine {
     );
   }
 
+  private applyTrackpadPinchScale(scaleFactor: number): void {
+    if (!this.modelGroup || !Number.isFinite(scaleFactor) || scaleFactor <= 0 || scaleFactor === 1) {
+      return;
+    }
+    const smooth = !this.reducedMotion;
+    if (this.viewMode === '2d') {
+      const nextZoom = THREE.MathUtils.clamp(
+        this.orthoCamera.zoom * scaleFactor,
+        this.orthoControls.minZoom,
+        this.orthoControls.maxZoom,
+      );
+      void this.orthoControls.zoomTo(nextZoom, smooth);
+      this.hasCustom2DCamera = true;
+    } else {
+      const nextDistance = THREE.MathUtils.clamp(
+        this.perspControls.distance / scaleFactor,
+        this.perspControls.minDistance,
+        this.perspControls.maxDistance,
+      );
+      void this.perspControls.dollyTo(nextDistance, smooth);
+      this.hasCustom3DCamera = true;
+    }
+    this.markersDirty = true;
+    this.requestRender();
+  }
+
+  private onPinchWheelCapture = (ev: WheelEvent): void => {
+    if (!ev.ctrlKey) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (this.webkitPinchActive) return;
+    const scaleFactor = computeTrackpadPinchScale(ev.deltaY);
+    this.applyTrackpadPinchScale(scaleFactor);
+  };
+
+  private onWebkitGestureStart = (ev: Event & { scale?: number }): void => {
+    ev.preventDefault();
+    this.webkitPinchActive = true;
+    this.lastWebkitGestureScale =
+      typeof ev.scale === 'number' && Number.isFinite(ev.scale) && ev.scale > 0 ? ev.scale : 1;
+  };
+
+  private onWebkitGestureChange = (ev: Event & { scale?: number }): void => {
+    ev.preventDefault();
+    const scale = typeof ev.scale === 'number' && Number.isFinite(ev.scale) && ev.scale > 0 ? ev.scale : 1;
+    if (!this.webkitPinchActive) {
+      this.webkitPinchActive = true;
+      this.lastWebkitGestureScale = scale;
+      return;
+    }
+    const ratio = THREE.MathUtils.clamp(scale / Math.max(0.01, this.lastWebkitGestureScale), 0.5, 2.0);
+    this.lastWebkitGestureScale = scale;
+    this.applyTrackpadPinchScale(ratio);
+  };
+
+  private onWebkitGestureEnd = (ev: Event): void => {
+    ev.preventDefault();
+    this.webkitPinchActive = false;
+    this.lastWebkitGestureScale = 1;
+  };
+
   private renderFrame(updateMarkers = true): void {
     if (this.disposed || this.lastWidth <= 0 || this.lastHeight <= 0) return;
-    if (updateMarkers) {
-      this.updateBillboardSprites();
-    }
+    this.updateBillboardSprites();
     this.renderer.render(this.scene, this.activeCamera);
     if (updateMarkers) {
       this.markersDirty = false;
@@ -4004,6 +4097,10 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.removeEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
+    this.renderer.domElement.removeEventListener('wheel', this.onPinchWheelCapture, { capture: true });
+    this.renderer.domElement.removeEventListener('gesturestart', this.onWebkitGestureStart as EventListener);
+    this.renderer.domElement.removeEventListener('gesturechange', this.onWebkitGestureChange as EventListener);
+    this.renderer.domElement.removeEventListener('gestureend', this.onWebkitGestureEnd as EventListener);
     window.removeEventListener('pointerup', this.onWindowPointerEnd);
     window.removeEventListener('pointercancel', this.onWindowPointerEnd);
 
