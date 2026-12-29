@@ -9,7 +9,7 @@ import {
   type EntityStateMap,
   type TelemetryReading,
 } from '../state/entity-state.ts';
-import type { SunLightingPlan } from '../scene/lighting.ts';
+import { parseRoomIlluminance, type SunLightingPlan } from '../scene/lighting.ts';
 
 export type IndicatorTone = 'active' | 'warm' | 'cool' | 'idle' | 'alert' | 'offline';
 
@@ -38,12 +38,22 @@ export interface LiveBindingOverview {
 export interface RoomBindingGroup {
   roomId: string | null;
   roomName: string;
+  illuminanceLabel?: string | null;
   bindings: DeviceBindingConfig[];
+}
+
+export function formatRoomIlluminance(
+  room: RoomConfig,
+  states?: EntityStateMap,
+): string | null {
+  if (!room.illuminance_entity || !states) return null;
+  return parseRoomIlluminance(states[room.illuminance_entity])?.label ?? null;
 }
 
 export function groupBindingsByRoom(
   rooms: readonly RoomConfig[],
   bindings: readonly DeviceBindingConfig[],
+  states?: EntityStateMap,
 ): RoomBindingGroup[] {
   if (bindings.length === 0) return [];
   if (rooms.length === 0 || !bindings.some((b) => b.room !== undefined)) {
@@ -55,7 +65,13 @@ export function groupBindingsByRoom(
   for (const room of rooms) {
     const matched = bindings.filter((b) => b.room === room.id);
     if (matched.length > 0) {
-      groups.push({ roomId: room.id, roomName: room.name, bindings: matched });
+      const illuminanceLabel = formatRoomIlluminance(room, states);
+      groups.push({
+        roomId: room.id,
+        roomName: room.name,
+        ...(illuminanceLabel ? { illuminanceLabel } : {}),
+        bindings: matched,
+      });
     }
   }
   const unassigned = bindings.filter(

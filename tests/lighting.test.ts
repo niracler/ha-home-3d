@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeSunLighting, kelvinToHex, solarToWorldDirection } from '../src/scene/lighting.ts';
+import {
+  computeDaylightModulationWeight,
+  computeEffectiveRoomDaylightFactor,
+  computeSunLighting,
+  kelvinToHex,
+  parseRoomIlluminance,
+  solarToWorldDirection,
+} from '../src/scene/lighting.ts';
 
 test('solarToWorldDirection maps True North to -Z at north_angle=0 and rotates clockwise', () => {
   const [nx, ny, nz] = solarToWorldDirection(0, 0, 0);
@@ -104,4 +111,80 @@ test('kelvinToHex produces warm amber for 2700K and cool white for 6500K', () =>
   const coolB = cool & 0xff;
   assert.ok(warmR > warmB);
   assert.ok(coolB > warmB);
+});
+
+test('parseRoomIlluminance handles continuous lux curves, enum light levels, and unavailable states', () => {
+  const dark = parseRoomIlluminance({
+    entity_id: 'sensor.bedroom_lux',
+    state: '0',
+    attributes: { unit_of_measurement: 'lx' },
+  });
+  const curtained = parseRoomIlluminance({
+    entity_id: 'sensor.bedroom_lux',
+    state: '6',
+    attributes: { unit_of_measurement: 'lx' },
+  });
+  const bright = parseRoomIlluminance({
+    entity_id: 'sensor.bedroom_lux',
+    state: '320',
+    attributes: { unit_of_measurement: 'lx' },
+  });
+  assert.ok(dark && curtained && bright);
+  assert.equal(dark.label, '0 lx');
+  assert.equal(curtained.label, '6 lx');
+  assert.equal(bright.label, '320 lx');
+  assert.ok(dark.factor >= 0.2 && dark.factor < curtained.factor);
+  assert.ok(curtained.factor > 0.35 && curtained.factor < 0.52);
+  assert.equal(bright.factor, 1);
+
+  const strongEnum = parseRoomIlluminance({
+    entity_id: 'sensor.living_dw2_light',
+    state: '强',
+    attributes: { device_class: 'enum' },
+  });
+  const weakEnum = parseRoomIlluminance({
+    entity_id: 'sensor.living_dw2_light',
+    state: '弱',
+    attributes: { device_class: 'enum' },
+  });
+  assert.deepEqual(strongEnum, { factor: 1, lux: null, label: '光照强' });
+  assert.deepEqual(weakEnum, { factor: 0.42, lux: null, label: '光照弱' });
+
+  assert.equal(
+    parseRoomIlluminance({ entity_id: 'sensor.offline', state: 'unavailable', attributes: {} }),
+    null,
+  );
+  assert.equal(
+    parseRoomIlluminance({ entity_id: 'sensor.bad', state: 'mystery', attributes: {} }),
+    null,
+  );
+});
+
+test('computeEffectiveRoomDaylightFactor attenuates daytime only and prevents nighttime feedback loops', () => {
+  const curtained = parseRoomIlluminance({
+    entity_id: 'sensor.bedroom_lux',
+    state: '6',
+    attributes: { unit_of_measurement: 'lx' },
+  });
+  const nightLampOn = parseRoomIlluminance({
+    entity_id: 'sensor.bedroom_lux',
+    state: '45',
+    attributes: { unit_of_measurement: 'lx' },
+  });
+
+  // Daytime (elevation >= 12 deg): full modulation applies downward
+  assert.equal(computeDaylightModulationWeight(35), 1);
+  const dayFactor = computeEffectiveRoomDaylightFactor(curtained, 35);
+  assert.ok(dayFactor < 0.5, `expected dimmed daytime factor for 6 lx, got ${dayFactor}`);
+
+  // Golden hour (elevation 4 deg): partial smooth handoff
+  const goldenFactor = computeEffectiveRoomDaylightFactor(curtained, 4);
+  assert.ok(goldenFactor > dayFactor && goldenFactor < 1);
+
+  // Night (elevation <= -4 deg): weight reaches 0 so indoor lights turning on never brighten daylight
+  assert.equal(computeDaylightModulationWeight(-4), 0);
+  assert.equal(computeDaylightModulationWeight(-22), 0);
+  assert.equal(computeEffectiveRoomDaylightFactor(curtained, -22), 1);
+  assert.equal(computeEffectiveRoomDaylightFactor(nightLampOn, -22), 1);
+  assert.equal(computeEffectiveRoomDaylightFactor(null, 35), 1);
 });

@@ -129,6 +129,11 @@ export const roomConfigSchema = z
     distance_scale: z.number().min(1).max(6).optional().meta({
       description: 'Optional camera framing margin multiplier when focusing this Room.',
     }),
+    illuminance_entity: entityIdSchema.optional().meta({
+      description:
+        'Optional illuminance sensor entity (continuous lx or enum/binary light level) modulating this Room’s daytime natural light.',
+      examples: ['sensor.bedroom_illuminance', 'sensor.living_light_level'],
+    }),
   })
   .strict()
   .meta({

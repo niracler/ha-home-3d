@@ -172,4 +172,29 @@ test('groupBindingsByRoom groups devices by configured room order and falls back
       [null, '其他设备'],
     ],
   );
+
+  const withIlluminance = groupBindingsByRoom(
+    [
+      { ...SAMPLE_STUDIO_DIORAMA.rooms[0]!, illuminance_entity: 'sensor.living_light' },
+      { ...SAMPLE_STUDIO_DIORAMA.rooms[1]!, illuminance_entity: 'sensor.bedroom_lux' },
+      SAMPLE_STUDIO_DIORAMA.rooms[2]!,
+    ],
+    SAMPLE_STUDIO_DIORAMA.bindings,
+    {
+      'sensor.living_light': { entity_id: 'sensor.living_light', state: '强', attributes: {} },
+      'sensor.bedroom_lux': {
+        entity_id: 'sensor.bedroom_lux',
+        state: '6',
+        attributes: { unit_of_measurement: 'lx' },
+      },
+    },
+  );
+  assert.deepEqual(
+    withIlluminance.map((g) => [g.roomId, g.illuminanceLabel ?? null]),
+    [
+      ['lounge', '光照强'],
+      ['sleep', '6 lx'],
+      ['study', null],
+    ],
+  );
 });

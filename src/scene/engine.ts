@@ -67,8 +67,10 @@ import {
   type SafeAreaInsets,
 } from './framing.ts';
 import {
+  computeEffectiveRoomDaylightFactor,
   computeSunLighting,
   kelvinToHex,
+  parseRoomIlluminance,
   type SunLightingPlan,
   type SunOverride,
 } from './lighting.ts';
@@ -158,6 +160,12 @@ interface EmissiveMaterialRef {
   isScreenLike: boolean;
 }
 
+interface RoomShadedMaterialRef {
+  material: THREE.MeshStandardMaterial;
+  baseColor: THREE.Color;
+  baseEnvMapIntensity: number;
+}
+
 interface RoomRig {
   config: RoomConfig;
   box: THREE.Box3;
@@ -165,6 +173,11 @@ interface RoomRig {
   radius: number;
   width: number;
   depth: number;
+  currentDaylightFactor: number;
+  targetDaylightFactor: number;
+  shadedMaterials: RoomShadedMaterialRef[];
+  floorShadeMesh: THREE.Mesh | null;
+  floorShadeMaterial: THREE.MeshBasicMaterial | null;
 }
 
 interface BoundNodeRig {
@@ -778,6 +791,9 @@ export class HakoniwaSceneEngine {
   private backdropCanvas: HTMLCanvasElement | null = null;
   private backdropTexture: THREE.CanvasTexture | null = null;
   private lastBackdropKey = '';
+  private roomShadeTexture: THREE.CanvasTexture | null = null;
+  private focusedDaylightScaleCurrent = 1;
+  private focusedDaylightScaleTarget = 1;
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private readonly tmpLosNdc = new THREE.Vector2();
@@ -1310,6 +1326,7 @@ export class HakoniwaSceneEngine {
     const { boundNodeIds, missingBindingObjects } = this.setupDeviceBindings(gltf.scene, config.bindings);
     const { exhibitNodeIds, missingExhibitObjects } = this.setupExhibits(gltf.scene, config.exhibits);
     this.setupBillboardSprites(gltf.scene);
+    this.setupRoomIlluminanceRigs(gltf.scene, root);
 
     this.pickableMeshes = [];
     gltf.scene.traverse((obj) => {
@@ -1411,11 +1428,186 @@ export class HakoniwaSceneEngine {
         radius,
         width,
         depth,
+        currentDaylightFactor: 1,
+        targetDaylightFactor: 1,
+        shadedMaterials: [],
+        floorShadeMesh: null,
+        floorShadeMaterial: null,
       });
       roomIds.push(room.id);
     }
 
     return { roomIds, missingRoomObjects };
+  }
+
+  private createRoomShadeTexture(): THREE.CanvasTexture | null {
+    if (this.roomShadeTexture) return this.roomShadeTexture;
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.save();
+    ctx.filter = 'blur(6px)';
+    ctx.fillStyle = '#181a22';
+    ctx.fillRect(8, 8, 112, 112);
+    ctx.restore();
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.roomShadeTexture = tex;
+    return tex;
+  }
+
+  private setupRoomIlluminanceRigs(sceneRoot: THREE.Object3D, modelRoot: THREE.Group): void {
+    const illuminanceRooms = Array.from(this.roomRigs.values()).filter((r) =>
+      Boolean(r.config.illuminance_entity),
+    );
+    if (illuminanceRooms.length === 0) return;
+
+    const protectedMaterials = new Set<THREE.Material>();
+    for (const rig of this.boundRigs.values()) {
+      for (const em of rig.emissives) protectedMaterials.add(em.material);
+      for (const em of rig.indicatorEmissives) protectedMaterials.add(em.material);
+    }
+
+    const shadeTex = this.createRoomShadeTexture();
+    const tmpCenter = new THREE.Vector3();
+    for (const roomRig of illuminanceRooms) {
+      roomRig.box.getCenter(tmpCenter);
+      const planeW = Math.max(0.4, roomRig.width - 0.08);
+      const planeD = Math.max(0.4, roomRig.depth - 0.08);
+      const geo = new THREE.PlaneGeometry(planeW, planeD);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: shadeTex ? 0xffffff : 0x181a22,
+        map: shadeTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(tmpCenter.x, Math.max(0.004, roomRig.box.min.y + 0.004), tmpCenter.z);
+      mesh.renderOrder = 1;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.visible = false;
+      mesh.userData.hakoniwaInternal = true;
+      mesh.raycast = () => {};
+      modelRoot.add(mesh);
+      this.disposableGeometries.add(geo);
+      this.disposableMaterials.add(mat);
+      roomRig.floorShadeMesh = mesh;
+      roomRig.floorShadeMaterial = mat;
+    }
+
+    const claimedMaterials = new Set<THREE.Material>();
+    const meshBox = new THREE.Box3();
+    const meshSize = new THREE.Vector3();
+    const meshCenter = new THREE.Vector3();
+    const SKIP_SHADE_RE =
+      /(?:wall|floor|plinth|bounds|poster|scroll|sprite|led|screen|indicator|glow|bulb|shade|emitter)/i;
+
+    sceneRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.userData.hakoniwaInternal) return;
+      if (isCutawayWallNode(obj) || SKIP_SHADE_RE.test(obj.name)) return;
+      if (this.findAncestorWall(obj) !== null) return;
+
+      meshBox.setFromObject(obj);
+      if (meshBox.isEmpty()) return;
+      meshBox.getCenter(meshCenter);
+      meshBox.getSize(meshSize);
+
+      let targetRoom: RoomRig | null = null;
+      for (const roomRig of illuminanceRooms) {
+        if (
+          meshCenter.x >= roomRig.box.min.x &&
+          meshCenter.x <= roomRig.box.max.x &&
+          meshCenter.z >= roomRig.box.min.z &&
+          meshCenter.z <= roomRig.box.max.z &&
+          meshSize.x <= roomRig.width + 0.25 &&
+          meshSize.z <= roomRig.depth + 0.25
+        ) {
+          targetRoom = roomRig;
+          break;
+        }
+      }
+      if (!targetRoom) return;
+
+      const assignMaterial = (mat: THREE.Material): THREE.Material => {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) return mat;
+        if (protectedMaterials.has(mat) || (mat.emissiveIntensity > 0 && mat.emissive.getHex() !== 0)) {
+          return mat;
+        }
+        let targetMat = mat;
+        if (claimedMaterials.has(mat) || !this.disposableMaterials.has(mat)) {
+          targetMat = mat.clone();
+          this.disposableMaterials.add(targetMat);
+        }
+        claimedMaterials.add(targetMat);
+        targetRoom.shadedMaterials.push({
+          material: targetMat,
+          baseColor: targetMat.color.clone(),
+          baseEnvMapIntensity: targetMat.envMapIntensity,
+        });
+        return targetMat;
+      };
+
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map(assignMaterial);
+      } else if (obj.material) {
+        obj.material = assignMaterial(obj.material);
+      }
+    });
+  }
+
+  private applyRoomDaylightVisual(roomRig: RoomRig): void {
+    const f = roomRig.currentDaylightFactor;
+    const albedoScale = THREE.MathUtils.lerp(0.62, 1.0, f);
+    const envScale = THREE.MathUtils.lerp(0.32, 1.0, f);
+    for (const ref of roomRig.shadedMaterials) {
+      ref.material.color.copy(ref.baseColor).multiplyScalar(albedoScale);
+      ref.material.envMapIntensity = ref.baseEnvMapIntensity * envScale;
+    }
+    if (roomRig.floorShadeMesh && roomRig.floorShadeMaterial) {
+      const opacity = Math.max(0, 1 - f) * 0.34;
+      roomRig.floorShadeMaterial.opacity = opacity;
+      roomRig.floorShadeMesh.visible = opacity >= 0.005;
+    }
+  }
+
+  private refreshRoomIlluminanceTargets(): void {
+    const sunElev = this.lastLightingPlan.elevationDeg;
+    for (const roomRig of this.roomRigs.values()) {
+      const entityId = roomRig.config.illuminance_entity;
+      if (!entityId) {
+        roomRig.targetDaylightFactor = 1;
+        continue;
+      }
+      const reading = parseRoomIlluminance(this.latestStates[entityId]);
+      roomRig.targetDaylightFactor = computeEffectiveRoomDaylightFactor(reading, sunElev);
+    }
+
+    const activeRoom = this.activeRoomId ? this.roomRigs.get(this.activeRoomId) : undefined;
+    if (activeRoom && activeRoom.config.illuminance_entity) {
+      this.focusedDaylightScaleTarget = THREE.MathUtils.lerp(0.68, 1.0, activeRoom.targetDaylightFactor);
+    } else {
+      this.focusedDaylightScaleTarget = 1;
+    }
+  }
+
+  private applyFocusedDaylightScale(): void {
+    const plan = this.lastLightingPlan;
+    const is2D = this.viewMode === '2d';
+    const scale = this.focusedDaylightScaleCurrent;
+    this.scene.environmentIntensity = plan.envIntensity * scale;
+    this.sunLight.intensity = (is2D ? plan.sunIntensity * 0.45 : plan.sunIntensity) * scale;
+    this.fillLight.intensity = (is2D ? plan.fillIntensity * 0.8 : plan.fillIntensity) * scale;
+    this.hemiLight.intensity = (is2D ? plan.hemiIntensity * 1.15 : plan.hemiIntensity) * scale;
   }
 
   private configureSunShadowFrustum(extent: number): void {
@@ -1954,10 +2146,17 @@ export class HakoniwaSceneEngine {
             ? new THREE.Color(kelvinToHex(state.colorTempKelvin))
             : null;
 
+      const roomRig = rig.binding.room ? this.roomRigs.get(rig.binding.room) : undefined;
+      const roomBoost =
+        roomRig && roomRig.config.illuminance_entity
+          ? THREE.MathUtils.lerp(1.42, 1.0, roomRig.targetDaylightFactor)
+          : 1.0;
+      const effectiveBoost = Math.min(1.95, this.lastLightingPlan.indoorLightBoost * roomBoost);
+
       for (const lightRef of rig.lights) {
         lightRef.light.color.copy(resolvedColor ?? lightRef.baseColor);
         lightRef.targetIntensity = state.on
-          ? lightRef.baseIntensity * lightFactor * this.lastLightingPlan.indoorLightBoost
+          ? lightRef.baseIntensity * lightFactor * effectiveBoost
           : 0;
       }
 
@@ -2614,6 +2813,7 @@ export class HakoniwaSceneEngine {
     this.hasCustom3DCamera = false;
     this.hasCustom2DCamera = false;
     this.applyHoverHighlight(null);
+    this.refreshRoomIlluminanceTargets();
     this.callbacks.onRoomChange?.(roomId);
     this.callbacks.onFocusTarget?.(null);
 
@@ -2626,6 +2826,7 @@ export class HakoniwaSceneEngine {
     if (!shouldAnimate) {
       this.activeControls.update(0);
       this.updateCutaways(0, true);
+      this.updateSmoothDeviceVisuals(0, true);
       this.invalidateShadows();
       this.renderFrame();
     } else {
@@ -2712,6 +2913,7 @@ export class HakoniwaSceneEngine {
     }
     this.activeRoomId = null;
     this.focusedTargetId = null;
+    this.refreshRoomIlluminanceTargets();
     this.callbacks.onRoomChange?.(null);
     this.callbacks.onFocusTarget?.(null);
     this.lastOrbitPreset = { azimuthDeg, polarDeg, distanceScale };
@@ -2729,6 +2931,7 @@ export class HakoniwaSceneEngine {
     if (!shouldAnimate) {
       this.perspControls.update(0);
       this.updateCutaways(0, true);
+      this.updateSmoothDeviceVisuals(0, true);
       this.invalidateShadows();
       this.renderFrame();
     } else {
@@ -2886,6 +3089,7 @@ export class HakoniwaSceneEngine {
     const northAngle = this.dioramaConfig?.north_angle ?? 0;
     const plan = computeSunLighting(sunEntity, northAngle, this.themeMode, this.sunOverride);
     this.lastLightingPlan = plan;
+    this.refreshRoomIlluminanceTargets();
     this.applyLightingPlan(plan);
   }
 
@@ -2983,7 +3187,7 @@ export class HakoniwaSceneEngine {
 
     this.hemiLight.color.setHex(plan.hemiSkyColor);
     this.hemiLight.groundColor.setHex(plan.hemiGroundColor);
-    this.hemiLight.intensity = is2D ? plan.hemiIntensity * 1.15 : plan.hemiIntensity;
+    this.applyFocusedDaylightScale();
 
     this.plinthShadowPlane.visible = !is2D;
     const shadowMat = this.plinthShadowPlane.material as THREE.MeshBasicMaterial;
@@ -3187,6 +3391,49 @@ export class HakoniwaSceneEngine {
         }
       }
     }
+    for (const roomRig of this.roomRigs.values()) {
+      if (!roomRig.config.illuminance_entity) continue;
+      if (Math.abs(roomRig.currentDaylightFactor - roomRig.targetDaylightFactor) > 0.002) {
+        changed = true;
+        if (immediate) {
+          roomRig.currentDaylightFactor = roomRig.targetDaylightFactor;
+        } else {
+          roomRig.currentDaylightFactor = stepWallOpenness(
+            roomRig.currentDaylightFactor,
+            roomRig.targetDaylightFactor,
+            dtSec,
+            0.22,
+          );
+          if (Math.abs(roomRig.currentDaylightFactor - roomRig.targetDaylightFactor) > 0.002) {
+            transientAnimating = true;
+          } else {
+            roomRig.currentDaylightFactor = roomRig.targetDaylightFactor;
+          }
+        }
+        this.applyRoomDaylightVisual(roomRig);
+      }
+    }
+
+    if (Math.abs(this.focusedDaylightScaleCurrent - this.focusedDaylightScaleTarget) > 0.002) {
+      changed = true;
+      if (immediate) {
+        this.focusedDaylightScaleCurrent = this.focusedDaylightScaleTarget;
+      } else {
+        this.focusedDaylightScaleCurrent = stepWallOpenness(
+          this.focusedDaylightScaleCurrent,
+          this.focusedDaylightScaleTarget,
+          dtSec,
+          0.22,
+        );
+        if (Math.abs(this.focusedDaylightScaleCurrent - this.focusedDaylightScaleTarget) > 0.002) {
+          transientAnimating = true;
+        } else {
+          this.focusedDaylightScaleCurrent = this.focusedDaylightScaleTarget;
+        }
+      }
+      this.applyFocusedDaylightScale();
+    }
+
     return { transientAnimating, ambientAnimating, changed };
   }
 
@@ -4025,6 +4272,8 @@ export class HakoniwaSceneEngine {
     }
     this.cutawayWalls = [];
     this.roomRigs.clear();
+    this.focusedDaylightScaleCurrent = 1;
+    this.focusedDaylightScaleTarget = 1;
     this.activeRoomId = null;
     this.preFocusRoomId = null;
     this.focusedTargetId = null;
@@ -4109,6 +4358,8 @@ export class HakoniwaSceneEngine {
     (this.plinthShadowPlane.material as THREE.Material).dispose();
     this.plinthShadowTexture?.dispose();
     this.plinthShadowTexture = null;
+    this.roomShadeTexture?.dispose();
+    this.roomShadeTexture = null;
     this.backdropTexture?.dispose();
     this.backdropTexture = null;
     this.backdropCanvas = null;

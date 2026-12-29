@@ -135,6 +135,15 @@
                 "type": "number",
                 "minimum": 1,
                 "maximum": 6
+              },
+              "illuminance_entity": {
+                "description": "Optional illuminance sensor entity (continuous lx or enum/binary light level) modulating this Room’s daytime natural light.",
+                "examples": [
+                  "sensor.bedroom_illuminance",
+                  "sensor.living_light_level"
+                ],
+                "type": "string",
+                "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
               }
             },
             "required": [

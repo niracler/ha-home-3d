@@ -55,6 +55,7 @@ test('parseCardConfig separates host metadata from nested Diorama config', () =>
           name: '卧室',
           object: 'Room_Bedroom',
           azimuth: 40,
+          illuminance_entity: 'sensor.bedroom_illuminance',
         },
         {
           id: 'study',

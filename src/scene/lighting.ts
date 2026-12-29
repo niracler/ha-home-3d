@@ -1,7 +1,84 @@
 import type { EntityStateSnapshot } from '../state/entity-state.ts';
-import { parseNumericValue } from '../state/entity-state.ts';
+import { isEntityAvailable, parseNumericValue } from '../state/entity-state.ts';
 
 export type DaylightPhase = 'day' | 'golden' | 'twilight' | 'night';
+
+export interface RoomIlluminanceReading {
+  /** Normalized daytime natural-light factor in [0.20, 1.0]. */
+  factor: number;
+  /** Numeric illuminance value in lux when reported by a continuous sensor, otherwise null. */
+  lux: number | null;
+  /** Concise human-readable label displayed alongside the room header in the Status Drawer. */
+  label: string;
+}
+
+const ILLUMINANCE_BRIGHT_RE = /^(?:强|亮|明亮|充足|bright|high|strong|light|on|true)$/i;
+const ILLUMINANCE_MEDIUM_RE = /^(?:中|适中|一般|medium|normal|moderate)$/i;
+const ILLUMINANCE_WEAK_RE = /^(?:弱|暗|微弱|昏暗|weak|low|dim|dark|off|false)$/i;
+const INDOOR_FULL_LUX = 250;
+const MIN_ROOM_DAYLIGHT_FACTOR = 0.2;
+
+/**
+ * Parses a continuous (`lx`) or enum/binary (`强`/`弱`, `bright`/`dim`, etc.) illuminance entity
+ * into a perceptual daytime availability factor in `[0.20, 1.0]`.
+ */
+export function parseRoomIlluminance(
+  entity: EntityStateSnapshot | undefined,
+): RoomIlluminanceReading | null {
+  if (!isEntityAvailable(entity) || !entity) return null;
+
+  const numeric = parseNumericValue(entity.state);
+  if (numeric !== null && numeric >= 0) {
+    const normalized = Math.max(
+      0,
+      Math.min(1, Math.log10(numeric + 1) / Math.log10(INDOOR_FULL_LUX + 1)),
+    );
+    const factor = MIN_ROOM_DAYLIGHT_FACTOR + (1 - MIN_ROOM_DAYLIGHT_FACTOR) * Math.pow(normalized, 1.2);
+    const rawUnit = entity.attributes?.unit_of_measurement;
+    const unit = typeof rawUnit === 'string' && rawUnit.trim().length > 0 ? rawUnit.trim() : 'lx';
+    const numText =
+      numeric >= 10 || Number.isInteger(numeric) ? String(Math.round(numeric)) : numeric.toFixed(1);
+    return {
+      factor,
+      lux: numeric,
+      label: `${numText} ${unit}`,
+    };
+  }
+
+  const stateText = entity.state.trim();
+  if (ILLUMINANCE_BRIGHT_RE.test(stateText)) {
+    return { factor: 1.0, lux: null, label: '光照强' };
+  }
+  if (ILLUMINANCE_MEDIUM_RE.test(stateText)) {
+    return { factor: 0.72, lux: null, label: '光照适中' };
+  }
+  if (ILLUMINANCE_WEAK_RE.test(stateText)) {
+    return { factor: 0.42, lux: null, label: '光照弱' };
+  }
+  return null;
+}
+
+/**
+ * Smooth daylight weight in `[0, 1]` derived from solar elevation: `0` at night (`<= -4°`),
+ * ramping smoothly to `1` by daytime (`>= 12°`) so indoor lamps at night never falsely brighten daylight.
+ */
+export function computeDaylightModulationWeight(sunElevationDeg: number): number {
+  const t = Math.max(0, Math.min(1, (sunElevationDeg + 4) / 16));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Combines a room's real-time illuminance reading with solar elevation into a safe downward-only
+ * daylight multiplier (`[0.20, 1.0]`). Never brightens above `1.0` and cleanly releases to `1.0` at night.
+ */
+export function computeEffectiveRoomDaylightFactor(
+  reading: RoomIlluminanceReading | null,
+  sunElevationDeg: number,
+): number {
+  if (!reading) return 1.0;
+  const weight = computeDaylightModulationWeight(sunElevationDeg);
+  return lerp(1.0, Math.max(MIN_ROOM_DAYLIGHT_FACTOR, Math.min(1.0, reading.factor)), weight);
+}
 
 export interface SunOverride {
   /** Solar elevation angle in degrees (-90..90). */
