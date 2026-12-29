@@ -9,7 +9,6 @@ import {
   wrapDoorKnockPivot,
 } from '../src/scene/engine.ts';
 import {
-  TapDisambiguator,
   beginPointerGesture,
   cancelPointerGesture,
   consumePointerGestureLongPress,
@@ -67,68 +66,40 @@ test('P0 regression: round-trip drags (0->60->0, 0->60->5, 0->60->7), cross-targ
   assert.equal(finishPointerGesture(longPressed, 100, 100, 'shark').isTap, false);
 });
 
-test('P1 regression: 259 / 260 / 261 ms single vs double-tap boundary never triggers both toggle and zoom', () => {
-  function runBoundary(elapsedMs: number, timerFiresFirst: boolean) {
-    const singleTaps: Array<string | null> = [];
-    const doubleTaps: Array<string | null> = [];
-    let nextTimerId = 1;
-    const timers = new Map<number, () => void>();
+test('consumer gesture regression: rapid consecutive Marisa taps cycle quotes cleanly without triple-tap laser beams', () => {
+  const scene = new THREE.Scene();
+  const manager = new InteractionEffectManager(scene);
+  const fumo = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.31, 0.2), new THREE.MeshStandardMaterial());
+  fumo.position.set(2.89, 1.42, 5.38);
+  scene.add(fumo);
 
-    const recognizer = new TapDisambiguator({
-      onSingleTap: (id) => singleTaps.push(id),
-      onDoubleTap: (id) => doubleTaps.push(id),
-      setTimer: (fn) => {
-        const id = nextTimerId++;
-        timers.set(id, fn);
-        return id;
-      },
-      clearTimer: (id) => {
-        timers.delete(id);
-      },
+  const quotes = ['第一句', '第二句', '第三句'];
+  const seenQuotes: Array<string | null> = [];
+  for (let i = 0; i < 4; i++) {
+    const res = manager.trigger({
+      id: 'ex_marisa',
+      target: fumo,
+      effect: 'marisa',
+      dioramaCenter: new THREE.Vector3(0, 0.75, 0),
+      reducedMotion: false,
+      quotes,
     });
-
-    recognizer.handleTap({ x: 100, y: 100, timeMs: 1000, targetId: 'lamp' }, { shouldDelaySingleTap: true });
-
-    if (timerFiresFirst) {
-      for (const [id, fn] of [...timers.entries()]) {
-        timers.delete(id);
-        fn();
-      }
-    }
-
-    recognizer.handleTap(
-      { x: 101, y: 100, timeMs: 1000 + elapsedMs, targetId: 'lamp' },
-      { shouldDelaySingleTap: true },
-    );
-
-    // Flush any remaining pending single tap
-    for (const [id, fn] of [...timers.entries()]) {
-      timers.delete(id);
-      fn();
-    }
-
-    return { singleTaps, doubleTaps };
+    assert.equal(res.secretTriggered, false, 'rapid taps must not trigger triple-tap secret burst');
+    seenQuotes.push(res.bubbleText);
   }
+  assert.deepEqual(seenQuotes, ['第一句', '第二句', '第三句', '第一句']);
 
-  // 259 ms pointer before timer: double-tap ONLY, zero power toggle
-  const at259 = runBoundary(259, false);
-  assert.deepEqual(at259.singleTaps, []);
-  assert.deepEqual(at259.doubleTaps, ['lamp']);
+  let cylinderCount = 0;
+  manager.root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.CylinderGeometry) {
+      cylinderCount += 1;
+    }
+  });
+  assert.equal(cylinderCount, 0, 'Marisa interaction must not spawn wall-piercing rainbow laser cylinders');
 
-  // 260 ms pointer before timer: double-tap ONLY, zero power toggle
-  const at260PtrFirst = runBoundary(260, false);
-  assert.deepEqual(at260PtrFirst.singleTaps, []);
-  assert.deepEqual(at260PtrFirst.doubleTaps, ['lamp']);
-
-  // 260 ms timer fires before pointer: single-tap commits and clears lastTapRecord, so NO double-tap zoom
-  const at260TimerFirst = runBoundary(260, true);
-  assert.deepEqual(at260TimerFirst.doubleTaps, []);
-  assert.equal(at260TimerFirst.singleTaps.length, 2);
-
-  // 261 ms pointer before timer: exceeds double-tap window, flushes tap 1 + schedules tap 2, NO zoom
-  const at261 = runBoundary(261, false);
-  assert.deepEqual(at261.doubleTaps, []);
-  assert.deepEqual(at261.singleTaps, ['lamp', 'lamp']);
+  manager.dispose();
+  fumo.geometry.dispose();
+  (fumo.material as THREE.Material).dispose();
 });
 
 test('P1 regression: three-mesh-bvh accelerated raycast respects solid wall occlusion vs cutaway exposure', () => {

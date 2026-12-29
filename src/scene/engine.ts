@@ -28,18 +28,15 @@ import {
 } from './cutaway-math.ts';
 import {
   POINTER_DRAG_THRESHOLD_PX,
-  TapDisambiguator,
   beginPointerGesture,
   cancelPointerGesture,
   consumePointerGestureLongPress,
   declutterMarkerPositions,
   finishPointerGesture,
   resolveClosestMarkerHit,
-  shouldDelaySingleTapForDisambiguation,
   updatePointerGestureMove,
   type PointerGestureState,
   type ScreenMarkerPoint,
-  type TapRecord,
 } from './gestures.ts';
 import {
   InteractionEffectManager,
@@ -59,10 +56,12 @@ import {
 } from './effects.ts';
 import {
   DEFAULT_SAFE_AREA_INSETS,
+  computeCameraTargetBoundary,
   computeOrbitCameraBasis,
   computeRevealOverlayOffsetDelta,
   computeSafeAreaFitParams,
   computeSafeAreaFocalOffset,
+  computeSmartFocusAzimuth,
   projectBoxOntoCameraBasis,
   type SafeAreaInsets,
 } from './framing.ts';
@@ -135,6 +134,7 @@ export interface SceneEngineOptions {
 interface CutawayWallRig {
   descriptor: CutawayWallDescriptor;
   root: THREE.Object3D;
+  box: THREE.Box3;
   clipPlane: THREE.Plane;
   capPlaneMesh: THREE.Mesh;
   stencilMeshes: THREE.Mesh[];
@@ -883,7 +883,6 @@ export class HakoniwaSceneEngine {
   private webkitPinchActive = false;
   private lastWebkitGestureScale = 1;
   private longPressTimer: number | null = null;
-  private readonly tapDisambiguator: TapDisambiguator;
   private lastHoverPickMs = 0;
   private effectClockSec = 0;
 
@@ -943,21 +942,6 @@ export class HakoniwaSceneEngine {
     this.interactionManager = new InteractionEffectManager(this.scene, () => this.requestRender());
     this.hoverFrame = createSelectionFrameRig(this.scene, 0xd97548, false);
     this.inspectedFrame = createSelectionFrameRig(this.scene, 0xe8894a, true);
-    this.tapDisambiguator = new TapDisambiguator({
-      onSingleTap: (targetId) => {
-        if (!this.disposed) {
-          this.executeSingleTapTarget(targetId);
-        }
-      },
-      onDoubleTap: (targetId) => {
-        if (this.disposed) return;
-        if (targetId) {
-          this.focusObject(targetId, true);
-        } else {
-          this.resetView(true);
-        }
-      },
-    });
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
@@ -1004,17 +988,17 @@ export class HakoniwaSceneEngine {
     this.orthoCamera = new THREE.OrthographicCamera(-3.5, 3.5, 3.5, -3.5, 0.1, 80);
 
     this.perspControls = new CameraControls(this.perspCamera, this.renderer.domElement);
-    this.perspControls.dollyToCursor = true;
+    this.perspControls.dollyToCursor = false;
     this.perspControls.smoothTime = 0.14;
     this.perspControls.draggingSmoothTime = 0.06;
-    this.perspControls.minPolarAngle = 0.08;
-    this.perspControls.maxPolarAngle = Math.PI / 2 - 0.08;
-    this.perspControls.minDistance = 1.2;
-    this.perspControls.maxDistance = 28;
+    this.perspControls.minPolarAngle = THREE.MathUtils.degToRad(8);
+    this.perspControls.maxPolarAngle = THREE.MathUtils.degToRad(74);
+    this.perspControls.minDistance = 1.1;
+    this.perspControls.maxDistance = 18;
     this.perspControls.minZoom = 1;
     this.perspControls.maxZoom = 1;
     this.perspControls.dollySpeed = 0.72;
-    this.perspControls.truckSpeed = 1.6;
+    this.perspControls.truckSpeed = 1.4;
     this.perspControls.boundaryEnclosesCamera = false;
     this.perspControls.boundaryFriction = 0;
     this.perspControls.restThreshold = 0.01;
@@ -1027,10 +1011,10 @@ export class HakoniwaSceneEngine {
     this.perspControls.touches.three = CameraControls.ACTION.TOUCH_TRUCK;
 
     this.orthoControls = new CameraControls(this.orthoCamera, this.renderer.domElement);
-    this.orthoControls.dollyToCursor = true;
+    this.orthoControls.dollyToCursor = false;
     this.orthoControls.smoothTime = 0.12;
     this.orthoControls.draggingSmoothTime = 0.05;
-    this.orthoControls.minZoom = 0.5;
+    this.orthoControls.minZoom = 0.75;
     this.orthoControls.maxZoom = 4.0;
     this.orthoControls.truckSpeed = 1.0;
     this.orthoControls.boundaryEnclosesCamera = false;
@@ -1282,6 +1266,11 @@ export class HakoniwaSceneEngine {
       width: Math.max(1.0, size.x),
       depth: Math.max(1.0, size.z),
     };
+    const targetBoundary = computeCameraTargetBoundary(bounds, 0.2);
+    this.perspControls.setBoundary(targetBoundary);
+    this.orthoControls.setBoundary(targetBoundary);
+    this.perspControls.minDistance = Math.max(1.0, Math.min(1.4, this.dioramaRadius * 0.25));
+    this.perspControls.maxDistance = Math.max(12, this.dioramaRadius * 4.2);
 
     const meshBox = new THREE.Box3();
     const meshSize = new THREE.Vector3();
@@ -1800,6 +1789,7 @@ export class HakoniwaSceneEngine {
           cutawayHeight: DEFAULT_CUTAWAY_HEIGHT,
         },
         root: wallRoot,
+        box: box.clone(),
         clipPlane,
         capPlaneMesh,
         stencilMeshes,
@@ -2600,19 +2590,32 @@ export class HakoniwaSceneEngine {
       void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     } else {
       this.perspControls.getPosition(this.tmpCamPos, false);
-      let az = Math.atan2(this.tmpCamPos.x - center.x, this.tmpCamPos.z - center.z);
-      if (!Number.isFinite(az)) {
-        az = THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg);
+      const targetRoomId = bindingRig ? bindingRig.binding.room : exhibitRig?.exhibit.room;
+      const targetRoomRig = targetRoomId ? this.roomRigs.get(targetRoomId) ?? null : null;
+      const interiorAnchor = targetRoomRig?.center ?? this.dioramaCenter;
+      const nearbyWallOutwardNormals: Array<{ x: number; z: number }> = [];
+      for (const wall of this.cutawayWalls) {
+        if (wall.box.distanceToPoint(center) <= 1.25) {
+          nearbyWallOutwardNormals.push(wall.descriptor.outwardNormal);
+        }
       }
-      const pol = THREE.MathUtils.degToRad(44);
+      const az = computeSmartFocusAzimuth({
+        targetPos: { x: center.x, z: center.z },
+        currentCamPos: { x: this.tmpCamPos.x, z: this.tmpCamPos.z },
+        interiorAnchor: { x: interiorAnchor.x, z: interiorAnchor.z },
+        fallbackAzimuthRad: THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg),
+        nearbyWallOutwardNormals,
+      });
+      const isElevatedSmallTarget = center.y >= 1.1 && Math.max(size.x, size.z) < 0.8;
+      const pol = THREE.MathUtils.degToRad(isElevatedSmallTarget ? 58 : 44);
       const basis = computeOrbitCameraBasis(az, pol);
       const extents = projectBoxOntoCameraBasis(box, basis);
       const fit = computeSafeAreaFitParams(extents, insets, w, h, 0.72, 0.48);
       const dist = Math.max(
-        1.85,
+        Math.max(1.55, this.perspControls.minDistance + 0.15),
         this.perspControls.getDistanceToFitBox(fit.fitWidth, fit.fitHeight, fit.fitDepth, false),
       );
-      this.perspControls.maxDistance = Math.max(this.perspControls.maxDistance, dist * 2.2);
+      this.perspControls.maxDistance = Math.max(this.perspControls.maxDistance, dist * 1.8);
       const requiredFar = Math.max(120, dist * 4);
       if (this.perspCamera.far < requiredFar) {
         this.perspCamera.far = requiredFar;
@@ -4179,44 +4182,21 @@ export class HakoniwaSceneEngine {
         if (rig && (this.callbacks.onInspectBinding || this.callbacks.onLongPressBinding)) {
           consumePointerGestureLongPress(gesture);
           this.setPressedFeedback(null);
-          this.tapDisambiguator.reset();
           this.invokeInspectBinding(immediateTarget, rig.lastState);
         } else if (this.exhibitRigs.has(immediateTarget)) {
           consumePointerGestureLongPress(gesture);
           this.setPressedFeedback(null);
-          this.tapDisambiguator.reset();
         }
       }, LONG_PRESS_MS);
     }
   };
 
   /**
-   * Routes a pointer tap from an overlaid DOM marker through the exact same double-tap /
-   * single-tap disambiguation state machine as a direct 3D canvas tap.
+   * Routes a pointer tap from an overlaid DOM marker straight into the 0ms single-tap handler.
    */
-  handlePointerTapOnTarget(targetId: string, clientX: number, clientY: number): void {
+  handlePointerTapOnTarget(targetId: string, _clientX?: number, _clientY?: number): void {
     if (this.disposed) return;
-    this.processPointerTap(targetId, clientX, clientY);
-  }
-
-  private processPointerTap(targetId: string | null, clientX: number, clientY: number): void {
-    const nowTap: TapRecord = {
-      x: clientX,
-      y: clientY,
-      timeMs: performance.now(),
-      targetId,
-    };
-
-    const isFocusedMarisaStreak =
-      targetId !== null &&
-      this.focusedTargetId === targetId &&
-      this.exhibitRigs.get(targetId)?.exhibit.interaction === 'marisa';
-
-    const bindingRig = targetId ? this.boundRigs.get(targetId) ?? null : null;
-    this.tapDisambiguator.handleTap(nowTap, {
-      shouldDelaySingleTap: shouldDelaySingleTapForDisambiguation(bindingRig?.binding ?? null, this.readOnly),
-      bypassDoubleTap: isFocusedMarisaStreak,
-    });
+    this.executeSingleTapTarget(targetId);
   }
 
   private onPointerUp = (ev: PointerEvent): void => {
@@ -4236,7 +4216,7 @@ export class HakoniwaSceneEngine {
     const result = finishPointerGesture(gesture, ev.clientX, ev.clientY, upTarget);
     if (!result.isTap) return;
 
-    this.processPointerTap(result.targetId, ev.clientX, ev.clientY);
+    this.executeSingleTapTarget(result.targetId);
   };
 
   private onPointerCancel = (ev: PointerEvent): void => {
@@ -4287,7 +4267,6 @@ export class HakoniwaSceneEngine {
     if (!rig) return;
     this.setPressedFeedback(null);
     this.applyHoverHighlight(null);
-    this.tapDisambiguator.reset();
     this.invokeInspectBinding(hitTargetId, rig.lastState);
   };
 
@@ -4303,7 +4282,8 @@ export class HakoniwaSceneEngine {
     this.activeEmbeddedActions.clear();
     this.prevInteractionsActive = false;
     this.markersDirty = true;
-    this.tapDisambiguator.reset();
+    this.perspControls.setBoundary();
+    this.orthoControls.setBoundary();
     this.activePointerGesture = null;
     this.pressedTargetId = null;
     this.inspectedTargetId = null;
@@ -4363,7 +4343,6 @@ export class HakoniwaSceneEngine {
     this.disposed = true;
     this.pauseRenderLoop();
     this.clearLongPress();
-    this.tapDisambiguator.reset();
     this.activePointerGesture = null;
     if (this.dprRestoreTimer !== null) {
       window.clearTimeout(this.dprRestoreTimer);

@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
+  computeCameraTargetBoundary,
   computeOrbitCameraBasis,
   computeRevealOverlayOffsetDelta,
   computeSafeAreaFitParams,
   computeSafeAreaFocalOffset,
+  computeSmartFocusAzimuth,
   projectBoxOntoCameraBasis,
   type SafeAreaInsets,
 } from '../src/scene/framing.ts';
@@ -134,6 +136,46 @@ test('computeRevealOverlayOffsetDelta nudges targets covered by desktop right ca
 
   const alreadyClear = computeRevealOverlayOffsetDelta(220, 260, desktopInsets, 900, 700, 4.0);
   assert.equal(alreadyClear, null);
+});
+
+test('computeCameraTargetBoundary encloses diorama footprint and y=0 for bounded 3D/2D panning', () => {
+  const box = new THREE.Box3(new THREE.Vector3(-3, 0.02, -2.5), new THREE.Vector3(3, 2.6, 2.5));
+  const boundary = computeCameraTargetBoundary(box, 0.2);
+  assert.equal(boundary.min.x, -3.2);
+  assert.equal(boundary.max.x, 3.2);
+  assert.equal(boundary.min.y, 0);
+  assert.equal(boundary.max.y, 2.6);
+  assert.equal(boundary.min.z, -2.7);
+  assert.equal(boundary.max.z, 2.7);
+
+  // Far-away target clamps cleanly inside the apartment bounds instead of drifting into empty air
+  const clamped = boundary.clampPoint(new THREE.Vector3(40, 0, -30), new THREE.Vector3());
+  assert.equal(clamped.x, 3.2);
+  assert.equal(clamped.z, -2.7);
+});
+
+test('computeSmartFocusAzimuth pivots inside the room when camera stands behind a nearby exterior wall', () => {
+  // Target sits against the south wall (z=+2.6, room interior at z=0), camera currently south (+Z)
+  const pivotedAz = computeSmartFocusAzimuth({
+    targetPos: { x: 0.4, z: 2.6 },
+    currentCamPos: { x: 0.4, z: 8.0 },
+    interiorAnchor: { x: 0.4, z: 0.0 },
+    fallbackAzimuthRad: 0,
+    nearbyWallOutwardNormals: [{ x: 0, z: 1 }],
+  });
+  // Camera must swing around to face from the room interior (-Z, azimuth ≈ ±PI) instead of south (0)
+  assert.ok(Math.abs(Math.cos(pivotedAz) + 1) < 1e-4, `expected interior -Z azimuth, got ${pivotedAz}`);
+
+  // When camera is already on the interior side (-Z) facing the target, preserve current azimuth
+  const keptAz = computeSmartFocusAzimuth({
+    targetPos: { x: 0.4, z: 2.6 },
+    currentCamPos: { x: -0.6, z: 0.2 },
+    interiorAnchor: { x: 0.4, z: 0.0 },
+    fallbackAzimuthRad: 0,
+    nearbyWallOutwardNormals: [{ x: 0, z: 1 }],
+  });
+  const expectedCurAz = Math.atan2(-1.0, -2.4);
+  assert.ok(Math.abs(keptAz - expectedCurAz) < 1e-4, 'already-interior camera side should be preserved');
 });
 
 test('view_menu foreground state blocks hover, swallows outside taps without toggling hardware, and unwinds on Esc', () => {

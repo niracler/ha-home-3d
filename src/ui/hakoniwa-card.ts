@@ -2024,8 +2024,8 @@ export class HakoniwaCardElement extends LitElement {
         return;
       }
     }
-    // Route touch/mouse marker clicks through the engine's unified double-tap / disambiguation
-    // recognizer so double-tapping a light marker focuses the camera instead of toggling power.
+    // Route touch/mouse marker clicks straight into the engine's 0ms single-tap handler so
+    // pointer interaction shares the exact same path as direct 3D canvas taps.
     if (isPointerClick && this.engine) {
       this.engine.handlePointerTapOnTarget(resolvedId, ev.clientX, ev.clientY);
       return;
@@ -2671,6 +2671,11 @@ export class HakoniwaCardElement extends LitElement {
             target: this._inspectedTarget,
             binding: inspectedBinding,
             roomName: inspectedRoomName,
+            isFocused: Boolean(
+              inspectedBinding &&
+                this._focusedTarget?.kind === 'binding' &&
+                this._focusedTarget.id === inspectedBinding.id,
+            ),
             pendingIntent: inspectedPendingIntent,
             states,
             readOnly: config.read_only,
@@ -2679,6 +2684,13 @@ export class HakoniwaCardElement extends LitElement {
             playlistsError: this._maError,
             callbacks: {
               onClose: () => this.inspectTarget(null, { restoreFocus: true }),
+              onToggleFocus: (binding) => {
+                if (this._focusedTarget?.kind === 'binding' && this._focusedTarget.id === binding.id) {
+                  this.engine?.exitFocus(true);
+                } else {
+                  this.focusObject(binding.id, true);
+                }
+              },
               onTogglePower: this.handleInspectorTogglePower,
               onSliderInput: this.handleInspectorSliderInput,
               onInvokeService: this.handleInspectorInvokeService,

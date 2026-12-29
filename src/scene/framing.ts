@@ -236,3 +236,86 @@ export function computeRevealOverlayOffsetDelta(
     y: shiftUpPx * metersPerPx,
   };
 }
+
+/**
+ * Computes the camera-controls target boundary enclosing the diorama footprint so panning or
+ * two-finger pinching never drifts the orbit pivot out into empty space (Google `<model-viewer>` /
+ * Apple Quick Look consumer baseline).
+ */
+export function computeCameraTargetBoundary(dioramaBox: THREE.Box3, padXZ = 0.2): THREE.Box3 {
+  if (dioramaBox.isEmpty()) {
+    return new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 2.4, 2));
+  }
+  const pad = Math.max(0, padXZ);
+  const minY = Math.min(0, dioramaBox.min.y);
+  const maxY = Math.max(1.2, dioramaBox.max.y);
+  return new THREE.Box3(
+    new THREE.Vector3(dioramaBox.min.x - pad, minY, dioramaBox.min.z - pad),
+    new THREE.Vector3(dioramaBox.max.x + pad, maxY, dioramaBox.max.z + pad),
+  );
+}
+
+export interface SmartFocusAzimuthInput {
+  targetPos: { x: number; z: number };
+  currentCamPos: { x: number; z: number };
+  interiorAnchor: { x: number; z: number };
+  fallbackAzimuthRad: number;
+  nearbyWallOutwardNormals?: ReadonlyArray<{ x: number; z: number }>;
+}
+
+/**
+ * Chooses a close-up camera azimuth that respects the user's current viewing side when already
+ * facing the object from inside the room, while automatically pivoting inward whenever the current
+ * vantage point sits behind an adjacent exterior wall or desk back.
+ */
+export function computeSmartFocusAzimuth(input: SmartFocusAzimuthInput): number {
+  const curDx = input.currentCamPos.x - input.targetPos.x;
+  const curDz = input.currentCamPos.z - input.targetPos.z;
+  const curLen = Math.hypot(curDx, curDz);
+  const currentAz = curLen > 1e-4 ? Math.atan2(curDx, curDz) : input.fallbackAzimuthRad;
+
+  const curDirX = Math.sin(currentAz);
+  const curDirZ = Math.cos(currentAz);
+
+  const inDx = input.interiorAnchor.x - input.targetPos.x;
+  const inDz = input.interiorAnchor.z - input.targetPos.z;
+  const inLen = Math.hypot(inDx, inDz);
+
+  const normals = input.nearbyWallOutwardNormals ?? [];
+  let blockedByNearbyWall = false;
+  let wallInwardX = 0;
+  let wallInwardZ = 0;
+
+  for (const n of normals) {
+    const nLen = Math.hypot(n.x, n.z);
+    if (nLen < 1e-4) continue;
+    const nx = n.x / nLen;
+    const nz = n.z / nLen;
+    wallInwardX -= nx;
+    wallInwardZ -= nz;
+    if (curDirX * nx + curDirZ * nz > 0.3) {
+      blockedByNearbyWall = true;
+    }
+  }
+
+  if (blockedByNearbyWall) {
+    if (inLen > 0.25) {
+      return Math.atan2(inDx, inDz);
+    }
+    if (Math.hypot(wallInwardX, wallInwardZ) > 1e-4) {
+      return Math.atan2(wallInwardX, wallInwardZ);
+    }
+  }
+
+  if (inLen > 0.35) {
+    const inDirX = inDx / inLen;
+    const inDirZ = inDz / inLen;
+    // If the camera is strongly behind the target relative to the room/diorama center, swing
+    // around to face the object from the interior side.
+    if (curDirX * inDirX + curDirZ * inDirZ < -0.15) {
+      return Math.atan2(inDirX, inDirZ);
+    }
+  }
+
+  return currentAz;
+}

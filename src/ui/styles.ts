@@ -905,6 +905,13 @@ export const hakoniwaCardStyles = css`
       white-space: nowrap;
     }
 
+    .inspector-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
     .inspector-icon-btn {
       display: inline-flex;
       align-items: center;
@@ -916,6 +923,11 @@ export const hakoniwaCardStyles = css`
       color: var(--_ink-muted);
       flex: none;
       transition: background-color 0.14s ease, color 0.14s ease, scale 0.12s ease;
+    }
+
+    .inspector-icon-btn[data-active='true'] {
+      background: var(--_accent-soft);
+      color: var(--_accent);
     }
 
     .ha-ctrl-icon {

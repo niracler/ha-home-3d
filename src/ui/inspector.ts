@@ -18,6 +18,7 @@ export type InspectedTarget = { kind: 'binding'; id: string };
 
 export interface InspectorCallbacks {
   onClose: () => void;
+  onToggleFocus?: (binding: DeviceBindingConfig) => void;
   onTogglePower: (binding: DeviceBindingConfig) => void;
   onSliderInput: (
     entityId: string,
@@ -43,6 +44,7 @@ export interface InspectorRenderContext {
   target: InspectedTarget | null;
   binding: DeviceBindingConfig | null;
   roomName?: string | null;
+  isFocused?: boolean;
   pendingIntent?: 'turn_on' | 'turn_off' | 'update';
   states: EntityStateMap;
   readOnly: boolean;
@@ -137,6 +139,25 @@ export function renderPowerGlyph(): TemplateResult {
           fill="none"
           stroke="currentColor"
           stroke-width="1.65"
+          stroke-linecap="round"
+        />
+      </svg>
+    `,
+    'power-icon ha-ctrl-icon',
+  );
+}
+
+function renderFocusZoomGlyph(focused: boolean): TemplateResult {
+  return renderControlIcon(
+    focused ? 'mdi:magnify-minus-outline' : 'mdi:magnify-plus-outline',
+    html`
+      <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <path
+          d=${focused ? 'M5.1 7h3.8M10.3 10.3l3.1 3.1' : 'M5.1 7h3.8M7 5.1v3.8M10.3 10.3l3.1 3.1'}
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
           stroke-linecap="round"
         />
       </svg>
@@ -930,6 +951,7 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
     target,
     binding,
     roomName,
+    isFocused = false,
     pendingIntent,
     states,
     readOnly,
@@ -1023,14 +1045,31 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
             ? html`<span class="inspector-detail-inline">${formatted.detail}</span>`
             : nothing}
         </div>
-        <button
-          type="button"
-          class="inspector-icon-btn"
-          aria-label="关闭控制条"
-          @click=${callbacks.onClose}
-        >
-          ${renderControlIcon('mdi:close', '×')}
-        </button>
+        <div class="inspector-header-actions">
+          ${callbacks.onToggleFocus
+            ? html`
+                <button
+                  type="button"
+                  class="inspector-icon-btn"
+                  data-active=${isFocused ? 'true' : 'false'}
+                  aria-pressed=${isFocused ? 'true' : 'false'}
+                  aria-label=${isFocused ? `退出 ${binding.name} 特写` : `拉近查看 ${binding.name}`}
+                  title=${isFocused ? '退出特写' : '拉近查看'}
+                  @click=${() => callbacks.onToggleFocus?.(binding)}
+                >
+                  ${renderFocusZoomGlyph(isFocused)}
+                </button>
+              `
+            : nothing}
+          <button
+            type="button"
+            class="inspector-icon-btn"
+            aria-label="关闭控制条"
+            @click=${callbacks.onClose}
+          >
+            ${renderControlIcon('mdi:close', '×')}
+          </button>
+        </div>
       </div>
 
       <div class="inspector-body">

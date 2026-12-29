@@ -38,11 +38,9 @@ interface ActiveInteraction {
   geometries: THREE.BufferGeometry[];
   materials: THREE.Material[];
   halo: GlowHalo | null;
-  beamGroup: THREE.Group | null;
   waveMesh: THREE.Mesh | null;
   waveBaseCenterX: number;
   waveSpan: number;
-  secretBurst: boolean;
   inwardDir: THREE.Vector3;
 }
 
@@ -539,11 +537,6 @@ export class InteractionEffectManager {
       inwardDir.set(0, 0, -1);
     }
 
-    const secretBurst = effect === 'marisa' && streak >= 3;
-    if (secretBurst) {
-      this.tapCounts.set(id, { count: 0, lastMs: now });
-    }
-
     const durationMap: Record<InteractionEffect, number> = {
       none: 0,
       pulse: 1.05,
@@ -551,7 +544,7 @@ export class InteractionEffectManager {
       blink: 0.9,
       waves: 1.25,
       knock: 0.72,
-      marisa: secretBurst ? 1.55 : 1.25,
+      marisa: 1.15,
       shark_wiggle: 1.15,
       sleepy_pillow: 1.55,
       scroll_chess: 2.2,
@@ -583,11 +576,9 @@ export class InteractionEffectManager {
       geometries: [],
       materials: [],
       halo: null,
-      beamGroup: null,
       waveMesh: null,
       waveBaseCenterX: center.x,
       waveSpan: Math.max(size.x, size.z, 0.3),
-      secretBurst,
       inwardDir,
     };
 
@@ -595,55 +586,24 @@ export class InteractionEffectManager {
 
     if (effect === 'marisa') {
       const pool = quotes && quotes.length > 0 ? quotes : MARISA_DEFAULT_QUOTES;
-      bubbleText = secretBurst ? '恋符「Master Spark」!! ★' : pool[(streak - 1) % pool.length] ?? pool[0]!;
+      bubbleText = pool[(streak - 1) % pool.length] ?? pool[0]!;
       this.spawnGlowHalo(
         active,
         center.clone().addScaledVector(inwardDir, 0.14).add(new THREE.Vector3(0, 0.08, 0)),
-        secretBurst ? 0xffe478 : 0xffd268,
-        secretBurst ? 0.92 : 0.56,
-        secretBurst ? 0.72 : 0.48,
+        0xffd268,
+        0.56,
+        0.48,
       );
 
       if (!reducedMotion) {
-        this.spawnParticles(active, topPos, 'star', secretBurst ? 10 : 5, {
-          spreadX: secretBurst ? 0.45 : 0.25,
-          spreadZ: secretBurst ? 0.45 : 0.25,
-          baseScale: secretBurst ? 0.16 : 0.13,
-          riseSpeed: secretBurst ? 0.52 : 0.36,
-          life: secretBurst ? 1.3 : 1.05,
+        this.spawnParticles(active, topPos, 'star', 5, {
+          spreadX: 0.25,
+          spreadZ: 0.25,
+          baseScale: 0.13,
+          riseSpeed: 0.36,
+          life: 1.05,
           stagger: 0.06,
         });
-
-        if (secretBurst) {
-          // Tasteful miniature rainbow pixel Master Spark beam shooting gently inward.
-          const beamGroup = new THREE.Group();
-          beamGroup.position.copy(center).add(new THREE.Vector3(0, 0.08, 0));
-          const yaw = Math.atan2(inwardDir.x, inwardDir.z);
-          beamGroup.rotation.y = yaw;
-          const beamColors = [0xff6b8b, 0xffd166, 0x70e0a8, 0x72b6ff, 0xffffff];
-          const beamRadii = [0.16, 0.125, 0.095, 0.068, 0.042];
-          for (let i = 0; i < beamColors.length; i++) {
-            const len = 1.65;
-            const cylGeo = new THREE.CylinderGeometry(beamRadii[i] * 1.45, beamRadii[i] * 0.45, len, 14, 1, true);
-            cylGeo.rotateX(Math.PI / 2);
-            cylGeo.translate(0, 0, len * 0.5 + 0.08);
-            active.geometries.push(cylGeo);
-            const mat = new THREE.MeshBasicMaterial({
-              color: beamColors[i],
-              transparent: true,
-              opacity: 0,
-              blending: THREE.AdditiveBlending,
-              side: THREE.DoubleSide,
-              depthWrite: false,
-            });
-            active.materials.push(mat);
-            const beamMesh = new THREE.Mesh(cylGeo, mat);
-            beamMesh.userData.hakoniwaInternal = true;
-            beamGroup.add(beamMesh);
-          }
-          group.add(beamGroup);
-          active.beamGroup = beamGroup;
-        }
       }
     } else if (effect === 'shark_wiggle') {
       if (!reducedMotion) {
@@ -804,7 +764,7 @@ export class InteractionEffectManager {
     }
 
     this.activeById.set(id, active);
-    return { bubbleText, secretTriggered: secretBurst };
+    return { bubbleText, secretTriggered: false };
   }
 
   update(dtSec: number, camera: THREE.Camera, reducedMotion: boolean): boolean {
@@ -819,27 +779,9 @@ export class InteractionEffectManager {
       if (!reducedMotion) {
         switch (effect) {
           case 'marisa': {
-            if (active.secretBurst) {
-              // 0..0.22 charge hover -> 0.22..0.85 rainbow Master Spark -> 0.85..1 settle
-              const hop = Math.sin(t * Math.PI) * 0.16;
-              target.position.set(rest.position.x, rest.position.y + hop, rest.position.z);
-              target.rotation.y = rest.rotation.y + Math.sin(t * Math.PI * 3) * 0.18;
-              if (active.beamGroup) {
-                const beamT = Math.max(0, Math.min(1, (t - 0.18) / 0.72));
-                const envelope = beamT <= 0 || beamT >= 1 ? 0 : Math.sin(beamT * Math.PI);
-                const widthScale = 0.65 + envelope * 0.65;
-                active.beamGroup.scale.set(widthScale, widthScale, 0.15 + easeOutCubic(beamT) * 0.95);
-                active.beamGroup.children.forEach((child, idx) => {
-                  const mesh = child as THREE.Mesh;
-                  const mat = mesh.material as THREE.MeshBasicMaterial;
-                  mat.opacity = envelope * (idx === 4 ? 0.78 : 0.32);
-                });
-              }
-            } else {
-              const hop = Math.sin(t * Math.PI) * 0.14;
-              target.position.set(rest.position.x, rest.position.y + hop, rest.position.z);
-              target.rotation.y = rest.rotation.y + easeInOutSine(t) * Math.PI * 2;
-            }
+            const hop = Math.sin(t * Math.PI) * 0.14;
+            target.position.set(rest.position.x, rest.position.y + hop, rest.position.z);
+            target.rotation.y = rest.rotation.y + easeInOutSine(t) * Math.PI * 2;
             break;
           }
           case 'shark_wiggle': {
