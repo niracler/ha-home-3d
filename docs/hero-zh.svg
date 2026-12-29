@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 144" width="100%" role="img" aria-labelledby="title">
+  <title id="title">Hakoniwa · 把你的家做成一座实时交互的 3D / 2D 微缩箱庭。</title>
+  <defs>
+    <linearGradient id="shimmerGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="barClip">
+      <rect x="0" y="136" width="1200" height="4" rx="2" />
+    </clipPath>
+  </defs>
+  <style>
+    .word-title { fill: #1f1d1a; font: 800 42px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif; letter-spacing: -0.03em; }
+    .word-ipa { fill: #c45b31; font: 600 19px ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", monospace; }
+    .headline { fill: #1f1d1a; font: 700 23px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif; }
+    .subline { fill: #696259; font: 500 15.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif; }
+    .bar-track { fill: #e6e0d6; }
+    .shimmer-sweep { animation: sweep 3.8s ease-in-out infinite; }
+    @keyframes sweep {
+      0% { transform: translateX(-360px); }
+      100% { transform: translateX(1260px); }
+    }
+    @media (prefers-reduced-motion: reduce) { .shimmer-sweep { display: none; } }
+    @media (prefers-color-scheme: dark) {
+      .word-title { fill: #f4f1ec; }
+      .word-ipa { fill: #e5865e; }
+      .headline { fill: #ece8e1; }
+      .subline { fill: #9c958b; }
+      .bar-track { fill: #262932; }
+    }
+  </style>
+
+  <!-- Wordmark -->
+  <text x="4" y="46" class="word-title">ha·ko·ni·wa</text>
+  <text x="246" y="45" class="word-ipa">箱庭 / はこにわ</text>
+
+  <!-- Core Value Proposition -->
+  <text x="4" y="88" class="headline">把你的家做成一座实时交互的 3D / 2D 微缩箱庭。</text>
+  <text x="4" y="116" class="subline">在 Home Assistant 里边看光影与气流变化边控家，也可以零后端只读嵌进博客。</text>
+
+  <!-- Minimal Daylight-to-Twilight Architectural Rule -->
+  <rect x="0" y="136" width="1200" height="4" rx="2" class="bar-track" />
+  <g clip-path="url(#barClip)">
+    <rect x="0" y="136" width="140" height="4" fill="#d9a557" />
+    <rect x="140" y="136" width="190" height="4" fill="#d96c3d" />
+    <rect x="330" y="136" width="240" height="4" fill="#3d8c70" />
+    <rect x="570" y="136" width="210" height="4" fill="#52b4de" />
+    <rect x="780" y="136" width="280" height="4" fill="#50698c" />
+    <rect x="0" y="136" width="320" height="4" fill="url(#shimmerGrad)" class="shimmer-sweep" />
+  </g>
+</svg>
