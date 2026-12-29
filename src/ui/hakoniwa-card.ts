@@ -417,6 +417,11 @@ export class HakoniwaCardElement extends LitElement {
     if (changed.has('showMarkers')) {
       this.engine?.setShowMarkers(this.showMarkers);
     }
+    if (changed.has('_foreground')) {
+      this.engine?.setInspectedTarget(
+        this._foreground.kind === 'inspector' ? this._foreground.target.id : null,
+      );
+    }
     if (
       changed.has('_hoveredTarget') ||
       changed.has('_foreground') ||
@@ -447,6 +452,7 @@ export class HakoniwaCardElement extends LitElement {
     if (prev.kind === 'none') return;
     this.clearBubbleTimer();
     this._foreground = { kind: 'none' };
+    this.engine?.setInspectedTarget(null);
     if (prev.kind === 'inspector') {
       if (options?.restoreFocus) {
         void this.restoreInspectorFocus();
@@ -584,6 +590,7 @@ export class HakoniwaCardElement extends LitElement {
 
       this.clearBubbleTimer();
       this._foreground = { kind: 'inspector', target };
+      this.engine?.setInspectedTarget(target.id);
       this._mobileHintOpen = false;
       this.clearHover();
       if (options?.fromUser) {
@@ -601,6 +608,7 @@ export class HakoniwaCardElement extends LitElement {
 
     if (this._foreground.kind === 'inspector') {
       this._foreground = { kind: 'none' };
+      this.engine?.setInspectedTarget(null);
     }
     if (prevTarget && options?.restoreFocus) {
       void this.restoreInspectorFocus();

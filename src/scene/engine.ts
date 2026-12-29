@@ -167,6 +167,7 @@ interface BoundNodeRig {
   parentWall: CutawayWallRig | null;
   localAnchor: THREE.Vector3;
   localCenter: THREE.Vector3;
+  worldMaxExtent: number;
   meshes: THREE.Mesh[];
   lights: AuthoredLightRef[];
   emissives: EmissiveMaterialRef[];
@@ -197,6 +198,127 @@ interface ExhibitNodeRig {
   localCenter: THREE.Vector3;
   meshes: THREE.Mesh[];
   emissiveMaterials: Set<THREE.Material>;
+}
+
+interface SelectionFrameRig {
+  group: THREE.Group;
+  fillMesh: THREE.Mesh;
+  fillMat: THREE.MeshBasicMaterial;
+  cornerBars: THREE.Mesh[];
+  cornerBarMat: THREE.MeshBasicMaterial;
+  wireframe: THREE.LineSegments;
+  wireMat: THREE.LineBasicMaterial;
+}
+
+const COMPACT_LIGHT_MAX_EXTENT_M = 0.75;
+const EXHIBIT_OVERRIDE_RADIUS_FINE_PX = 22;
+const EXHIBIT_OVERRIDE_RADIUS_TOUCH_PX = 34;
+const COMPACT_LIGHT_OVERRIDE_RADIUS_FINE_PX = 18;
+const COMPACT_LIGHT_OVERRIDE_RADIUS_TOUCH_PX = 26;
+
+/**
+ * Builds unit-cube (`[-0.5, 0.5]^3`) 8-corner architectural L-bracket line segments so hovered and
+ * inspected 3D objects (including slender lights and wall-mounted devices) receive an unmistakable
+ * 3D frame without obscuring the object's interior silhouette.
+ */
+export function createCornerBracketBoxGeometry(armFraction = 0.24): THREE.BufferGeometry {
+  const half = 0.5;
+  const arm = Math.max(0.05, Math.min(0.45, armFraction));
+  const positions: number[] = [];
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const cx = sx * half;
+        const cy = sy * half;
+        const cz = sz * half;
+        positions.push(cx, cy, cz, cx - sx * arm, cy, cz);
+        positions.push(cx, cy, cz, cx, cy - sy * arm, cz);
+        positions.push(cx, cy, cz, cx, cy, cz - sz * arm);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  return geo;
+}
+
+function createSelectionFrameRig(scene: THREE.Scene, colorHex: number, isActive: boolean): SelectionFrameRig {
+  const group = new THREE.Group();
+  group.visible = false;
+  group.userData.hakoniwaInternal = true;
+
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: isActive ? 0.16 : 0.11,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+  const fillGeo = new THREE.PlaneGeometry(1, 1);
+  fillGeo.rotateX(-Math.PI / 2);
+  const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+  fillMesh.renderOrder = isActive ? 5 : 3;
+  fillMesh.userData.hakoniwaInternal = true;
+  group.add(fillMesh);
+
+  const cornerBarMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: isActive ? 0.96 : 0.88,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+  const cornerBarGeo = new THREE.PlaneGeometry(1, 1);
+  cornerBarGeo.rotateX(-Math.PI / 2);
+  const cornerBars: THREE.Mesh[] = [];
+  const corners: ReadonlyArray<[number, number]> = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ];
+  for (const [sx, sz] of corners) {
+    const hBar = new THREE.Mesh(cornerBarGeo, cornerBarMat);
+    hBar.userData = { sx, sz, axis: 'x', hakoniwaInternal: true };
+    hBar.renderOrder = isActive ? 6 : 4;
+    group.add(hBar);
+    cornerBars.push(hBar);
+
+    const vBar = new THREE.Mesh(cornerBarGeo, cornerBarMat);
+    vBar.userData = { sx, sz, axis: 'z', hakoniwaInternal: true };
+    vBar.renderOrder = isActive ? 6 : 4;
+    group.add(vBar);
+    cornerBars.push(vBar);
+  }
+
+  const wireGeo = createCornerBracketBoxGeometry(0.28);
+  const wireMat = new THREE.LineBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: isActive ? 0.95 : 0.85,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const wireframe = new THREE.LineSegments(wireGeo, wireMat);
+  wireframe.renderOrder = isActive ? 7 : 5;
+  wireframe.userData.hakoniwaInternal = true;
+  group.add(wireframe);
+
+  scene.add(group);
+  return { group, fillMesh, fillMat, cornerBars, cornerBarMat, wireframe, wireMat };
+}
+
+function disposeSelectionFrameRig(rig: SelectionFrameRig): void {
+  rig.group.removeFromParent();
+  rig.fillMesh.geometry.dispose();
+  rig.fillMat.dispose();
+  const barGeo = rig.cornerBars[0]?.geometry;
+  barGeo?.dispose();
+  rig.cornerBarMat.dispose();
+  rig.wireframe.geometry.dispose();
+  rig.wireMat.dispose();
 }
 
 const MAX_DPR = 2;
@@ -697,6 +819,11 @@ export class HakoniwaSceneEngine {
   private readonly tmpProjectedAnchor = new THREE.Vector3();
   private readonly tmpProjectedCenter = new THREE.Vector3();
   private readonly tmpParentQuat = new THREE.Quaternion();
+  private readonly tmpFrameBox = new THREE.Box3();
+  private readonly tmpFrameCenter = new THREE.Vector3();
+  private readonly tmpFrameSize = new THREE.Vector3();
+  private readonly hoverFrame: SelectionFrameRig;
+  private readonly inspectedFrame: SelectionFrameRig;
 
   private readonly resizeObserver: ResizeObserver;
   private intersectionObserver: IntersectionObserver | null = null;
@@ -743,6 +870,7 @@ export class HakoniwaSceneEngine {
   private latestStates: EntityStateMap = {};
 
   private hoveredBindingId: string | null = null;
+  private inspectedTargetId: string | null = null;
   private pressedTargetId: string | null = null;
   private showMarkers = false;
   private lastDisplayedMarkers = new Map<string, ScreenMarkerPoint>();
@@ -809,6 +937,8 @@ export class HakoniwaSceneEngine {
 
     this.scene = new THREE.Scene();
     this.interactionManager = new InteractionEffectManager(this.scene, () => this.requestRender());
+    this.hoverFrame = createSelectionFrameRig(this.scene, 0xd97548, false);
+    this.inspectedFrame = createSelectionFrameRig(this.scene, 0xe8894a, true);
     this.tapDisambiguator = new TapDisambiguator({
       onSingleTap: (targetId) => {
         if (!this.disposed) {
@@ -1597,6 +1727,7 @@ export class HakoniwaSceneEngine {
         parentWall,
         localAnchor,
         localCenter,
+        worldMaxExtent: nodeBox.isEmpty() ? 0.35 : Math.max(boxSize.x, boxSize.y, boxSize.z),
         meshes,
         lights,
         emissives,
@@ -2198,6 +2329,14 @@ export class HakoniwaSceneEngine {
 
   setHoveredTarget(targetId: string | null): void {
     this.applyHoverHighlight(targetId);
+  }
+
+  /** Locks the persistent 3D architectural selection frame onto the inspected/controlled device. */
+  setInspectedTarget(targetId: string | null): void {
+    if (this.inspectedTargetId === targetId) return;
+    this.inspectedTargetId = targetId;
+    this.updateSelectionFrames();
+    this.requestRender();
   }
 
   getTargetScreenAnchor(targetId: string): { x: number; y: number; visible: boolean } | null {
@@ -3400,110 +3539,152 @@ export class HakoniwaSceneEngine {
     this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
     const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
     const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
-    if (exactMatch) return exactMatch;
 
-    // Fall back to occlusion-aware magnetic proximity picking across Bindings and Exhibits.
-    const maxRadiusPx =
-      pointerType === 'touch' ? MAGNETIC_PICK_RADIUS_TOUCH_PX : MAGNETIC_PICK_RADIUS_FINE_PX;
-    const shortlist: Array<{
-      bindingId: string;
-      screenX: number;
-      screenY: number;
-      distPx: number;
-      targetWorld: THREE.Vector3;
-      ndcX: number;
-      ndcY: number;
-    }> = [];
+    const findBestMagneticTarget = (
+      mode: 'all' | 'bindings_only' | 'compact_lights_only',
+      bindingRadiusPx: number,
+      exhibitRadiusPx = 0,
+    ): string | null => {
+      const shortlist: Array<{
+        bindingId: string;
+        screenX: number;
+        screenY: number;
+        distPx: number;
+        targetWorld: THREE.Vector3;
+        ndcX: number;
+        ndcY: number;
+      }> = [];
 
-    const considerRig = (
-      id: string,
-      rig: Pick<BoundNodeRig, 'root' | 'parentWall' | 'localCenter' | 'localAnchor'>,
-      radiusLimit: number,
-    ): void => {
-      this.tmpCenter.copy(rig.localCenter);
-      rig.root.localToWorld(this.tmpCenter);
-      if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
-        return;
+      const considerRig = (
+        id: string,
+        rig: Pick<BoundNodeRig, 'root' | 'parentWall' | 'localCenter' | 'localAnchor'>,
+        radiusLimit: number,
+      ): void => {
+        this.tmpCenter.copy(rig.localCenter);
+        rig.root.localToWorld(this.tmpCenter);
+        if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
+          return;
+        }
+
+        this.tmpAnchor.copy(rig.localAnchor);
+        rig.root.localToWorld(this.tmpAnchor);
+
+        this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
+        this.tmpProjectedAnchor.copy(this.tmpAnchor).project(this.activeCamera);
+
+        const centerValid = this.tmpProjectedCenter.z >= -1 && this.tmpProjectedCenter.z <= 1;
+        const anchorValid = this.tmpProjectedAnchor.z >= -1 && this.tmpProjectedAnchor.z <= 1;
+        if (!centerValid && !anchorValid) return;
+
+        const centerX = (this.tmpProjectedCenter.x * 0.5 + 0.5) * rect.width;
+        const centerY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
+        const anchorX = (this.tmpProjectedAnchor.x * 0.5 + 0.5) * rect.width;
+        const anchorY = (-this.tmpProjectedAnchor.y * 0.5 + 0.5) * rect.height;
+
+        const centerDist = centerValid
+          ? Math.hypot(centerX - pointerX, centerY - pointerY)
+          : Number.POSITIVE_INFINITY;
+        const anchorDist = anchorValid
+          ? Math.hypot(anchorX - pointerX, anchorY - pointerY)
+          : Number.POSITIVE_INFINITY;
+
+        const useCenter = centerDist <= anchorDist;
+        const minDist = useCenter ? centerDist : anchorDist;
+        if (minDist > radiusLimit) return;
+
+        shortlist.push({
+          bindingId: id,
+          screenX: useCenter ? centerX : anchorX,
+          screenY: useCenter ? centerY : anchorY,
+          distPx: minDist,
+          targetWorld: (useCenter ? this.tmpCenter : this.tmpAnchor).clone(),
+          ndcX: useCenter ? this.tmpProjectedCenter.x : this.tmpProjectedAnchor.x,
+          ndcY: useCenter ? this.tmpProjectedCenter.y : this.tmpProjectedAnchor.y,
+        });
+      };
+
+      for (const rig of this.boundRigs.values()) {
+        if (
+          mode === 'compact_lights_only' &&
+          (!rig.binding.entity.startsWith('light.') || rig.worldMaxExtent >= COMPACT_LIGHT_MAX_EXTENT_M)
+        ) {
+          continue;
+        }
+        considerRig(rig.binding.id, rig, bindingRadiusPx);
       }
 
-      this.tmpAnchor.copy(rig.localAnchor);
-      rig.root.localToWorld(this.tmpAnchor);
+      if (mode === 'all' && exhibitRadiusPx > 0) {
+        for (const rig of this.exhibitRigs.values()) {
+          considerRig(rig.exhibit.id, rig, exhibitRadiusPx);
+        }
+      }
 
-      this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
-      this.tmpProjectedAnchor.copy(this.tmpAnchor).project(this.activeCamera);
+      if (shortlist.length === 0) return null;
+      shortlist.sort((a, b) => a.distPx - b.distPx);
 
-      const centerValid = this.tmpProjectedCenter.z >= -1 && this.tmpProjectedCenter.z <= 1;
-      const anchorValid = this.tmpProjectedAnchor.z >= -1 && this.tmpProjectedAnchor.z <= 1;
-      if (!centerValid && !anchorValid) return;
+      const candidates: MagneticPickCandidate[] = [];
+      let bestUnoccludedDist = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < shortlist.length; i++) {
+        const item = shortlist[i];
+        if (bestUnoccludedDist < Number.POSITIVE_INFINITY && item.distPx - bestUnoccludedDist > 0.5) {
+          break;
+        }
+        this.tmpLosNdc.set(item.ndcX, item.ndcY);
+        this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
+        const losHits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+        const targetDistance = this.raycaster.ray.origin.distanceTo(item.targetWorld);
+        const occluded = isTargetOccludedByHits(
+          losHits,
+          this.meshToBindingId,
+          item.bindingId,
+          targetDistance,
+        );
+        if (!occluded && item.distPx < bestUnoccludedDist) {
+          bestUnoccludedDist = item.distPx;
+        }
+        candidates.push({
+          bindingId: item.bindingId,
+          screenX: item.screenX,
+          screenY: item.screenY,
+          cameraDistance: targetDistance,
+          occluded,
+        });
+      }
 
-      const centerX = (this.tmpProjectedCenter.x * 0.5 + 0.5) * rect.width;
-      const centerY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
-      const anchorX = (this.tmpProjectedAnchor.x * 0.5 + 0.5) * rect.width;
-      const anchorY = (-this.tmpProjectedAnchor.y * 0.5 + 0.5) * rect.height;
-
-      const centerDist = centerValid
-        ? Math.hypot(centerX - pointerX, centerY - pointerY)
-        : Number.POSITIVE_INFINITY;
-      const anchorDist = anchorValid
-        ? Math.hypot(anchorX - pointerX, anchorY - pointerY)
-        : Number.POSITIVE_INFINITY;
-
-      const useCenter = centerDist <= anchorDist;
-      const minDist = useCenter ? centerDist : anchorDist;
-      if (minDist > radiusLimit) return;
-
-      shortlist.push({
-        bindingId: id,
-        screenX: useCenter ? centerX : anchorX,
-        screenY: useCenter ? centerY : anchorY,
-        distPx: minDist,
-        targetWorld: (useCenter ? this.tmpCenter : this.tmpAnchor).clone(),
-        ndcX: useCenter ? this.tmpProjectedCenter.x : this.tmpProjectedAnchor.x,
-        ndcY: useCenter ? this.tmpProjectedCenter.y : this.tmpProjectedAnchor.y,
-      });
+      return resolveMagneticBinding(pointerX, pointerY, candidates, bindingRadiusPx);
     };
 
-    for (const rig of this.boundRigs.values()) {
-      considerRig(rig.binding.id, rig, maxRadiusPx);
-    }
-    const exhibitRadius = Math.max(20, maxRadiusPx - 6);
-    for (const rig of this.exhibitRigs.values()) {
-      considerRig(rig.exhibit.id, rig, exhibitRadius);
-    }
+    const isTouch = pointerType === 'touch';
 
-    if (shortlist.length === 0) return null;
-    shortlist.sort((a, b) => a.distPx - b.distPx);
-
-    const candidates: MagneticPickCandidate[] = [];
-    let bestUnoccludedDist = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < shortlist.length; i++) {
-      const item = shortlist[i];
-      if (bestUnoccludedDist < Number.POSITIVE_INFINITY && item.distPx - bestUnoccludedDist > 0.5) {
-        break;
+    if (exactMatch) {
+      const exactBinding = this.boundRigs.get(exactMatch);
+      if (exactBinding) {
+        // When a large supporting IoT rig (e.g. dual-monitor PC desk) is hit right beneath a
+        // slender mounted light (e.g. monitor light bar), prefer the compact unoccluded light.
+        if (exactBinding.worldMaxExtent >= COMPACT_LIGHT_MAX_EXTENT_M) {
+          const compactLight = findBestMagneticTarget(
+            'compact_lights_only',
+            isTouch ? COMPACT_LIGHT_OVERRIDE_RADIUS_TOUCH_PX : COMPACT_LIGHT_OVERRIDE_RADIUS_FINE_PX,
+          );
+          if (compactLight) return compactLight;
+        }
+        return exactMatch;
       }
-      this.tmpLosNdc.set(item.ndcX, item.ndcY);
-      this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
-      const losHits = this.raycaster.intersectObjects(this.pickableMeshes, false);
-      const targetDistance = this.raycaster.ray.origin.distanceTo(item.targetWorld);
-      const occluded = isTargetOccludedByHits(
-        losHits,
-        this.meshToBindingId,
-        item.bindingId,
-        targetDistance,
-      );
-      if (!occluded && item.distPx < bestUnoccludedDist) {
-        bestUnoccludedDist = item.distPx;
+
+      // When a large background Exhibit (e.g. desk, fridge, bed) is hit directly behind a slender
+      // IoT device (table lamp, screen bar, wall sconce), prefer the nearby unoccluded IoT Binding.
+      if (this.exhibitRigs.has(exactMatch)) {
+        const nearbyBinding = findBestMagneticTarget(
+          'bindings_only',
+          isTouch ? EXHIBIT_OVERRIDE_RADIUS_TOUCH_PX : EXHIBIT_OVERRIDE_RADIUS_FINE_PX,
+        );
+        if (nearbyBinding) return nearbyBinding;
       }
-      candidates.push({
-        bindingId: item.bindingId,
-        screenX: item.screenX,
-        screenY: item.screenY,
-        cameraDistance: targetDistance,
-        occluded,
-      });
+      return exactMatch;
     }
 
-    return resolveMagneticBinding(pointerX, pointerY, candidates, maxRadiusPx);
+    const maxRadiusPx = isTouch ? MAGNETIC_PICK_RADIUS_TOUCH_PX : MAGNETIC_PICK_RADIUS_FINE_PX;
+    return findBestMagneticTarget('all', maxRadiusPx, Math.max(20, maxRadiusPx - 6));
   }
 
   private setRigVisualFeedback(targetId: string, mode: 'none' | 'hover' | 'press'): void {
@@ -3554,6 +3735,90 @@ export class HakoniwaSceneEngine {
     }
   }
 
+  private positionSelectionFrame(
+    frame: SelectionFrameRig,
+    targetId: string | null,
+    isPressed: boolean,
+  ): void {
+    if (!targetId) {
+      frame.group.visible = false;
+      return;
+    }
+    const bindingRig = this.boundRigs.get(targetId);
+    const exhibitRig = bindingRig ? null : this.exhibitRigs.get(targetId) ?? null;
+    const rig = bindingRig ?? exhibitRig;
+    if (!rig) {
+      frame.group.visible = false;
+      return;
+    }
+
+    rig.root.updateMatrixWorld(true);
+    this.tmpFrameBox.makeEmpty();
+    for (const mesh of rig.meshes) {
+      this.tmpFrameBox.expandByObject(mesh);
+    }
+    if (this.tmpFrameBox.isEmpty()) {
+      this.tmpFrameBox.setFromObject(rig.root);
+    }
+    if (this.tmpFrameBox.isEmpty()) {
+      frame.group.visible = false;
+      return;
+    }
+
+    this.tmpFrameBox.getCenter(this.tmpFrameCenter);
+    this.tmpFrameBox.getSize(this.tmpFrameSize);
+
+    const pad = 0.065;
+    const w = Math.max(0.26, this.tmpFrameSize.x + pad * 2);
+    const h = Math.max(0.20, this.tmpFrameSize.y + pad * 1.6);
+    const d = Math.max(0.26, this.tmpFrameSize.z + pad * 2);
+    const baseY = Math.max(0.014, this.tmpFrameBox.min.y + 0.01);
+
+    const accentHex = isPressed
+      ? 0xffa64d
+      : bindingRig
+        ? 0xe86b35
+        : 0x56b39a;
+    frame.fillMat.color.setHex(accentHex);
+    frame.cornerBarMat.color.setHex(accentHex);
+    frame.wireMat.color.setHex(accentHex);
+
+    frame.group.position.set(this.tmpFrameCenter.x, baseY, this.tmpFrameCenter.z);
+    frame.fillMesh.scale.set(w, 1, d);
+    frame.fillMesh.position.set(0, 0, 0);
+
+    const arm = THREE.MathUtils.clamp(Math.min(w, d) * 0.30, 0.075, 0.24);
+    const thick = 0.028;
+    const hw = w / 2;
+    const hd = d / 2;
+    for (const bar of frame.cornerBars) {
+      const { sx, sz, axis } = bar.userData as { sx: number; sz: number; axis: 'x' | 'z' };
+      if (axis === 'x') {
+        bar.scale.set(arm, 1, thick);
+        bar.position.set(sx * (hw - arm / 2), 0.002, sz * (hd - thick / 2));
+      } else {
+        bar.scale.set(thick, 1, arm);
+        bar.position.set(sx * (hw - thick / 2), 0.002, sz * (hd - arm / 2));
+      }
+    }
+
+    frame.wireframe.position.set(0, this.tmpFrameCenter.y - baseY, 0);
+    frame.wireframe.scale.set(w, h, d);
+    frame.group.visible = true;
+  }
+
+  private updateSelectionFrames(): void {
+    this.positionSelectionFrame(this.inspectedFrame, this.inspectedTargetId, false);
+    const hoverOrPressId = this.pressedTargetId ?? this.hoveredBindingId;
+    const showHoverFrame =
+      hoverOrPressId !== null && hoverOrPressId !== this.inspectedTargetId;
+    this.positionSelectionFrame(
+      this.hoverFrame,
+      showHoverFrame ? hoverOrPressId : null,
+      Boolean(this.pressedTargetId && this.pressedTargetId === hoverOrPressId),
+    );
+  }
+
   private setPressedFeedback(nextId: string | null): void {
     if (this.pressedTargetId === nextId) return;
     const prevId = this.pressedTargetId;
@@ -3564,6 +3829,7 @@ export class HakoniwaSceneEngine {
     if (nextId) {
       this.setRigVisualFeedback(nextId, 'press');
     }
+    this.updateSelectionFrames();
     this.requestRender();
   }
 
@@ -3587,6 +3853,7 @@ export class HakoniwaSceneEngine {
       );
     }
 
+    this.updateSelectionFrames();
     const nextIsBinding = nextId !== null && this.boundRigs.has(nextId);
     const nextIsExhibit = nextId !== null && this.exhibitRigs.has(nextId);
     this.callbacks.onHoverBinding?.(nextIsBinding ? nextId : null);
@@ -3833,6 +4100,9 @@ export class HakoniwaSceneEngine {
     this.tapDisambiguator.reset();
     this.activePointerGesture = null;
     this.pressedTargetId = null;
+    this.inspectedTargetId = null;
+    this.hoverFrame.group.visible = false;
+    this.inspectedFrame.group.visible = false;
     for (const wall of this.cutawayWalls) {
       this.scene.remove(wall.capPlaneMesh);
     }
@@ -3906,6 +4176,8 @@ export class HakoniwaSceneEngine {
     window.removeEventListener('pointercancel', this.onWindowPointerEnd);
 
     this.clearLoadedModel();
+    disposeSelectionFrameRig(this.hoverFrame);
+    disposeSelectionFrameRig(this.inspectedFrame);
     this.interactionManager.dispose();
     this.airflowTexture?.dispose();
     this.airflowTexture = null;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
+  createCornerBracketBoxGeometry,
   disposeObjectResources,
   isTargetOccludedByHits,
   selectFanLoadFactor,
@@ -433,4 +434,11 @@ test('P1/P2 regression: hover cues stay concise (no duplicate story) and drawer 
     isDrawerControllablePowerBinding(diorama.bindings[1]!, describeBindingState(diorama.bindings[1]!, states), false),
     false,
   );
+});
+
+test('3D corner bracket geometry builds 8-corner L-brackets (24 line segments / 48 vertices)', () => {
+  const geo = createCornerBracketBoxGeometry(0.24);
+  const pos = geo.getAttribute('position');
+  assert.equal(pos.count, 48, '8 corners x 3 axes x 2 endpoints = 48 vertices');
+  geo.dispose();
 });

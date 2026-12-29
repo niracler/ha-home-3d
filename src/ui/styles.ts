@@ -339,7 +339,7 @@ export const hakoniwaCardStyles = css`
 
     .hover-tag[data-visible='true'] {
       opacity: 1;
-      pointer-events: auto;
+      pointer-events: none;
     }
 
     .hover-tag-card {
