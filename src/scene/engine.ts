@@ -189,6 +189,7 @@ interface ExhibitNodeRig {
 const MAX_DPR = 2;
 const TOUCH_INTERACTION_DPR = 1.15;
 const DPR_RESTORE_DELAY_MS = 180;
+const AMBIENT_FRAME_INTERVAL_MS = 50;
 const HOVER_PICK_THROTTLE_MS = 32;
 const NON_SHADOW_MESH_RE = /(?:floor|plinth|rug|mat|ao|poster|scroll|led|screen|indicator|bounds)/i;
 const SECTION_CAP_COLOR = 0x26221f;
@@ -237,6 +238,28 @@ function cloneMaterialWithClipping(
   }
   trackedMaterials.add(cloned);
   return cloned;
+}
+
+export type FrameScheduleMode = 'stop' | 'immediate' | 'ambient';
+
+export interface FrameScheduleInput {
+  visible: boolean;
+  needsRender: boolean;
+  activeAnimating: boolean;
+  ambientAnimating: boolean;
+}
+
+/**
+ * Decides the next render-loop scheduling cadence:
+ * - `'stop'` when hidden/offscreen or completely idle (0% CPU/GPU),
+ * - `'immediate'` (native 60-120 fps rAF) for camera motion, wall/door/light transitions, or click feedback,
+ * - `'ambient'` (~20 fps timer-paced rAF) when only steady-state ambient motion (rotors/airflow/mist/notes) runs.
+ */
+export function decideNextFrameSchedule(input: FrameScheduleInput): FrameScheduleMode {
+  if (!input.visible) return 'stop';
+  if (input.needsRender || input.activeAnimating) return 'immediate';
+  if (input.ambientAnimating) return 'ambient';
+  return 'stop';
 }
 
 /**
@@ -607,6 +630,8 @@ export class HakoniwaSceneEngine {
   private readonly tmpParentQuat = new THREE.Quaternion();
 
   private readonly resizeObserver: ResizeObserver;
+  private intersectionObserver: IntersectionObserver | null = null;
+  private isContainerIntersecting = true;
   private readonly interactionManager: InteractionEffectManager;
   private readonly disposableGeometries = new Set<THREE.BufferGeometry>();
   private readonly disposableMaterials = new Set<THREE.Material>();
@@ -676,9 +701,12 @@ export class HakoniwaSceneEngine {
   private lastDpr = 0;
 
   private rafId = 0;
+  private ambientTimerId: number | null = null;
   private inTick = false;
   private lastFrameTimeMs = 0;
   private needsRender = true;
+  private markersDirty = true;
+  private prevInteractionsActive = false;
   private disposed = false;
   private loadSeq = 0;
   private stateSeq = 0;
@@ -698,7 +726,7 @@ export class HakoniwaSceneEngine {
       antialias: true,
       stencil: true,
       alpha: false,
-      powerPreference: 'high-performance',
+      powerPreference: 'default',
     });
     this.renderer.localClippingEnabled = true;
     this.renderer.shadowMap.enabled = true;
@@ -823,9 +851,61 @@ export class HakoniwaSceneEngine {
       this.reducedMotionQuery.addEventListener?.('change', this.onReducedMotionChange);
     }
 
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    if (typeof IntersectionObserver !== 'undefined') {
+      this.intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const latest = entries[entries.length - 1];
+          if (!latest) return;
+          this.setContainerIntersecting(latest.isIntersecting);
+        },
+        { threshold: 0 },
+      );
+      this.intersectionObserver.observe(this.container);
+    }
+
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
     this.handleResize();
+  }
+
+  private isViewportVisible(): boolean {
+    const docHidden = typeof document !== 'undefined' && document.hidden;
+    return !docHidden && this.isContainerIntersecting;
+  }
+
+  private pauseRenderLoop(): void {
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    if (this.ambientTimerId !== null) {
+      window.clearTimeout(this.ambientTimerId);
+      this.ambientTimerId = null;
+    }
+  }
+
+  private onVisibilityChange = (): void => {
+    if (this.disposed) return;
+    if (!this.isViewportVisible()) {
+      this.pauseRenderLoop();
+      return;
+    }
+    this.markersDirty = true;
+    this.requestRender();
+  };
+
+  private setContainerIntersecting(intersecting: boolean): void {
+    if (this.disposed || this.isContainerIntersecting === intersecting) return;
+    this.isContainerIntersecting = intersecting;
+    if (!this.isViewportVisible()) {
+      this.pauseRenderLoop();
+      return;
+    }
+    this.markersDirty = true;
+    this.requestRender();
   }
 
   private onReducedMotionChange = (ev: MediaQueryListEvent): void => {
@@ -2010,7 +2090,9 @@ export class HakoniwaSceneEngine {
   }
 
   setShowMarkers(show: boolean): void {
+    if (this.showMarkers === show) return;
     this.showMarkers = show;
+    this.markersDirty = true;
   }
 
   setHoveredBinding(bindingId: string | null): void {
@@ -2671,8 +2753,8 @@ export class HakoniwaSceneEngine {
     this.callbacks.onLightingChange?.(plan);
   }
 
-  private updateCutaways(dtSec: number, immediate: boolean): boolean {
-    if (this.cutawayWalls.length === 0) return false;
+  private updateCutaways(dtSec: number, immediate: boolean): { animating: boolean; changed: boolean } {
+    if (this.cutawayWalls.length === 0) return { animating: false, changed: false };
 
     this.activeControls.getPosition(this.tmpCamPos, false);
     this.activeControls.getTarget(this.tmpTarget, false);
@@ -2729,10 +2811,13 @@ export class HakoniwaSceneEngine {
     if (changed) {
       this.invalidateShadows();
     }
-    return animating;
+    return { animating, changed };
   }
 
-  private updateDoorAnimations(dtSec: number, immediate: boolean): boolean {
+  private updateDoorAnimations(
+    dtSec: number,
+    immediate: boolean,
+  ): { animating: boolean; changed: boolean } {
     let animating = false;
     let changed = false;
     for (const rig of this.boundRigs.values()) {
@@ -2756,14 +2841,20 @@ export class HakoniwaSceneEngine {
     if (changed) {
       this.invalidateShadows();
     }
-    return animating;
+    return { animating, changed };
   }
 
-  private updateSmoothDeviceVisuals(dtSec: number, immediate: boolean): boolean {
-    let animating = false;
+  private updateSmoothDeviceVisuals(
+    dtSec: number,
+    immediate: boolean,
+  ): { transientAnimating: boolean; ambientAnimating: boolean; changed: boolean } {
+    let transientAnimating = false;
+    let ambientAnimating = false;
+    let changed = false;
     for (const rig of this.boundRigs.values()) {
       for (const lightRef of rig.lights) {
         if (Math.abs(lightRef.currentIntensity - lightRef.targetIntensity) > 0.005) {
+          changed = true;
           if (immediate) {
             lightRef.currentIntensity = lightRef.targetIntensity;
           } else {
@@ -2774,7 +2865,7 @@ export class HakoniwaSceneEngine {
               0.09,
             );
             if (Math.abs(lightRef.currentIntensity - lightRef.targetIntensity) > 0.005) {
-              animating = true;
+              transientAnimating = true;
             } else {
               lightRef.currentIntensity = lightRef.targetIntensity;
             }
@@ -2787,12 +2878,13 @@ export class HakoniwaSceneEngine {
 
       for (const em of rig.emissives) {
         if (Math.abs(em.currentIntensity - em.targetIntensity) > 0.005) {
+          changed = true;
           if (immediate) {
             em.currentIntensity = em.targetIntensity;
           } else {
             em.currentIntensity = stepWallOpenness(em.currentIntensity, em.targetIntensity, dtSec, 0.09);
             if (Math.abs(em.currentIntensity - em.targetIntensity) > 0.005) {
-              animating = true;
+              transientAnimating = true;
             } else {
               em.currentIntensity = em.targetIntensity;
             }
@@ -2802,12 +2894,13 @@ export class HakoniwaSceneEngine {
       }
 
       if (rig.louverMesh && Math.abs(rig.louverCurrentX - rig.louverTargetX) > 0.002) {
+        changed = true;
         if (immediate) {
           rig.louverCurrentX = rig.louverTargetX;
         } else {
           rig.louverCurrentX = stepWallOpenness(rig.louverCurrentX, rig.louverTargetX, dtSec, 0.1);
           if (Math.abs(rig.louverCurrentX - rig.louverTargetX) > 0.002) {
-            animating = true;
+            transientAnimating = true;
           } else {
             rig.louverCurrentX = rig.louverTargetX;
           }
@@ -2817,12 +2910,13 @@ export class HakoniwaSceneEngine {
 
       if (rig.rotorNode) {
         if (Math.abs(rig.rotorSpeed - rig.rotorTargetSpeed) > 0.05) {
+          changed = true;
           if (immediate) {
             rig.rotorSpeed = rig.rotorTargetSpeed;
           } else {
             rig.rotorSpeed = stepWallOpenness(rig.rotorSpeed, rig.rotorTargetSpeed, dtSec, 0.22);
             if (Math.abs(rig.rotorSpeed - rig.rotorTargetSpeed) > 0.05) {
-              animating = true;
+              transientAnimating = true;
             } else {
               rig.rotorSpeed = rig.rotorTargetSpeed;
             }
@@ -2830,7 +2924,8 @@ export class HakoniwaSceneEngine {
         }
         if (rig.rotorSpeed > 0.05 && !this.reducedMotion) {
           rig.rotorNode.rotation.z -= dtSec * rig.rotorSpeed;
-          animating = true;
+          ambientAnimating = true;
+          changed = true;
         }
       }
 
@@ -2838,20 +2933,22 @@ export class HakoniwaSceneEngine {
         if (rig.oscillating && !this.reducedMotion) {
           rig.oscPhase += dtSec * 0.72;
           rig.root.rotation.y = rig.fanRestY + Math.sin(rig.oscPhase) * 0.45;
-          animating = true;
+          ambientAnimating = true;
+          changed = true;
         } else if (Math.abs(rig.root.rotation.y - rig.fanRestY) > 0.002) {
+          changed = true;
           rig.root.rotation.y = immediate
             ? rig.fanRestY
             : stepWallOpenness(rig.root.rotation.y, rig.fanRestY, dtSec, 0.22);
           if (Math.abs(rig.root.rotation.y - rig.fanRestY) > 0.002) {
-            animating = true;
+            transientAnimating = true;
           } else {
             rig.root.rotation.y = rig.fanRestY;
           }
         }
       }
     }
-    return animating;
+    return { transientAnimating, ambientAnimating, changed };
   }
 
   private updateOrthographicFrustum(): void {
@@ -2909,65 +3006,110 @@ export class HakoniwaSceneEngine {
     }
 
     this.activeControls.update(0);
-    this.renderFrame();
+    this.markersDirty = true;
+    if (this.isViewportVisible()) {
+      this.renderFrame(true);
+    } else {
+      this.needsRender = true;
+    }
   }
 
   private requestRender(): void {
     if (this.disposed) return;
     this.needsRender = true;
+    if (this.inTick || !this.isViewportVisible()) return;
+    if (this.ambientTimerId !== null) {
+      window.clearTimeout(this.ambientTimerId);
+      this.ambientTimerId = null;
+      if (!this.rafId) {
+        this.rafId = requestAnimationFrame(this.tick);
+      }
+      return;
+    }
     if (!this.rafId) {
       this.lastFrameTimeMs = performance.now();
       this.rafId = requestAnimationFrame(this.tick);
     }
   }
 
+  private scheduleAmbientFrame(): void {
+    if (this.disposed || !this.isViewportVisible()) return;
+    if (this.rafId || this.ambientTimerId !== null) return;
+    this.ambientTimerId = window.setTimeout(() => {
+      this.ambientTimerId = null;
+      if (this.disposed || !this.isViewportVisible() || this.rafId) return;
+      this.rafId = requestAnimationFrame(this.tick);
+    }, AMBIENT_FRAME_INTERVAL_MS);
+  }
+
   private tick = (nowMs: number): void => {
     this.rafId = 0;
-    if (this.disposed) return;
+    if (this.disposed || !this.isViewportVisible()) return;
 
     const dtSec = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameTimeMs) / 1000));
     this.lastFrameTimeMs = nowMs;
 
     this.inTick = true;
     let controlsUpdated = false;
-    let wallsAnimating = false;
-    let doorsAnimating = false;
-    let smoothVisualsAnimating = false;
+    let cutaways = { animating: false, changed: false };
+    let doors = { animating: false, changed: false };
+    let visuals = { transientAnimating: false, ambientAnimating: false, changed: false };
     let effectsAnimating = false;
     let interactionsAnimating = false;
+    let interactionsChanged = false;
     try {
       controlsUpdated = this.activeControls.update(dtSec);
-      wallsAnimating = this.updateCutaways(dtSec, this.reducedMotion);
-      doorsAnimating = this.updateDoorAnimations(dtSec, this.reducedMotion);
-      smoothVisualsAnimating = this.updateSmoothDeviceVisuals(dtSec, this.reducedMotion);
+      cutaways = this.updateCutaways(dtSec, this.reducedMotion);
+      doors = this.updateDoorAnimations(dtSec, this.reducedMotion);
+      visuals = this.updateSmoothDeviceVisuals(dtSec, this.reducedMotion);
       effectsAnimating = this.updateDeviceEffects(dtSec);
       interactionsAnimating = this.interactionManager.update(dtSec, this.activeCamera, this.reducedMotion);
+      interactionsChanged = interactionsAnimating || this.prevInteractionsActive;
+      this.prevInteractionsActive = interactionsAnimating;
 
-      if (
+      if (controlsUpdated || cutaways.changed || doors.changed || interactionsChanged) {
+        this.markersDirty = true;
+      }
+
+      const shouldRender =
         this.needsRender ||
         controlsUpdated ||
-        wallsAnimating ||
-        doorsAnimating ||
-        smoothVisualsAnimating ||
+        cutaways.changed ||
+        cutaways.animating ||
+        doors.changed ||
+        doors.animating ||
+        visuals.changed ||
+        visuals.transientAnimating ||
+        visuals.ambientAnimating ||
         effectsAnimating ||
-        interactionsAnimating
-      ) {
+        interactionsChanged;
+
+      if (shouldRender) {
         this.needsRender = false;
-        this.renderFrame();
+        this.renderFrame(this.markersDirty);
       }
     } finally {
       this.inTick = false;
     }
 
-    if (
+    const activeAnimating =
       controlsUpdated ||
-      wallsAnimating ||
-      doorsAnimating ||
-      smoothVisualsAnimating ||
-      effectsAnimating ||
-      interactionsAnimating
-    ) {
-      this.requestRender();
+      cutaways.animating ||
+      doors.animating ||
+      visuals.transientAnimating ||
+      interactionsAnimating;
+    const ambientAnimating = visuals.ambientAnimating || effectsAnimating;
+    const nextMode = decideNextFrameSchedule({
+      visible: this.isViewportVisible(),
+      needsRender: this.needsRender,
+      activeAnimating,
+      ambientAnimating,
+    });
+
+    if (nextMode === 'immediate') {
+      this.rafId = requestAnimationFrame(this.tick);
+    } else if (nextMode === 'ambient') {
+      this.scheduleAmbientFrame();
     }
   };
 
@@ -3048,12 +3190,17 @@ export class HakoniwaSceneEngine {
     return anyActive;
   }
 
-  private renderFrame(): void {
+  private renderFrame(updateMarkers = true): void {
     if (this.disposed || this.lastWidth <= 0 || this.lastHeight <= 0) return;
-    this.updateBillboardSprites();
+    if (updateMarkers) {
+      this.updateBillboardSprites();
+    }
     this.renderer.render(this.scene, this.activeCamera);
-    if (this.callbacks.onFrameRendered) {
-      this.callbacks.onFrameRendered(this.getBindingMarkers());
+    if (updateMarkers) {
+      this.markersDirty = false;
+      if (this.callbacks.onFrameRendered) {
+        this.callbacks.onFrameRendered(this.getBindingMarkers());
+      }
     }
   }
 
@@ -3557,6 +3704,8 @@ export class HakoniwaSceneEngine {
 
   private clearLoadedModel(): void {
     this.interactionManager.clearAll();
+    this.prevInteractionsActive = false;
+    this.markersDirty = true;
     this.clearPendingSingleTap();
     this.lastTapRecord = null;
     this.pressedTargetId = null;
@@ -3605,10 +3754,7 @@ export class HakoniwaSceneEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
-    }
+    this.pauseRenderLoop();
     this.clearLongPress();
     this.clearPendingSingleTap();
     if (this.dprRestoreTimer !== null) {
@@ -3618,6 +3764,11 @@ export class HakoniwaSceneEngine {
     this.activePointerIds.clear();
     this.reducedMotionQuery?.removeEventListener?.('change', this.onReducedMotionChange);
     this.reducedMotionQuery = null;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    this.intersectionObserver?.disconnect();
+    this.intersectionObserver = null;
     this.resizeObserver.disconnect();
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
