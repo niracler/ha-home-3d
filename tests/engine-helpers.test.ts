@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
+  decideNextFrameSchedule,
   disposeObjectResources,
   haRgbToLinearColor,
   isTargetOccludedByHits,
@@ -173,4 +174,59 @@ test('resolveMagneticBinding selects the closest unoccluded candidate within rad
 
   // Returns null when every unoccluded candidate is outside maxRadiusPx
   assert.equal(resolveMagneticBinding(10, 10, candidates, 28), null);
+});
+
+test('decideNextFrameSchedule stops when hidden/idle, paces ambient-only motion, and keeps active transitions immediate', () => {
+  // Hidden tab or offscreen card always stops completely (0% CPU/GPU)
+  assert.equal(
+    decideNextFrameSchedule({
+      visible: false,
+      needsRender: true,
+      activeAnimating: true,
+      ambientAnimating: true,
+    }),
+    'stop',
+  );
+
+  // Visible with no motion stops completely on demand
+  assert.equal(
+    decideNextFrameSchedule({
+      visible: true,
+      needsRender: false,
+      activeAnimating: false,
+      ambientAnimating: false,
+    }),
+    'stop',
+  );
+
+  // Visible with only steady-state ambient motion (rotors/airflow/mist) throttles to ambient cadence
+  assert.equal(
+    decideNextFrameSchedule({
+      visible: true,
+      needsRender: false,
+      activeAnimating: false,
+      ambientAnimating: true,
+    }),
+    'ambient',
+  );
+
+  // Any active camera/wall/door/light/tap transition or explicit render wakes immediately at full fps
+  assert.equal(
+    decideNextFrameSchedule({
+      visible: true,
+      needsRender: false,
+      activeAnimating: true,
+      ambientAnimating: true,
+    }),
+    'immediate',
+  );
+  assert.equal(
+    decideNextFrameSchedule({
+      visible: true,
+      needsRender: true,
+      activeAnimating: false,
+      ambientAnimating: true,
+    }),
+    'immediate',
+  );
 });

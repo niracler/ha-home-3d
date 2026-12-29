@@ -10,11 +10,16 @@ export interface ServiceCallCommand {
   service: string;
   serviceData: Record<string, unknown>;
   /**
-   * When true (explicit idempotent power commands such as `turn_on`/`turn_off`),
-   * rapid queued activations replace the trailing coalescable command with the latest intent.
+   * When true (explicit idempotent power or slider commands), rapid queued activations
+   * replace the trailing coalescable command sharing the same `coalesceKey` (defaults to `entityId`).
    * Non-idempotent custom services default to `false` and execute strictly in FIFO order.
    */
   coalesce?: boolean;
+  /**
+   * Optional sub-key scoping coalescing to an independent controlled attribute on the same entity
+   * (e.g. `light.desk:brightness_pct` vs `light.desk:color_temp_kelvin`).
+   */
+  coalesceKey?: string;
 }
 
 interface QueuedEntry {
@@ -53,7 +58,9 @@ export class EntityServiceQueue {
     return new Promise<void>((resolve, reject) => {
       const queue = this.queueByEntity.get(command.entityId) ?? [];
       const tail = queue[queue.length - 1];
-      if (command.coalesce && tail?.command.coalesce) {
+      const tailKey = tail?.command.coalesceKey ?? tail?.command.entityId;
+      const nextKey = command.coalesceKey ?? command.entityId;
+      if (command.coalesce && tail?.command.coalesce && tailKey === nextKey) {
         tail.command = command;
         tail.caller = caller;
         tail.resolvers.push({ resolve, reject });

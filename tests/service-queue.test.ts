@@ -91,3 +91,75 @@ test('EntityServiceQueue preserves every non-idempotent custom service activatio
   await Promise.all([p1, p2, p3]);
   assert.deepEqual(executed, ['next:1', 'next:2', 'next:3']);
 });
+
+test('EntityServiceQueue scopes coalescing by coalesceKey so independent light attributes are preserved', async () => {
+  const executed: Array<Record<string, unknown>> = [];
+  let releaseFirst!: () => void;
+  const queue = new EntityServiceQueue();
+
+  const p1 = queue.enqueue(
+    {
+      entityId: 'light.desk',
+      domain: 'light',
+      service: 'turn_on',
+      serviceData: { entity_id: 'light.desk', brightness_pct: 20 },
+      coalesce: true,
+      coalesceKey: 'light.desk:light.turn_on:brightness_pct',
+    },
+    async (_d, _s, data) => {
+      executed.push(data ?? {});
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    },
+  );
+  // Rapid brightness updates coalesce together...
+  const p2 = queue.enqueue(
+    {
+      entityId: 'light.desk',
+      domain: 'light',
+      service: 'turn_on',
+      serviceData: { entity_id: 'light.desk', brightness_pct: 55 },
+      coalesce: true,
+      coalesceKey: 'light.desk:light.turn_on:brightness_pct',
+    },
+    async (_d, _s, data) => {
+      executed.push(data ?? {});
+    },
+  );
+  const p3 = queue.enqueue(
+    {
+      entityId: 'light.desk',
+      domain: 'light',
+      service: 'turn_on',
+      serviceData: { entity_id: 'light.desk', brightness_pct: 80 },
+      coalesce: true,
+      coalesceKey: 'light.desk:light.turn_on:brightness_pct',
+    },
+    async (_d, _s, data) => {
+      executed.push(data ?? {});
+    },
+  );
+  // ...while a subsequent color-temperature change queues separately without overwriting brightness=80.
+  const p4 = queue.enqueue(
+    {
+      entityId: 'light.desk',
+      domain: 'light',
+      service: 'turn_on',
+      serviceData: { entity_id: 'light.desk', color_temp_kelvin: 4000 },
+      coalesce: true,
+      coalesceKey: 'light.desk:light.turn_on:color_temp_kelvin',
+    },
+    async (_d, _s, data) => {
+      executed.push(data ?? {});
+    },
+  );
+
+  releaseFirst();
+  await Promise.all([p1, p2, p3, p4]);
+  assert.deepEqual(executed, [
+    { entity_id: 'light.desk', brightness_pct: 20 },
+    { entity_id: 'light.desk', brightness_pct: 80 },
+    { entity_id: 'light.desk', color_temp_kelvin: 4000 },
+  ]);
+});

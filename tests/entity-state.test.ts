@@ -352,3 +352,102 @@ test('createOptimisticSnapshot and doesRealStateMatchOptimistic handle power dom
     null,
   );
 });
+
+test('doesRealStateMatchOptimistic enforces patched attribute agreement and exact climate mode when requested', () => {
+  const optimisticLamp = {
+    entity_id: 'light.desk',
+    state: 'on',
+    attributes: { brightness: 204, color_temp_kelvin: 3200 },
+  };
+  // Stale brightness=10 on an already-on lamp must NOT prematurely clear the optimistic slider state
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'light.desk', state: 'on', attributes: { brightness: 10, color_temp_kelvin: 3200 } },
+      optimisticLamp,
+      { exactState: true, patchedAttributes: { brightness: 204, color_temp_kelvin: 3200 } },
+    ),
+    false,
+  );
+  // Quantized brightness/kelvin within hardware rounding tolerance matches cleanly
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'light.desk', state: 'on', attributes: { brightness: 203, color_temp_kelvin: 3250 } },
+      optimisticLamp,
+      { exactState: true, patchedAttributes: { brightness: 204, color_temp_kelvin: 3200 } },
+    ),
+    true,
+  );
+
+  const optimisticHeat = {
+    entity_id: 'climate.living_ac',
+    state: 'heat',
+    attributes: { temperature: 24 },
+  };
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'climate.living_ac', state: 'cool', attributes: { temperature: 24 } },
+      optimisticHeat,
+      { exactState: true, patchedAttributes: { temperature: 24 } },
+    ),
+    false,
+  );
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'climate.living_ac', state: 'heat', attributes: { temperature: 24 } },
+      optimisticHeat,
+      { exactState: true, patchedAttributes: { temperature: 24 } },
+    ),
+    true,
+  );
+  // A 0.5°C step (22 -> 22.5) must NOT treat stale 22 as confirmed
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      { entity_id: 'climate.living_ac', state: 'heat', attributes: { temperature: 22 } },
+      { entity_id: 'climate.living_ac', state: 'heat', attributes: { temperature: 22.5 } },
+      { exactState: true, patchedAttributes: { temperature: 22.5 } },
+    ),
+    false,
+  );
+});
+
+test('describeBindingState resolves active Music Assistant player_entity and prefers entity_picture_local proxy URL', () => {
+  const homepod = {
+    id: 'homepod',
+    object: 'HomePod',
+    entity: 'media_player.speaker_airplay',
+    name: 'HomePod mini',
+    music_assistant: {
+      config_entry_id: 'entry_1',
+      player_entity: 'media_player.ma_living',
+      limit: 12,
+    },
+  };
+  const state = describeBindingState(homepod, {
+    'media_player.speaker_airplay': {
+      entity_id: 'media_player.speaker_airplay',
+      state: 'off',
+      attributes: {},
+    },
+    'media_player.ma_living': {
+      entity_id: 'media_player.ma_living',
+      state: 'playing',
+      attributes: {
+        media_title: '戦い',
+        media_artist: 'Yoshiaki Fujisawa',
+        volume_level: 0.55,
+        entity_picture: 'http://192.168.31.65:8095/imageproxy/private.jpg',
+        entity_picture_local: '/api/media_player_proxy/media_player.ma_living?token=abc',
+      },
+    },
+  });
+
+  assert.equal(state.kind, 'media_player');
+  if (state.kind === 'media_player') {
+    assert.equal(state.entityId, 'media_player.ma_living');
+    assert.equal(state.playbackState, 'playing');
+    assert.equal(state.on, true);
+    assert.equal(state.active, true);
+    assert.equal(state.mediaTitle, '戦い');
+    assert.equal(state.entityPicture, '/api/media_player_proxy/media_player.ma_living?token=abc');
+  }
+});

@@ -41,6 +41,11 @@
         "night"
       ]
     },
+    "read_only": {
+      "default": false,
+      "description": "When true, disables HA control mutations and shows personal Exhibit/note cards on tap.",
+      "type": "boolean"
+    },
     "diorama": {
       "type": "object",
       "properties": {
@@ -196,9 +201,10 @@
                 "enum": [
                   "toggle",
                   "more-info",
-                  "call-service"
+                  "call-service",
+                  "animate"
                 ],
-                "description": "Interaction behavior when the bound 3D node is activated."
+                "description": "Interaction behavior when the bound 3D node is single-tapped."
               },
               "service": {
                 "type": "string",
@@ -220,6 +226,126 @@
               "confirm_control": {
                 "description": "Explicitly require or skip confirmation before sending control commands (switch.* defaults to true).",
                 "type": "boolean"
+              },
+              "brand": {
+                "description": "Optional hardware brand shown in the Inspector Sheet.",
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "description": "Optional hardware model shown in the Inspector Sheet.",
+                "type": "string",
+                "minLength": 1
+              },
+              "category": {
+                "description": "Optional collection category tag shown in the Inspector Sheet.",
+                "type": "string",
+                "minLength": 1
+              },
+              "note": {
+                "description": "Optional personal review or journal note shown in the Inspector Sheet and read-only view.",
+                "type": "string",
+                "minLength": 1
+              },
+              "interaction": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "pulse",
+                  "spin",
+                  "blink",
+                  "waves",
+                  "knock",
+                  "marisa",
+                  "shark_wiggle",
+                  "sleepy_pillow",
+                  "scroll_chess",
+                  "scroll_starlight",
+                  "scroll_cat",
+                  "switch_dock",
+                  "key_wave",
+                  "mouse_glide",
+                  "mag_snap",
+                  "fridge_peek",
+                  "steam_puff",
+                  "washer_bubbles",
+                  "memory_foam"
+                ],
+                "description": "Named procedural 3D micro-animation played when this object is tapped."
+              },
+              "companion_light": {
+                "description": "Optional companion light entity controlled alongside this binding in the Inspector Sheet.",
+                "type": "string",
+                "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+              },
+              "quick_actions": {
+                "description": "Optional scripted quick actions shown inside this binding’s Inspector Sheet.",
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Short action button label displayed inside the Inspector Sheet."
+                    },
+                    "service": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+                      "description": "Home Assistant service name in \"<domain>.<service>\" format.",
+                      "examples": [
+                        "light.turn_on",
+                        "vacuum.start"
+                      ]
+                    },
+                    "entity_id": {
+                      "description": "Optional target entity_id passed to the service call.",
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                    },
+                    "service_data": {
+                      "description": "Optional extra payload fields merged into the service call.",
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "service"
+                  ],
+                  "additionalProperties": false,
+                  "title": "QuickActionConfig",
+                  "description": "Scripted one-tap action exposed inside a device Inspector Sheet."
+                }
+              },
+              "music_assistant": {
+                "type": "object",
+                "properties": {
+                  "config_entry_id": {
+                    "description": "Optional Music Assistant config entry id used when querying the library.",
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "player_entity": {
+                    "description": "Music Assistant media_player entity targeted by music_assistant.play_media.",
+                    "type": "string",
+                    "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+                  },
+                  "limit": {
+                    "default": 18,
+                    "description": "Maximum number of library playlists displayed in the turntable cover wall.",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 36
+                  }
+                },
+                "additionalProperties": false,
+                "title": "MusicAssistantConfig",
+                "description": "Optional Music Assistant library integration for a speaker binding."
               }
             },
             "required": [
@@ -231,6 +357,104 @@
             "additionalProperties": false,
             "title": "DeviceBindingConfig",
             "description": "Mapping between a named 3D Model Asset node and a Home Assistant entity."
+          }
+        },
+        "exhibits": {
+          "default": [],
+          "description": "Non-IoT Exhibits anchored to Model Asset nodes with playful 3D interactions and personal notes.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Unique identifier for this Exhibit within a Diorama."
+              },
+              "object": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Exact named 3D node in the glTF Model Asset."
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Human-readable display name for this Exhibit."
+              },
+              "room": {
+                "description": "Optional Room id where this Exhibit is located.",
+                "type": "string",
+                "minLength": 1
+              },
+              "brand": {
+                "description": "Optional brand shown in the Exhibit card.",
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "description": "Optional model or edition shown in the Exhibit card.",
+                "type": "string",
+                "minLength": 1
+              },
+              "category": {
+                "description": "Optional category tag shown in the Exhibit card.",
+                "type": "string",
+                "minLength": 1
+              },
+              "note": {
+                "description": "Optional personal note or story shown when tapping this Exhibit.",
+                "type": "string",
+                "minLength": 1
+              },
+              "interaction": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "pulse",
+                  "spin",
+                  "blink",
+                  "waves",
+                  "knock",
+                  "marisa",
+                  "shark_wiggle",
+                  "sleepy_pillow",
+                  "scroll_chess",
+                  "scroll_starlight",
+                  "scroll_cat",
+                  "switch_dock",
+                  "key_wave",
+                  "mouse_glide",
+                  "mag_snap",
+                  "fridge_peek",
+                  "steam_puff",
+                  "washer_bubbles",
+                  "memory_foam"
+                ],
+                "description": "Named procedural 3D micro-animation played when this object is tapped."
+              },
+              "quotes": {
+                "description": "Optional playful quote lines cycled as 3D speech bubbles when tapped.",
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "linked_object": {
+                "description": "Optional secondary named 3D node that echoes a linked reaction when this Exhibit is tapped.",
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "object",
+              "name"
+            ],
+            "additionalProperties": false,
+            "title": "ExhibitConfig",
+            "description": "Non-IoT interactive Exhibit anchored to a Model Asset node with micro-animation and personal note."
           }
         }
       },

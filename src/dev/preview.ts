@@ -16,12 +16,16 @@ const shotParam = params.get('shot');
 if (params.get('clean') === '1') {
   document.body.classList.add('clean-shot');
 }
-if (shotParam === 'night') {
+if (shotParam === 'night' || shotParam === 'inspector-light') {
   document.body.classList.add('ha-dark');
 }
 
 let states: EntityStateMap = createSampleStudioStates(
-  shotParam === 'night' ? 'night' : shotParam === 'golden' ? 'golden' : 'day',
+  shotParam === 'night' || shotParam === 'inspector-light'
+    ? 'night'
+    : shotParam === 'golden'
+      ? 'golden'
+      : 'day',
 );
 if (shotParam === 'day-door') {
   states = {
@@ -59,14 +63,47 @@ function createMockHass(): HomeAssistantLike {
       const prev = states[entityId];
       if (!prev) return;
       let nextState = prev.state;
+      const nextAttrs = { ...prev.attributes };
       if (service === 'turn_on') {
         nextState = domain === 'climate' ? 'cool' : 'on';
+        if (typeof serviceData?.brightness_pct === 'number') {
+          nextAttrs.brightness = Math.round((serviceData.brightness_pct / 100) * 255);
+        }
+        if (typeof serviceData?.color_temp_kelvin === 'number') {
+          nextAttrs.color_temp_kelvin = serviceData.color_temp_kelvin;
+          delete nextAttrs.rgb_color;
+        }
+        if (Array.isArray(serviceData?.rgb_color)) {
+          nextAttrs.rgb_color = serviceData.rgb_color;
+        }
       } else if (service === 'turn_off') {
         nextState = 'off';
+      } else if (service === 'set_temperature' && typeof serviceData?.temperature === 'number') {
+        nextAttrs.temperature = serviceData.temperature;
+      } else if (service === 'set_hvac_mode' && typeof serviceData?.hvac_mode === 'string') {
+        nextState = serviceData.hvac_mode;
+        nextAttrs.hvac_action =
+          nextState === 'heat'
+            ? 'heating'
+            : nextState === 'dry'
+              ? 'drying'
+              : nextState === 'fan_only'
+                ? 'fan'
+                : nextState === 'off'
+                  ? 'off'
+                  : 'cooling';
+      } else if (service === 'set_fan_mode' && typeof serviceData?.fan_mode === 'string') {
+        nextAttrs.fan_mode = serviceData.fan_mode;
+      } else if (service === 'set_percentage' && typeof serviceData?.percentage === 'number') {
+        nextState = serviceData.percentage > 0 ? 'on' : 'off';
+        nextAttrs.percentage = serviceData.percentage;
+      } else if (service === 'set_preset_mode' && typeof serviceData?.preset_mode === 'string') {
+        nextState = 'on';
+        nextAttrs.preset_mode = serviceData.preset_mode;
       }
       states = {
         ...states,
-        [entityId]: { ...prev, state: nextState },
+        [entityId]: { ...prev, state: nextState, attributes: nextAttrs },
       };
       card.hass = createMockHass();
     },
@@ -93,6 +130,16 @@ card.addEventListener('hakoniwa-ready', () => {
     card.focusRoom('sleep', false);
   } else if (shotParam === 'room-lounge') {
     card.focusRoom('lounge', false);
+  } else if (shotParam === 'inspector-light') {
+    card.focusObject('desk_lamp', false);
+    card.inspectTarget({ kind: 'binding', id: 'desk_lamp' });
+  } else if (shotParam === 'inspector-climate') {
+    card.inspectTarget({ kind: 'binding', id: 'ac' });
+  } else if (shotParam === 'exhibit') {
+    card.setHoveredTarget('sample_sofa');
+  } else if (shotParam === 'exhibit-bed') {
+    card.triggerExhibit('sample_bed');
+    card.triggerExhibit('sample_bed');
   }
   document.body.dataset.hakoniwaReady = 'true';
   window.__hakoniwaReady = true;

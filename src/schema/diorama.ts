@@ -20,9 +20,73 @@ export const serviceNameSchema = z
     examples: ['light.turn_on', 'vacuum.start'],
   });
 
-export const tapActionSchema = z.enum(['toggle', 'more-info', 'call-service']).meta({
-  description: 'Interaction behavior when the bound 3D node is activated.',
+export const tapActionSchema = z.enum(['toggle', 'more-info', 'call-service', 'animate']).meta({
+  description: 'Interaction behavior when the bound 3D node is single-tapped.',
 });
+
+export const interactionEffectSchema = z
+  .enum([
+    'none',
+    'pulse',
+    'spin',
+    'blink',
+    'waves',
+    'knock',
+    'marisa',
+    'shark_wiggle',
+    'sleepy_pillow',
+    'scroll_chess',
+    'scroll_starlight',
+    'scroll_cat',
+    'switch_dock',
+    'key_wave',
+    'mouse_glide',
+    'mag_snap',
+    'fridge_peek',
+    'steam_puff',
+    'washer_bubbles',
+    'memory_foam',
+  ])
+  .meta({
+    description: 'Named procedural 3D micro-animation played when this object is tapped.',
+  });
+
+export const quickActionSchema = z
+  .object({
+    label: z.string().trim().min(1).meta({
+      description: 'Short action button label displayed inside the Inspector Sheet.',
+    }),
+    service: serviceNameSchema,
+    entity_id: entityIdSchema.optional().meta({
+      description: 'Optional target entity_id passed to the service call.',
+    }),
+    service_data: z.record(z.string(), z.unknown()).optional().meta({
+      description: 'Optional extra payload fields merged into the service call.',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'QuickActionConfig',
+    description: 'Scripted one-tap action exposed inside a device Inspector Sheet.',
+  });
+
+export const musicAssistantConfigSchema = z
+  .object({
+    config_entry_id: z.string().trim().min(1).optional().meta({
+      description: 'Optional Music Assistant config entry id used when querying the library.',
+    }),
+    player_entity: entityIdSchema.optional().meta({
+      description: 'Music Assistant media_player entity targeted by music_assistant.play_media.',
+    }),
+    limit: z.number().int().min(1).max(36).default(18).meta({
+      description: 'Maximum number of library playlists displayed in the turntable cover wall.',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'MusicAssistantConfig',
+    description: 'Optional Music Assistant library integration for a speaker binding.',
+  });
 
 export const environmentSchema = z
   .object({
@@ -109,6 +173,26 @@ export const deviceBindingSchema = z
     confirm_control: z.boolean().optional().meta({
       description: 'Explicitly require or skip confirmation before sending control commands (switch.* defaults to true).',
     }),
+    brand: z.string().trim().min(1).optional().meta({
+      description: 'Optional hardware brand shown in the Inspector Sheet.',
+    }),
+    model: z.string().trim().min(1).optional().meta({
+      description: 'Optional hardware model shown in the Inspector Sheet.',
+    }),
+    category: z.string().trim().min(1).optional().meta({
+      description: 'Optional collection category tag shown in the Inspector Sheet.',
+    }),
+    note: z.string().trim().min(1).optional().meta({
+      description: 'Optional personal review or journal note shown in the Inspector Sheet and read-only view.',
+    }),
+    interaction: interactionEffectSchema.optional(),
+    companion_light: entityIdSchema.optional().meta({
+      description: 'Optional companion light entity controlled alongside this binding in the Inspector Sheet.',
+    }),
+    quick_actions: z.array(quickActionSchema).min(1).optional().meta({
+      description: 'Optional scripted quick actions shown inside this binding’s Inspector Sheet.',
+    }),
+    music_assistant: musicAssistantConfigSchema.optional(),
   })
   .strict()
   .superRefine((binding, ctx) => {
@@ -139,6 +223,46 @@ export const deviceBindingSchema = z
     description: 'Mapping between a named 3D Model Asset node and a Home Assistant entity.',
   });
 
+export const exhibitConfigSchema = z
+  .object({
+    id: z.string().trim().min(1).meta({
+      description: 'Unique identifier for this Exhibit within a Diorama.',
+    }),
+    object: z.string().trim().min(1).meta({
+      description: 'Exact named 3D node in the glTF Model Asset.',
+    }),
+    name: z.string().trim().min(1).meta({
+      description: 'Human-readable display name for this Exhibit.',
+    }),
+    room: z.string().trim().min(1).optional().meta({
+      description: 'Optional Room id where this Exhibit is located.',
+    }),
+    brand: z.string().trim().min(1).optional().meta({
+      description: 'Optional brand shown in the Exhibit card.',
+    }),
+    model: z.string().trim().min(1).optional().meta({
+      description: 'Optional model or edition shown in the Exhibit card.',
+    }),
+    category: z.string().trim().min(1).optional().meta({
+      description: 'Optional category tag shown in the Exhibit card.',
+    }),
+    note: z.string().trim().min(1).optional().meta({
+      description: 'Optional personal note or story shown when tapping this Exhibit.',
+    }),
+    interaction: interactionEffectSchema.optional(),
+    quotes: z.array(z.string().trim().min(1)).min(1).optional().meta({
+      description: 'Optional playful quote lines cycled as 3D speech bubbles when tapped.',
+    }),
+    linked_object: z.string().trim().min(1).optional().meta({
+      description: 'Optional secondary named 3D node that echoes a linked reaction when this Exhibit is tapped.',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'ExhibitConfig',
+    description: 'Non-IoT interactive Exhibit anchored to a Model Asset node with micro-animation and personal note.',
+  });
+
 export const dioramaConfigSchema = z
   .object({
     model: z.string().trim().min(1).meta({
@@ -154,6 +278,9 @@ export const dioramaConfigSchema = z
     }),
     bindings: z.array(deviceBindingSchema).default([]).meta({
       description: 'Device bindings mapping Model Asset nodes to Home Assistant entities.',
+    }),
+    exhibits: z.array(exhibitConfigSchema).default([]).meta({
+      description: 'Non-IoT Exhibits anchored to Model Asset nodes with playful 3D interactions and personal notes.',
     }),
   })
   .strict()
@@ -191,6 +318,26 @@ export const dioramaConfigSchema = z
         });
       }
     }
+
+    for (let i = 0; i < diorama.exhibits.length; i++) {
+      const exhibit = diorama.exhibits[i];
+      if (seenIds.has(exhibit.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['exhibits', i, 'id'],
+          message: `Duplicate interactive id "${exhibit.id}"`,
+        });
+      }
+      seenIds.add(exhibit.id);
+
+      if (exhibit.room !== undefined && !seenRoomIds.has(exhibit.room)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['exhibits', i, 'room'],
+          message: `Unknown room id "${exhibit.room}"`,
+        });
+      }
+    }
   })
   .meta({
     title: 'DioramaConfig',
@@ -217,6 +364,9 @@ export const hakoniwaCardConfigSchema = z
     theme_mode: z.enum(['auto', 'day', 'night']).default('auto').meta({
       description: 'Lighting theme override.',
     }),
+    read_only: z.boolean().default(false).meta({
+      description: 'When true, disables HA control mutations and shows personal Exhibit/note cards on tap.',
+    }),
     diorama: dioramaConfigSchema,
   })
   .strict()
@@ -226,11 +376,16 @@ export const hakoniwaCardConfigSchema = z
   });
 
 export type TapAction = z.infer<typeof tapActionSchema>;
+export type InteractionEffect = z.infer<typeof interactionEffectSchema>;
+export type QuickActionConfig = z.infer<typeof quickActionSchema>;
+export type MusicAssistantConfig = z.infer<typeof musicAssistantConfigSchema>;
 export type EnvironmentConfig = z.infer<typeof environmentSchema>;
 export type RoomConfig = z.infer<typeof roomConfigSchema>;
 export type RoomConfigInput = z.input<typeof roomConfigSchema>;
 export type DeviceBindingConfig = z.infer<typeof deviceBindingSchema>;
 export type DeviceBindingConfigInput = z.input<typeof deviceBindingSchema>;
+export type ExhibitConfig = z.infer<typeof exhibitConfigSchema>;
+export type ExhibitConfigInput = z.input<typeof exhibitConfigSchema>;
 export type DioramaConfig = z.infer<typeof dioramaConfigSchema>;
 export type DioramaConfigInput = z.input<typeof dioramaConfigSchema>;
 export type HakoniwaCardConfig = z.infer<typeof hakoniwaCardConfigSchema>;

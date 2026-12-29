@@ -1,7 +1,9 @@
 import type { HassEntityState } from 'home-assistant-js-websocket';
 import type { DeviceBindingConfig } from '../schema/diorama.ts';
 
-export type EntityStateSnapshot = Pick<HassEntityState, 'entity_id' | 'state' | 'attributes'>;
+export type EntityStateSnapshot = Pick<HassEntityState, 'entity_id' | 'state' | 'attributes'> & {
+  last_changed?: string;
+};
 export type EntityStateMap = Readonly<Record<string, EntityStateSnapshot | undefined>>;
 
 export type EntityAvailability = 'available' | 'unavailable' | 'unknown' | 'missing';
@@ -50,6 +52,11 @@ export type BindingState =
       brightnessPercent: number | null;
       colorTempKelvin: number | null;
       rgbColor: readonly [number, number, number] | null;
+      supportsBrightness: boolean;
+      supportsColorTemp: boolean;
+      supportsRgb: boolean;
+      minColorTempKelvin: number;
+      maxColorTempKelvin: number;
     })
   | (BindingStateBase & {
       kind: 'climate';
@@ -58,11 +65,21 @@ export type BindingState =
       hvacAction: HvacVisualAction;
       targetTemperature: TemperatureValue | null;
       currentTemperature: TemperatureValue | null;
+      hvacModes: string[];
+      fanModes: string[];
+      fanMode: string | null;
+      minTemp: number;
+      maxTemp: number;
+      tempStep: number;
     })
   | (BindingStateBase & {
       kind: 'fan';
       availability: 'available';
       percentage: number | null;
+      presetModes: string[];
+      presetMode: string | null;
+      oscillating: boolean | null;
+      supportsOscillate: boolean;
     })
   | (BindingStateBase & {
       kind: 'humidifier';
@@ -70,17 +87,29 @@ export type BindingState =
       action: HumidifierAction;
       targetHumidity: number | null;
       currentHumidity: number | null;
+      minHumidity: number;
+      maxHumidity: number;
+      availableModes: string[];
+      mode: string | null;
+      deviceClass: string | null;
     })
   | (BindingStateBase & {
       kind: 'media_player';
       availability: 'available';
       playbackState: MediaPlaybackState;
+      mediaTitle: string | null;
+      mediaArtist: string | null;
+      entityPicture: string | null;
+      volumePercent: number | null;
+      sourceList: string[];
+      source: string | null;
     })
   | (BindingStateBase & {
       kind: 'vacuum';
       availability: 'available';
       vacuumState: VacuumState;
       charging: boolean;
+      batteryPercent: number | null;
     })
   | (BindingStateBase & {
       kind: 'cover';
@@ -127,6 +156,10 @@ export type BindingAction =
       serviceData?: Record<string, unknown>;
       intent: 'turn_on' | 'turn_off' | 'custom';
       confirm: boolean;
+    }
+  | {
+      kind: 'animate';
+      entityId: string;
     }
   | {
       kind: 'more-info';
@@ -319,9 +352,38 @@ export function describeBindingState(
   states: EntityStateMap | undefined,
 ): BindingState {
   const domain = getEntityDomain(binding.entity);
-  const entity = states?.[binding.entity];
-  const availability = getEntityAvailability(entity);
+  const primaryEntity = states?.[binding.entity];
+  const primaryAvailability = getEntityAvailability(primaryEntity);
   const telemetry = parseTelemetryReadings(binding.telemetry_entities, states);
+
+  // For media_player bindings backed by Music Assistant, resolve effective playback state from
+  // `music_assistant.player_entity` whenever the primary speaker entity is off/idle/unavailable
+  // or the Music Assistant queue is actively playing/buffering/paused.
+  let effectiveEntityId = binding.entity;
+  let entity = primaryEntity;
+  let availability = primaryAvailability;
+  if (domain === 'media_player' && binding.music_assistant?.player_entity) {
+    const maEntityId = binding.music_assistant.player_entity;
+    const maEntity = states?.[maEntityId];
+    if (maEntity && isEntityAvailable(maEntity)) {
+      const primaryLower =
+        primaryAvailability === 'available' && primaryEntity
+          ? String(primaryEntity.state).trim().toLowerCase()
+          : 'off';
+      const maLower = String(maEntity.state).trim().toLowerCase();
+      const maActive = maLower === 'playing' || maLower === 'buffering' || maLower === 'paused';
+      const primaryInactive =
+        primaryAvailability !== 'available' ||
+        primaryLower === 'off' ||
+        primaryLower === 'standby' ||
+        primaryLower === 'idle';
+      if (maActive || primaryInactive) {
+        effectiveEntityId = maEntityId;
+        entity = maEntity;
+        availability = 'available';
+      }
+    }
+  }
 
   if (availability !== 'available' || !entity) {
     return {
@@ -354,6 +416,19 @@ export function describeBindingState(
             ? Math.round(1_000_000 / miredAttr)
             : null;
       const rgbColor = on ? parseRgbColor(attrs.rgb_color) : null;
+      const rawModes = Array.isArray(attrs.supported_color_modes)
+        ? attrs.supported_color_modes
+            .filter((m): m is string => typeof m === 'string')
+            .map((m) => m.trim().toLowerCase())
+        : [];
+      const supportsRgb = rawModes.some((m) => m === 'rgb' || m === 'rgbw' || m === 'rgbww' || m === 'hs' || m === 'xy');
+      const supportsColorTemp = rawModes.includes('color_temp') || attrs.min_color_temp_kelvin !== undefined || attrs.max_color_temp_kelvin !== undefined;
+      const supportsBrightness =
+        rawModes.length === 0
+          ? attrs.brightness !== undefined
+          : rawModes.some((m) => m !== 'onoff' && m !== 'unknown');
+      const minColorTempKelvin = Math.round(parseNumericValue(attrs.min_color_temp_kelvin) ?? 2200);
+      const maxColorTempKelvin = Math.round(parseNumericValue(attrs.max_color_temp_kelvin) ?? 6500);
 
       return {
         kind: 'light',
@@ -365,6 +440,11 @@ export function describeBindingState(
         brightnessPercent,
         colorTempKelvin,
         rgbColor,
+        supportsBrightness,
+        supportsColorTemp,
+        supportsRgb,
+        minColorTempKelvin: Math.min(minColorTempKelvin, maxColorTempKelvin - 100),
+        maxColorTempKelvin: Math.max(maxColorTempKelvin, minColorTempKelvin + 100),
         telemetry,
       };
     }
@@ -373,6 +453,16 @@ export function describeBindingState(
       const unit = resolveEntityUnit(entity) ?? '°C';
       const targetTemperature = parseTemperature(attrs.temperature, unit);
       const currentTemperature = parseTemperature(attrs.current_temperature, unit);
+      const hvacModes = Array.isArray(attrs.hvac_modes)
+        ? attrs.hvac_modes.filter((m): m is string => typeof m === 'string').map((m) => m.trim().toLowerCase())
+        : [];
+      const fanModes = Array.isArray(attrs.fan_modes)
+        ? attrs.fan_modes.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : [];
+      const fanMode = typeof attrs.fan_mode === 'string' && attrs.fan_mode.trim() ? attrs.fan_mode.trim() : null;
+      const minTemp = parseNumericValue(attrs.min_temp) ?? 16;
+      const maxTemp = parseNumericValue(attrs.max_temp) ?? 30;
+      const tempStep = parseNumericValue(attrs.target_temp_step) ?? 1;
 
       if (stateLower === 'off') {
         return {
@@ -386,6 +476,12 @@ export function describeBindingState(
           hvacAction: 'off',
           targetTemperature,
           currentTemperature,
+          hvacModes,
+          fanModes,
+          fanMode,
+          minTemp,
+          maxTemp,
+          tempStep,
           telemetry,
         };
       }
@@ -422,6 +518,12 @@ export function describeBindingState(
         hvacAction,
         targetTemperature,
         currentTemperature,
+        hvacModes,
+        fanModes,
+        fanMode,
+        minTemp,
+        maxTemp,
+        tempStep,
         telemetry,
       };
     }
@@ -429,6 +531,16 @@ export function describeBindingState(
     case 'fan': {
       const on = stateLower === 'on';
       const pct = on ? parseNumericValue(attrs.percentage) : null;
+      const presetModes = Array.isArray(attrs.preset_modes)
+        ? attrs.preset_modes.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : [];
+      const presetMode =
+        typeof attrs.preset_mode === 'string' && attrs.preset_mode.trim() ? attrs.preset_mode.trim() : null;
+      const features = parseNumericValue(attrs.supported_features);
+      const supportsOscillate =
+        attrs.oscillating !== undefined || (features !== null && (Math.trunc(features) & 2) !== 0);
+      const oscillating = typeof attrs.oscillating === 'boolean' ? attrs.oscillating : null;
+
       return {
         kind: 'fan',
         entityId: binding.entity,
@@ -437,6 +549,10 @@ export function describeBindingState(
         on,
         active: on,
         percentage: pct !== null ? Math.round(pct) : null,
+        presetModes,
+        presetMode,
+        oscillating,
+        supportsOscillate,
         telemetry,
       };
     }
@@ -448,6 +564,14 @@ export function describeBindingState(
         rawAction === 'humidifying' || rawAction === 'drying' || rawAction === 'idle' ? rawAction : 'unknown';
       const targetHumidity = parseNumericValue(attrs.humidity);
       const currentHumidity = parseNumericValue(attrs.current_humidity);
+      const minHumidity = Math.round(parseNumericValue(attrs.min_humidity) ?? 30);
+      const maxHumidity = Math.round(parseNumericValue(attrs.max_humidity) ?? 80);
+      const availableModes = Array.isArray(attrs.available_modes)
+        ? attrs.available_modes.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : [];
+      const mode = typeof attrs.mode === 'string' && attrs.mode.trim() ? attrs.mode.trim() : null;
+      const deviceClass =
+        typeof attrs.device_class === 'string' && attrs.device_class.trim() ? attrs.device_class.trim() : null;
       const active = on && action !== 'idle';
 
       return {
@@ -460,6 +584,11 @@ export function describeBindingState(
         action,
         targetHumidity: targetHumidity !== null ? Math.round(targetHumidity) : null,
         currentHumidity: currentHumidity !== null ? Math.round(currentHumidity) : null,
+        minHumidity,
+        maxHumidity,
+        availableModes,
+        mode,
+        deviceClass,
         telemetry,
       };
     }
@@ -478,15 +607,40 @@ export function describeBindingState(
             : 'unknown';
       const on = stateLower !== 'off' && stateLower !== 'standby';
       const active = stateLower === 'playing' || stateLower === 'buffering' || stateLower === 'on';
+      const mediaTitle =
+        typeof attrs.media_title === 'string' && attrs.media_title.trim() ? attrs.media_title.trim() : null;
+      const mediaArtist =
+        typeof attrs.media_artist === 'string' && attrs.media_artist.trim() ? attrs.media_artist.trim() : null;
+      const entityPictureLocal =
+        typeof attrs.entity_picture_local === 'string' && attrs.entity_picture_local.trim()
+          ? attrs.entity_picture_local.trim()
+          : null;
+      const entityPictureRaw =
+        typeof attrs.entity_picture === 'string' && attrs.entity_picture.trim()
+          ? attrs.entity_picture.trim()
+          : null;
+      const entityPicture = entityPictureLocal ?? entityPictureRaw;
+      const volRaw = parseNumericValue(attrs.volume_level);
+      const volumePercent = volRaw !== null ? Math.max(0, Math.min(100, Math.round(volRaw * 100))) : null;
+      const sourceList = Array.isArray(attrs.source_list)
+        ? attrs.source_list.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : [];
+      const source = typeof attrs.source === 'string' && attrs.source.trim() ? attrs.source.trim() : null;
 
       return {
         kind: 'media_player',
-        entityId: binding.entity,
+        entityId: effectiveEntityId,
         domain,
         availability: 'available',
         on,
         active,
         playbackState,
+        mediaTitle,
+        mediaArtist,
+        entityPicture,
+        volumePercent,
+        sourceList,
+        source,
         telemetry,
       };
     }
@@ -505,6 +659,8 @@ export function describeBindingState(
       const charging = vacuumState === 'docked' && (attrs.charging === true || statusText.includes('charg'));
       const on = vacuumState === 'cleaning' || vacuumState === 'returning' || vacuumState === 'paused' || vacuumState === 'error';
       const active = vacuumState === 'cleaning' || vacuumState === 'returning' || vacuumState === 'error';
+      const batteryRaw = parseNumericValue(attrs.battery ?? attrs.battery_level);
+      const batteryPercent = batteryRaw !== null ? Math.max(0, Math.min(100, Math.round(batteryRaw))) : null;
 
       return {
         kind: 'vacuum',
@@ -515,6 +671,7 @@ export function describeBindingState(
         active,
         vacuumState,
         charging,
+        batteryPercent,
         telemetry,
       };
     }
@@ -628,6 +785,13 @@ export function resolveBindingAction(
   const entity = states?.[binding.entity];
   const supportsDefaultPower = POWER_DOMAINS.has(domain) || domain === 'climate';
   const tapAction = binding.tap_action ?? (supportsDefaultPower ? 'toggle' : 'more-info');
+
+  if (tapAction === 'animate') {
+    return {
+      kind: 'animate',
+      entityId: binding.entity,
+    };
+  }
 
   if (tapAction === 'more-info') {
     return {
@@ -779,20 +943,88 @@ export function createOptimisticSnapshot(
   return null;
 }
 
+export interface OptimisticMatchOptions {
+  /** Require exact state string match even for climate entities (e.g. `set_hvac_mode`). */
+  exactState?: boolean;
+  /** Patched attributes that must also match on the real entity before clearing the override. */
+  patchedAttributes?: Readonly<Record<string, unknown>>;
+}
+
+function attributeMatchesExpected(key: string, actual: unknown, expected: unknown): boolean {
+  if (expected === undefined) return true;
+  if (expected === null) return actual === null || actual === undefined;
+
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+    return expected.every((val, idx) => {
+      const a = actual[idx];
+      if (typeof val === 'number' && typeof a === 'number') {
+        return Math.abs(a - val) <= 20;
+      }
+      return a === val;
+    });
+  }
+
+  if (typeof expected === 'number') {
+    const actualNum = parseNumericValue(actual);
+    if (actualNum === null) return false;
+    const tolerance =
+      key === 'brightness'
+        ? 4
+        : key === 'color_temp_kelvin'
+          ? 120
+          : key === 'volume_level'
+            ? 0.03
+            : key === 'temperature'
+              ? 0.1
+              : key === 'percentage' || key === 'humidity'
+                ? 2
+                : 0.01;
+    return Math.abs(actualNum - expected) <= tolerance;
+  }
+
+  if (typeof expected === 'boolean') {
+    return actual === expected;
+  }
+
+  if (typeof expected === 'string') {
+    return typeof actual === 'string' && actual.trim().toLowerCase() === expected.trim().toLowerCase();
+  }
+
+  return actual === expected;
+}
+
 /**
  * Checks whether a real Home Assistant entity state now agrees with an active optimistic target,
- * accounting for climate units that restore their remembered non-off HVAC mode on `climate.turn_on`.
+ * accounting for climate units that restore their remembered non-off HVAC mode on `climate.turn_on`
+ * as well as patched Inspector Sheet attributes (brightness, color temp, volume, temperature, etc.).
  */
 export function doesRealStateMatchOptimistic(
   real: EntityStateSnapshot | undefined,
   optimistic: EntityStateSnapshot,
+  options?: OptimisticMatchOptions,
 ): boolean {
   if (!real || !isEntityAvailable(real)) return false;
   const realLower = String(real.state ?? '').trim().toLowerCase();
   const optLower = String(optimistic.state ?? '').trim().toLowerCase();
 
-  if (getEntityDomain(optimistic.entity_id) === 'climate') {
-    return optLower === 'off' ? realLower === 'off' : realLower !== 'off';
+  const stateMatched =
+    getEntityDomain(optimistic.entity_id) === 'climate' && !options?.exactState
+      ? optLower === 'off'
+        ? realLower === 'off'
+        : realLower !== 'off'
+      : realLower === optLower;
+
+  if (!stateMatched) return false;
+
+  const patched = options?.patchedAttributes;
+  if (!patched) return true;
+
+  const realAttrs = real.attributes ?? {};
+  for (const [key, expected] of Object.entries(patched)) {
+    if (!attributeMatchesExpected(key, realAttrs[key], expected)) {
+      return false;
+    }
   }
-  return realLower === optLower;
+  return true;
 }

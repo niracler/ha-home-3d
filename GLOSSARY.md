@@ -25,8 +25,12 @@ _避免使用_：Card bundle、Bundle、HA plugin
 _避免使用_：Scene file、Floorplan JSON、Mesh config
 
 **设备绑定（Device Binding）**：
-将**模型资产**中的一个命名空间节点映射到 Home Assistant 实体（及可选的伴随遥测实体）的对应关系，使该节点能实时呈现状态并响应控制操作。
+将**模型资产**中的一个命名空间节点映射到 Home Assistant 实体（及可选的伴随遥测实体、快捷脚本、个人点评与微动效）的对应关系，使该节点能实时呈现状态并响应三手势交互。
 _避免使用_：Device kind、Device role、Widget
+
+**空间展品（Exhibit）**：
+**景箱**中不绑定 Home Assistant 实体的非物联网可点击物件（如收藏玩偶、挂轴、桌搭外设或日常家电），锚定在**模型资产**的命名节点上，用于承载悬停个人点评、单击 3D 互动彩蛋与双击特写。
+_避免使用_：Prop、Furniture item、Museum item
 
 **景箱环境（Environment）**：
 驱动整个**景箱**光照、氛围与在住状态的全局外部输入，包括太阳位置、天气与住户在家状态。
@@ -47,6 +51,10 @@ _避免使用_：Area、Floor、Camera preset、Viewpoint
 **悬浮控制坞（Control Dock）**：
 位于**箱庭卡片**底部的紧凑悬浮控制条，用于在全屋全景、各**房间**与**视图模式**（`3D` / `2D`）之间切换，不增加常驻竖向占空界面。
 _避免使用_：Toolbar、Bottom bar、Nav bar
+
+**聚焦控制条（Inspector Sheet）**：
+长按或右键物联网**设备绑定**时展开的非遮挡极简浮卡（桌面端浮于右上角不替换**悬浮控制坞**，窄屏自动回落到底部），只保留高频微调控件与个人点评，同时保持 3D 景箱视野可实时观察与旋转。
+_避免使用_：Modal、Popup、More-info dialog
 
 **实时状态抽屉（Status Drawer）**：
 点击**箱庭卡片**实时状态入口后按需展开的面板，汇总**景箱环境**读数与全部**设备绑定**清单，并兼顾触屏便捷操作。
