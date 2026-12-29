@@ -351,8 +351,9 @@ export const hakoniwaCardStyles = css`
       border-radius: 12px;
       padding: 8px 12px;
       box-shadow: var(--_shadow-dock);
-      max-width: 264px;
+      max-width: min(360px, calc(100cqi - 24px));
       width: max-content;
+      box-sizing: border-box;
       white-space: normal;
       position: relative;
     }
@@ -378,6 +379,8 @@ export const hakoniwaCardStyles = css`
       display: flex;
       align-items: center;
       gap: 7px;
+      min-width: 0;
+      max-width: 100%;
       font-size: 12.5px;
       line-height: 1.3;
       white-space: nowrap;
@@ -386,6 +389,10 @@ export const hakoniwaCardStyles = css`
     .hover-tag-name {
       font-weight: 500;
       color: var(--_ink);
+      min-width: 0;
+      flex: 0 1 auto;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .hover-tag-state {
@@ -393,6 +400,7 @@ export const hakoniwaCardStyles = css`
       font-family: var(--_mono);
       font-size: 11.5px;
       font-variant-numeric: tabular-nums;
+      flex: none;
     }
 
     .mobile-hint-pill {
@@ -732,8 +740,10 @@ export const hakoniwaCardStyles = css`
       line-height: 1.45;
       color: var(--_ink);
       width: max-content;
-      max-width: 264px;
+      max-width: min(280px, calc(100cqi - 24px));
+      box-sizing: border-box;
       white-space: normal;
+      overflow-wrap: anywhere;
       text-wrap: pretty;
       position: relative;
     }
