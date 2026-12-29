@@ -815,6 +815,9 @@ export class HakoniwaCardElement extends LitElement {
     if (env?.sun_entity) this.watchedEntityIds.add(env.sun_entity);
     if (env?.weather_entity) this.watchedEntityIds.add(env.weather_entity);
     if (env?.person_entity) this.watchedEntityIds.add(env.person_entity);
+    for (const room of config.diorama.rooms) {
+      if (room.illuminance_entity) this.watchedEntityIds.add(room.illuminance_entity);
+    }
     for (const binding of config.diorama.bindings) {
       this.watchedEntityIds.add(binding.entity);
       if (binding.companion_light) {
@@ -2110,7 +2113,7 @@ export class HakoniwaCardElement extends LitElement {
     const hasEnv = Boolean(
       envSummary.presenceText || envSummary.temperatureText || envSummary.weatherLabel,
     );
-    const bindingGroups = groupBindingsByRoom(config.diorama.rooms, config.diorama.bindings);
+    const bindingGroups = groupBindingsByRoom(config.diorama.rooms, config.diorama.bindings, states);
 
     return html`
       <aside
@@ -2167,7 +2170,12 @@ export class HakoniwaCardElement extends LitElement {
             ? html`<div class="drawer-empty">尚未绑定 Home Assistant 设备</div>`
             : bindingGroups.map(
                 (group) => html`
-                  <h4 class="drawer-section-title">${group.roomName}</h4>
+                  <h4 class="drawer-section-title">
+                    <span>${group.roomName}</span>
+                    ${group.illuminanceLabel
+                      ? html`<span class="drawer-section-lux">${group.illuminanceLabel}</span>`
+                      : nothing}
+                  </h4>
                   <ul class="device-list" role="list">
                     ${group.bindings.map((binding) => {
                       const state = describeBindingState(binding, states);

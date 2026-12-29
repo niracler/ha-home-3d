@@ -1654,10 +1654,22 @@ export const hakoniwaCardStyles = css`
 
     .drawer-section-title {
       margin: 12px 0 4px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
       font-size: 11px;
       font-weight: 500;
       color: var(--_ink-subtle);
       letter-spacing: 0.04em;
+    }
+
+    .drawer-section-lux {
+      font-size: 11px;
+      font-weight: 450;
+      letter-spacing: 0;
+      font-variant-numeric: tabular-nums;
+      color: var(--_ink-muted);
     }
 
     .device-list {
