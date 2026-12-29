@@ -428,6 +428,10 @@ export function isBillboardSpriteNode(obj: Pick<THREE.Object3D, 'name' | 'userDa
  * Converts a synthetic trackpad pinch `wheel` event's `deltaY` (`ctrlKey === true`) into a
  * bounded positive zoom scale factor (> 1 zooms in, < 1 zooms out).
  */
+export function computeSunShadowIntensity(viewMode: ViewportMode): number {
+  return viewMode === '2d' ? 0 : 1;
+}
+
 export function computeTrackpadPinchScale(deltaY: number): number {
   if (!Number.isFinite(deltaY) || deltaY === 0) return 1;
   const clamped = THREE.MathUtils.clamp(-deltaY, -120, 120);
@@ -888,7 +892,7 @@ export class HakoniwaSceneEngine {
   private controlsDragging = false;
   private dprRestoreTimer: number | null = null;
   private readonly lastShadowSunPos = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
-  private lastShadowCastEnabled = true;
+  private shadowDirtyFor3D = true;
 
   private lastWidth = 0;
   private lastHeight = 0;
@@ -1155,6 +1159,12 @@ export class HakoniwaSceneEngine {
   }
 
   private invalidateShadows(): void {
+    if (this.viewMode === '2d') {
+      this.shadowDirtyFor3D = true;
+      this.renderer.shadowMap.needsUpdate = false;
+      return;
+    }
+    this.shadowDirtyFor3D = false;
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -1362,9 +1372,36 @@ export class HakoniwaSceneEngine {
     this.updateDeviceEffects(0);
     this.invalidateShadows();
     // Pre-warm interaction glow/particle material variants and compile all WebGL shaders once on
-    // load while static lights stay visible=true so runtime taps never stall shader compilation.
+    // load while static lights stay visible=true and runtime-toggled helper meshes (cutaway caps,
+    // stencil planes, room shade planes, selection reticles, device effects) are temporarily shown
+    // so the first 3D <-> 2D switch, cutaway, hover, or device activation never stalls compilation.
     this.interactionManager.prewarm();
+    const hiddenToRestore: THREE.Object3D[] = [];
+    const forceVisibleForCompile = (obj: THREE.Object3D | null | undefined): void => {
+      if (obj && !obj.visible) {
+        obj.visible = true;
+        hiddenToRestore.push(obj);
+      }
+    };
+    forceVisibleForCompile(this.plinthShadowPlane);
+    forceVisibleForCompile(this.hoverFrame.group);
+    forceVisibleForCompile(this.inspectedFrame.group);
+    for (const roomRig of this.roomRigs.values()) {
+      forceVisibleForCompile(roomRig.floorShadeMesh);
+    }
+    for (const wall of this.cutawayWalls) {
+      forceVisibleForCompile(wall.capPlaneMesh);
+      for (const sm of wall.stencilMeshes) {
+        forceVisibleForCompile(sm);
+      }
+    }
+    for (const rig of this.boundRigs.values()) {
+      forceVisibleForCompile(rig.effectRig?.group);
+    }
     this.renderer.compile(this.scene, this.perspCamera);
+    for (const obj of hiddenToRestore) {
+      obj.visible = false;
+    }
     this.renderFrame();
 
     const info: LoadedDioramaInfo = {
@@ -3168,14 +3205,16 @@ export class HakoniwaSceneEngine {
     this.sunLight.target.position.copy(this.dioramaCenter);
     this.sunLight.color.setHex(plan.sunColor);
     this.sunLight.intensity = is2D ? plan.sunIntensity * 0.45 : plan.sunIntensity;
-    this.sunLight.castShadow = !is2D;
+    // Keep `sunLight.castShadow = true` permanently and modulate shadow visibility via the uniform
+    // `shadow.intensity` instead, avoiding a full WebGL shader-program recompile (`NUM_DIR_LIGHT_SHADOWS`
+    // 1 -> 0 across every PBR material) on the first 3D -> 2D transition.
+    this.sunLight.shadow.intensity = computeSunShadowIntensity(this.viewMode);
 
     const sunMoved =
       !Number.isFinite(this.lastShadowSunPos.x) ||
       this.sunLight.position.distanceToSquared(this.lastShadowSunPos) > 0.0025;
-    if (sunMoved || this.sunLight.castShadow !== this.lastShadowCastEnabled) {
+    if (sunMoved || (!is2D && this.shadowDirtyFor3D)) {
       this.lastShadowSunPos.copy(this.sunLight.position);
-      this.lastShadowCastEnabled = this.sunLight.castShadow;
       this.invalidateShadows();
     }
 
