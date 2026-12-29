@@ -418,7 +418,7 @@ export function isBillboardSpriteNode(obj: Pick<THREE.Object3D, 'name' | 'userDa
 export function computeTrackpadPinchScale(deltaY: number): number {
   if (!Number.isFinite(deltaY) || deltaY === 0) return 1;
   const clamped = THREE.MathUtils.clamp(-deltaY, -120, 120);
-  return Math.exp(clamped * 0.012);
+  return Math.exp(clamped * 0.016);
 }
 
 export function computeLightDimmingFactors(
@@ -1040,17 +1040,17 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.addEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.addEventListener('pointerleave', this.onPointerLeave);
     this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
-    this.renderer.domElement.addEventListener('wheel', this.onPinchWheelCapture, {
+    this.container.addEventListener('wheel', this.onPinchWheelCapture, {
       passive: false,
       capture: true,
     });
-    this.renderer.domElement.addEventListener('gesturestart', this.onWebkitGestureStart as EventListener, {
+    this.container.addEventListener('gesturestart', this.onWebkitGestureStart as EventListener, {
       passive: false,
     });
-    this.renderer.domElement.addEventListener('gesturechange', this.onWebkitGestureChange as EventListener, {
+    this.container.addEventListener('gesturechange', this.onWebkitGestureChange as EventListener, {
       passive: false,
     });
-    this.renderer.domElement.addEventListener('gestureend', this.onWebkitGestureEnd as EventListener, {
+    this.container.addEventListener('gestureend', this.onWebkitGestureEnd as EventListener, {
       passive: false,
     });
     window.addEventListener('pointerup', this.onWindowPointerEnd);
@@ -3382,20 +3382,16 @@ export class HakoniwaSceneEngine {
     }
     const smooth = !this.reducedMotion;
     if (this.viewMode === '2d') {
-      const nextZoom = THREE.MathUtils.clamp(
-        this.orthoCamera.zoom * scaleFactor,
-        this.orthoControls.minZoom,
-        this.orthoControls.maxZoom,
-      );
-      void this.orthoControls.zoomTo(nextZoom, smooth);
+      // Use incremental `zoom()` so 60–120Hz trackpad pinch events accumulate on `_zoomEnd`
+      // instead of overwriting against the lagging current `orthoCamera.zoom`.
+      const deltaZoom = this.orthoCamera.zoom * (scaleFactor - 1);
+      void this.orthoControls.zoom(deltaZoom, smooth);
       this.hasCustom2DCamera = true;
     } else {
-      const nextDistance = THREE.MathUtils.clamp(
-        this.perspControls.distance / scaleFactor,
-        this.perspControls.minDistance,
-        this.perspControls.maxDistance,
-      );
-      void this.perspControls.dollyTo(nextDistance, smooth);
+      // Use incremental `dolly()` so 60–120Hz trackpad pinch events accumulate on `_sphericalEnd.radius`
+      // instead of overwriting against the lagging current `perspControls.distance`.
+      const deltaDistance = this.perspControls.distance * (1 - 1 / scaleFactor);
+      void this.perspControls.dolly(deltaDistance, smooth);
       this.hasCustom3DCamera = true;
     }
     this.markersDirty = true;
@@ -4097,10 +4093,10 @@ export class HakoniwaSceneEngine {
     this.renderer.domElement.removeEventListener('pointercancel', this.onPointerCancel);
     this.renderer.domElement.removeEventListener('pointerleave', this.onPointerLeave);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
-    this.renderer.domElement.removeEventListener('wheel', this.onPinchWheelCapture, { capture: true });
-    this.renderer.domElement.removeEventListener('gesturestart', this.onWebkitGestureStart as EventListener);
-    this.renderer.domElement.removeEventListener('gesturechange', this.onWebkitGestureChange as EventListener);
-    this.renderer.domElement.removeEventListener('gestureend', this.onWebkitGestureEnd as EventListener);
+    this.container.removeEventListener('wheel', this.onPinchWheelCapture, { capture: true });
+    this.container.removeEventListener('gesturestart', this.onWebkitGestureStart as EventListener);
+    this.container.removeEventListener('gesturechange', this.onWebkitGestureChange as EventListener);
+    this.container.removeEventListener('gestureend', this.onWebkitGestureEnd as EventListener);
     window.removeEventListener('pointerup', this.onWindowPointerEnd);
     window.removeEventListener('pointercancel', this.onWindowPointerEnd);
 

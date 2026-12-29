@@ -68,8 +68,8 @@ test('isBillboardSpriteNode detects both glTF extras and sprite node names as re
 test('computeTrackpadPinchScale maps ctrlKey wheel pinch deltas cleanly and bounds extreme spikes', () => {
   const zoomIn = computeTrackpadPinchScale(-12);
   const zoomOut = computeTrackpadPinchScale(12);
-  assert.ok(zoomIn > 1.1 && zoomIn < 1.3, `expected smooth zoom-in, got ${zoomIn}`);
-  assert.ok(zoomOut < 0.9 && zoomOut > 0.75, `expected smooth zoom-out, got ${zoomOut}`);
+  assert.ok(zoomIn > 1.15 && zoomIn < 1.35, `expected smooth zoom-in, got ${zoomIn}`);
+  assert.ok(zoomOut < 0.88 && zoomOut > 0.72, `expected smooth zoom-out, got ${zoomOut}`);
   assert.equal(computeTrackpadPinchScale(0), 1);
   assert.equal(computeTrackpadPinchScale(Number.NaN), 1);
   assert.equal(computeTrackpadPinchScale(-9999), computeTrackpadPinchScale(-120));
