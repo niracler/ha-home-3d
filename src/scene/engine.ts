@@ -42,17 +42,38 @@ import {
 } from './gestures.ts';
 import {
   InteractionEffectManager,
-  createFeatheredAirflowTexture,
-  createMusicNoteTexture,
-  createSoftMistRingTexture,
   type TriggerInteractionResult,
 } from './interactions.ts';
+import {
+  clampHorizontalEffectTravels as clampHorizontalEffectTravelsHelper,
+  createCornerBracketBoxGeometry,
+  createDeviceEffectRig,
+  createSelectionFrameRig,
+  disposeSelectionFrameRig,
+  positionSelectionFrameOnBox,
+  stepDeviceEffects,
+  type DeviceEffectRig,
+  type EffectTextureCache,
+  type SelectionFrameRig,
+} from './effects.ts';
+import {
+  DEFAULT_SAFE_AREA_INSETS,
+  computeOrbitCameraBasis,
+  computeRevealOverlayOffsetDelta,
+  computeSafeAreaFitParams,
+  computeSafeAreaFocalOffset,
+  projectBoxOntoCameraBasis,
+  type SafeAreaInsets,
+} from './framing.ts';
 import {
   computeSunLighting,
   kelvinToHex,
   type SunLightingPlan,
   type SunOverride,
 } from './lighting.ts';
+
+export { createCornerBracketBoxGeometry };
+export type { SafeAreaInsets };
 
 CameraControls.install({ THREE });
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -136,26 +157,9 @@ interface EmissiveMaterialRef {
   isScreenLike: boolean;
 }
 
-interface EffectElement {
-  mesh: THREE.Mesh;
-  material: THREE.MeshBasicMaterial;
-  basePosition: THREE.Vector3;
-  phaseOffset: number;
-  isRing?: boolean;
-}
-
-interface DeviceEffectRig {
-  kind: 'airflow' | 'fan_breeze' | 'updraft' | 'scent_mist' | 'music_notes';
-  group: THREE.Group;
-  elements: EffectElement[];
-  active: boolean;
-  speed: number;
-  maxOpacity: number;
-  travelDistance: number;
-}
-
 interface RoomRig {
   config: RoomConfig;
+  box: THREE.Box3;
   center: THREE.Vector3;
   radius: number;
   width: number;
@@ -202,126 +206,11 @@ interface ExhibitNodeRig {
   emissiveMaterials: Set<THREE.Material>;
 }
 
-interface SelectionFrameRig {
-  group: THREE.Group;
-  fillMesh: THREE.Mesh;
-  fillMat: THREE.MeshBasicMaterial;
-  cornerBars: THREE.Mesh[];
-  cornerBarMat: THREE.MeshBasicMaterial;
-  wireframe: THREE.LineSegments;
-  wireMat: THREE.LineBasicMaterial;
-}
-
 const COMPACT_LIGHT_MAX_EXTENT_M = 0.75;
 const EXHIBIT_OVERRIDE_RADIUS_FINE_PX = 22;
 const EXHIBIT_OVERRIDE_RADIUS_TOUCH_PX = 34;
 const COMPACT_LIGHT_OVERRIDE_RADIUS_FINE_PX = 18;
 const COMPACT_LIGHT_OVERRIDE_RADIUS_TOUCH_PX = 26;
-
-/**
- * Builds unit-cube (`[-0.5, 0.5]^3`) 8-corner architectural L-bracket line segments so hovered and
- * inspected 3D objects (including slender lights and wall-mounted devices) receive an unmistakable
- * 3D frame without obscuring the object's interior silhouette.
- */
-export function createCornerBracketBoxGeometry(armFraction = 0.24): THREE.BufferGeometry {
-  const half = 0.5;
-  const arm = Math.max(0.05, Math.min(0.45, armFraction));
-  const positions: number[] = [];
-  for (const sx of [-1, 1]) {
-    for (const sy of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const cx = sx * half;
-        const cy = sy * half;
-        const cz = sz * half;
-        positions.push(cx, cy, cz, cx - sx * arm, cy, cz);
-        positions.push(cx, cy, cz, cx, cy - sy * arm, cz);
-        positions.push(cx, cy, cz, cx, cy, cz - sz * arm);
-      }
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  return geo;
-}
-
-function createSelectionFrameRig(scene: THREE.Scene, colorHex: number, isActive: boolean): SelectionFrameRig {
-  const group = new THREE.Group();
-  group.visible = false;
-  group.userData.hakoniwaInternal = true;
-
-  const fillMat = new THREE.MeshBasicMaterial({
-    color: colorHex,
-    transparent: true,
-    opacity: isActive ? 0.16 : 0.11,
-    depthWrite: false,
-    toneMapped: false,
-    side: THREE.DoubleSide,
-  });
-  const fillGeo = new THREE.PlaneGeometry(1, 1);
-  fillGeo.rotateX(-Math.PI / 2);
-  const fillMesh = new THREE.Mesh(fillGeo, fillMat);
-  fillMesh.renderOrder = isActive ? 5 : 3;
-  fillMesh.userData.hakoniwaInternal = true;
-  group.add(fillMesh);
-
-  const cornerBarMat = new THREE.MeshBasicMaterial({
-    color: colorHex,
-    transparent: true,
-    opacity: isActive ? 0.96 : 0.88,
-    depthWrite: false,
-    toneMapped: false,
-    side: THREE.DoubleSide,
-  });
-  const cornerBarGeo = new THREE.PlaneGeometry(1, 1);
-  cornerBarGeo.rotateX(-Math.PI / 2);
-  const cornerBars: THREE.Mesh[] = [];
-  const corners: ReadonlyArray<[number, number]> = [
-    [-1, -1],
-    [1, -1],
-    [1, 1],
-    [-1, 1],
-  ];
-  for (const [sx, sz] of corners) {
-    const hBar = new THREE.Mesh(cornerBarGeo, cornerBarMat);
-    hBar.userData = { sx, sz, axis: 'x', hakoniwaInternal: true };
-    hBar.renderOrder = isActive ? 6 : 4;
-    group.add(hBar);
-    cornerBars.push(hBar);
-
-    const vBar = new THREE.Mesh(cornerBarGeo, cornerBarMat);
-    vBar.userData = { sx, sz, axis: 'z', hakoniwaInternal: true };
-    vBar.renderOrder = isActive ? 6 : 4;
-    group.add(vBar);
-    cornerBars.push(vBar);
-  }
-
-  const wireGeo = createCornerBracketBoxGeometry(0.28);
-  const wireMat = new THREE.LineBasicMaterial({
-    color: colorHex,
-    transparent: true,
-    opacity: isActive ? 0.95 : 0.85,
-    depthWrite: false,
-    toneMapped: false,
-  });
-  const wireframe = new THREE.LineSegments(wireGeo, wireMat);
-  wireframe.renderOrder = isActive ? 7 : 5;
-  wireframe.userData.hakoniwaInternal = true;
-  group.add(wireframe);
-
-  scene.add(group);
-  return { group, fillMesh, fillMat, cornerBars, cornerBarMat, wireframe, wireMat };
-}
-
-function disposeSelectionFrameRig(rig: SelectionFrameRig): void {
-  rig.group.removeFromParent();
-  rig.fillMesh.geometry.dispose();
-  rig.fillMat.dispose();
-  const barGeo = rig.cornerBars[0]?.geometry;
-  barGeo?.dispose();
-  rig.cornerBarMat.dispose();
-  rig.wireframe.geometry.dispose();
-  rig.wireMat.dispose();
-}
 
 const MAX_DPR = 2;
 const TOUCH_INTERACTION_DPR = 1.15;
@@ -833,9 +722,11 @@ export class HakoniwaSceneEngine {
   private readonly interactionManager: InteractionEffectManager;
   private readonly disposableGeometries = new Set<THREE.BufferGeometry>();
   private readonly disposableMaterials = new Set<THREE.Material>();
-  private airflowTexture: THREE.CanvasTexture | null = null;
-  private mistRingTexture: THREE.CanvasTexture | null = null;
-  private musicNoteTextures: [THREE.CanvasTexture | null, THREE.CanvasTexture | null] = [null, null];
+  private readonly effectTextures: EffectTextureCache = {
+    airflow: null,
+    mistRing: null,
+    musicNotes: [null, null],
+  };
 
   private viewMode: ViewportMode;
   private themeMode: 'auto' | 'day' | 'night';
@@ -845,9 +736,14 @@ export class HakoniwaSceneEngine {
 
   private dioramaConfig: DioramaConfig | null = null;
   private modelGroup: THREE.Group | null = null;
+  private dioramaBox = new THREE.Box3(new THREE.Vector3(-2.7, 0, -2.2), new THREE.Vector3(2.7, 2.2, 2.2));
   private dioramaRadius = 3.6;
   private dioramaCenter = new THREE.Vector3(0, 0.75, 0);
   private modelFootprint = { width: 5.4, depth: 4.4 };
+  private baseSafeAreaInsets: SafeAreaInsets = { ...DEFAULT_SAFE_AREA_INSETS };
+  private overlaySafeAreaInsets: SafeAreaInsets | null = null;
+  private overlayOffsetApplied = false;
+  private lastFinePointerPos: { x: number; y: number } | null = null;
   private lastOrbitPreset = {
     azimuthDeg: DEFAULT_AZIMUTH_DEG,
     polarDeg: DEFAULT_POLAR_DEG,
@@ -1156,6 +1052,7 @@ export class HakoniwaSceneEngine {
     });
     controls.addEventListener('controlstart', () => {
       this.controlsDragging = true;
+      this.overlayOffsetApplied = false;
       this.applyHoverHighlight(null);
       this.callbacks.onCameraDragStart?.();
       if (isPerspective) {
@@ -1167,6 +1064,12 @@ export class HakoniwaSceneEngine {
     controls.addEventListener('controlend', () => {
       this.controlsDragging = false;
       this.scheduleTouchInteractionSettle();
+    });
+    controls.addEventListener('rest', () => {
+      if (this.disposed || this.controlsDragging || !this.lastFinePointerPos) return;
+      if ((isPerspective && this.viewMode !== '3d') || (!isPerspective && this.viewMode !== '2d')) return;
+      const hit = this.pickBindingAtClientPos(this.lastFinePointerPos.x, this.lastFinePointerPos.y, 'mouse');
+      this.applyHoverHighlight(hit);
     });
   }
 
@@ -1244,6 +1147,7 @@ export class HakoniwaSceneEngine {
     const bounds = new THREE.Box3().setFromObject(gltf.scene);
     const size = bounds.getSize(new THREE.Vector3());
     const center = bounds.getCenter(new THREE.Vector3());
+    this.dioramaBox.copy(bounds);
     this.dioramaCenter.set(center.x, Math.max(0.55, size.y * 0.34), center.z);
     this.dioramaRadius = Math.max(1.8, Math.hypot(size.x, size.z) * 0.5);
     this.modelFootprint = {
@@ -1372,8 +1276,15 @@ export class HakoniwaSceneEngine {
       }
 
       const radius = Math.max(0.95, Math.hypot(width, depth) * 0.5);
+      const roomBox = box.isEmpty()
+        ? new THREE.Box3(
+            new THREE.Vector3(center.x - width * 0.5, 0, center.z - depth * 0.5),
+            new THREE.Vector3(center.x + width * 0.5, 2.0, center.z + depth * 0.5),
+          )
+        : box.clone();
       this.roomRigs.set(room.id, {
         config: room,
+        box: roomBox,
         center,
         radius,
         width,
@@ -1675,33 +1586,42 @@ export class HakoniwaSceneEngine {
         binding.entity.startsWith('humidifier.') &&
         /dehumidifier|抽湿|除湿/i.test(`${binding.entity} ${binding.object} ${binding.name}`);
 
+      const effectResources = {
+        geometries: this.disposableGeometries,
+        materials: this.disposableMaterials,
+        textures: this.effectTextures,
+      };
+      const baseFx = {
+        node,
+        nodeBox,
+        boxSize,
+        boxCenterWorld,
+        dioramaCenter: this.dioramaCenter,
+        clipPlane: parentWall?.clipPlane ?? null,
+        resources: effectResources,
+      };
+
       if (binding.entity.startsWith('climate.') && !nodeBox.isEmpty()) {
-        effectRig = this.createAirflowEffectRig(
-          node,
-          nodeBox,
-          boxSize,
-          boxCenterWorld,
-          louverMesh,
-          parentWall,
-        );
+        effectRig = createDeviceEffectRig({
+          ...baseFx,
+          kind: 'airflow',
+          louverPose: louverMesh ? computeLocalLouverPose(node, louverMesh, boxCenterWorld) : null,
+        });
       } else if (isFanEntity && rotorNode && !nodeBox.isEmpty()) {
-        effectRig = this.createFanBreezeEffectRig(node, rotorNode, parentWall);
+        effectRig = createDeviceEffectRig({ ...baseFx, kind: 'fan_breeze', rotorNode });
       } else if (isFanEntity && !nodeBox.isEmpty()) {
-        effectRig = this.createUpdraftEffectRig(node, nodeBox, boxSize, boxCenterWorld, 0x5ef2ad, 0.66, parentWall);
+        effectRig = createDeviceEffectRig({ ...baseFx, kind: 'updraft', colorHex: 0x5ef2ad, maxOpacity: 0.66 });
       } else if (binding.entity.startsWith('humidifier.') && !nodeBox.isEmpty()) {
-        effectRig = this.createUpdraftEffectRig(
-          node,
-          nodeBox,
-          boxSize,
-          boxCenterWorld,
-          isDehumidifierLike ? 0xffc65c : 0x6cd8ff,
-          isDehumidifierLike ? 0.66 : 0.68,
-          parentWall,
-        );
+        effectRig = createDeviceEffectRig({
+          ...baseFx,
+          kind: 'updraft',
+          colorHex: isDehumidifierLike ? 0xffc65c : 0x6cd8ff,
+          maxOpacity: isDehumidifierLike ? 0.66 : 0.68,
+        });
       } else if (isDiffuserLike && !nodeBox.isEmpty()) {
-        effectRig = this.createScentMistEffectRig(node, nodeBox, boxCenterWorld, parentWall);
+        effectRig = createDeviceEffectRig({ ...baseFx, kind: 'scent_mist' });
       } else if (binding.entity.startsWith('media_player.') && !nodeBox.isEmpty()) {
-        effectRig = this.createMusicNotesEffectRig(node, nodeBox, boxCenterWorld, parentWall);
+        effectRig = createDeviceEffectRig({ ...baseFx, kind: 'music_notes' });
       }
 
       const anchorWorld = boxCenterWorld.clone();
@@ -1884,341 +1804,12 @@ export class HakoniwaSceneEngine {
     this.requestRender();
   }
 
-  private createAirflowEffectRig(
-    node: THREE.Object3D,
-    nodeBox: THREE.Box3,
-    boxSize: THREE.Vector3,
-    boxCenterWorld: THREE.Vector3,
-    louverMesh: THREE.Object3D | null,
-    parentWall: CutawayWallRig | null,
-  ): DeviceEffectRig {
-    const group = new THREE.Group();
-    group.userData.hakoniwaInternal = true;
-    group.visible = false;
-
-    // Anchor strictly to the AC's actual front louver face transformed into `node` local space
-    // so airflow aligns accurately even inside nested or rotated glTF hierarchies.
-    if (louverMesh) {
-      const pose = computeLocalLouverPose(node, louverMesh, boxCenterWorld);
-      group.position.copy(pose.position);
-      group.rotation.y = pose.rotationY;
-    } else {
-      const inward = new THREE.Vector3(
-        this.dioramaCenter.x - boxCenterWorld.x,
-        0,
-        this.dioramaCenter.z - boxCenterWorld.z,
-      );
-      if (inward.lengthSq() > 1e-4) {
-        inward.normalize();
-      } else {
-        inward.set(0, 0, 1);
-      }
-      const originWorld = new THREE.Vector3(
-        boxCenterWorld.x + inward.x * (Math.min(boxSize.x, boxSize.z) * 0.5 + 0.04),
-        nodeBox.min.y + 0.02,
-        boxCenterWorld.z + inward.z * (Math.min(boxSize.x, boxSize.z) * 0.5 + 0.04),
-      );
-      group.position.copy(node.worldToLocal(originWorld));
-      const invWorldQuat = node.getWorldQuaternion(new THREE.Quaternion()).invert();
-      const localInward = inward.clone().applyQuaternion(invWorldQuat);
-      group.rotation.y = Math.atan2(localInward.x, localInward.z);
-    }
-
-    const span = Math.max(0.38, Math.max(boxSize.x, boxSize.z) * 0.78);
-    const bladeGeo = new THREE.PlaneGeometry(0.16, 0.72);
-    this.disposableGeometries.add(bladeGeo);
-    if (!this.airflowTexture) {
-      this.airflowTexture = createFeatheredAirflowTexture();
-    }
-
-    const elements: EffectElement[] = [];
-    for (let i = 0; i < 5; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: this.airflowTexture,
-        color: 0x4bd8ff,
-        transparent: true,
-        opacity: 0,
-        toneMapped: false,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
-      });
-      this.disposableMaterials.add(mat);
-      const mesh = new THREE.Mesh(bladeGeo, mat);
-      const offsetX = (i - 2) * (span * 0.22);
-      const basePos = new THREE.Vector3(offsetX, -0.06, 0.10);
-      mesh.position.copy(basePos);
-      mesh.rotation.x = -0.82;
-      mesh.userData.hakoniwaInternal = true;
-      group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 5 });
-    }
-
-    node.add(group);
-    return { kind: 'airflow', group, elements, active: false, speed: 0.85, maxOpacity: 0.72, travelDistance: 0.78 };
-  }
-
   private clampHorizontalEffectTravels(): void {
-    if (this.pickableMeshes.length === 0) return;
-    const origin = new THREE.Vector3();
-    const dir = new THREE.Vector3();
-    const quat = new THREE.Quaternion();
-    for (const rig of this.boundRigs.values()) {
-      const fx = rig.effectRig;
-      if (!fx || (fx.kind !== 'fan_breeze' && fx.kind !== 'airflow')) continue;
-      fx.group.updateMatrixWorld(true);
-      fx.group.getWorldPosition(origin);
-      fx.group.getWorldQuaternion(quat);
-      dir.set(0, 0, 1).applyQuaternion(quat).normalize();
-      if (fx.kind === 'airflow') {
-        dir.y -= 0.45;
-        dir.normalize();
-      }
-      this.raycaster.set(origin, dir);
-      const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
-      for (const hit of hits) {
-        if (this.meshToBindingId.get(hit.object) === rig.binding.id) continue;
-        if (hit.distance < 0.08) continue;
-        const maxClear = Math.max(0.22, hit.distance - 0.14);
-        if (maxClear < fx.travelDistance) {
-          fx.travelDistance = maxClear;
-        }
-        break;
-      }
-    }
-  }
-
-  private createFanBreezeEffectRig(
-    node: THREE.Object3D,
-    rotorNode: THREE.Object3D,
-    parentWall: CutawayWallRig | null,
-  ): DeviceEffectRig {
-    const group = new THREE.Group();
-    group.userData.hakoniwaInternal = true;
-    group.visible = false;
-    node.updateMatrixWorld(true);
-    rotorNode.updateMatrixWorld(true);
-    const localRotorPos = node.worldToLocal(rotorNode.getWorldPosition(new THREE.Vector3()));
-    group.position.set(localRotorPos.x, localRotorPos.y, localRotorPos.z + 0.09);
-
-    const wispGeo = new THREE.PlaneGeometry(0.13, 0.62);
-    wispGeo.rotateX(Math.PI / 2);
-    this.disposableGeometries.add(wispGeo);
-    const ringGeo = new THREE.PlaneGeometry(0.36, 0.36);
-    this.disposableGeometries.add(ringGeo);
-    if (!this.airflowTexture) {
-      this.airflowTexture = createFeatheredAirflowTexture();
-    }
-    if (!this.mistRingTexture) {
-      this.mistRingTexture = createSoftMistRingTexture();
-    }
-
-    const elements: EffectElement[] = [];
-    for (let i = 0; i < 5; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: this.airflowTexture,
-        color: 0x7aefff,
-        transparent: true,
-        opacity: 0,
-        toneMapped: false,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
-      });
-      this.disposableMaterials.add(mat);
-      const mesh = new THREE.Mesh(wispGeo, mat);
-      const basePos = new THREE.Vector3((i - 2) * 0.085, (i % 2 === 0 ? 0.045 : -0.045), 0.06);
-      mesh.position.copy(basePos);
-      mesh.userData.hakoniwaInternal = true;
-      group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 5 });
-    }
-
-    for (let r = 0; r < 2; r++) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        map: this.mistRingTexture,
-        color: 0x8ef2ff,
-        transparent: true,
-        opacity: 0,
-        toneMapped: false,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
-      });
-      this.disposableMaterials.add(ringMat);
-      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-      const basePos = new THREE.Vector3(0, 0, 0.06);
-      ringMesh.position.copy(basePos);
-      ringMesh.userData.hakoniwaInternal = true;
-      group.add(ringMesh);
-      elements.push({ mesh: ringMesh, material: ringMat, basePosition: basePos, phaseOffset: r * 0.5, isRing: true });
-    }
-
-    node.add(group);
-    return { kind: 'fan_breeze', group, elements, active: false, speed: 0.96, maxOpacity: 0.68, travelDistance: 0.92 };
-  }
-
-  private createUpdraftEffectRig(
-    node: THREE.Object3D,
-    nodeBox: THREE.Box3,
-    boxSize: THREE.Vector3,
-    boxCenterWorld: THREE.Vector3,
-    colorHex: number,
-    maxOpacity: number,
-    parentWall: CutawayWallRig | null,
-  ): DeviceEffectRig {
-    const group = new THREE.Group();
-    group.userData.hakoniwaInternal = true;
-    group.visible = false;
-
-    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.02, boxCenterWorld.z);
-    group.position.copy(node.worldToLocal(topWorld));
-
-    const wispGeo = new THREE.PlaneGeometry(0.13, 0.44);
-    this.disposableGeometries.add(wispGeo);
-    const ringGeo = new THREE.PlaneGeometry(0.36, 0.36);
-    ringGeo.rotateX(-Math.PI / 2);
-    this.disposableGeometries.add(ringGeo);
-    if (!this.airflowTexture) {
-      this.airflowTexture = createFeatheredAirflowTexture();
-    }
-    if (!this.mistRingTexture) {
-      this.mistRingTexture = createSoftMistRingTexture();
-    }
-
-    const spread = Math.max(0.055, Math.min(boxSize.x, boxSize.z) * 0.28);
-    const elements: EffectElement[] = [];
-    for (let i = 0; i < 5; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: this.airflowTexture,
-        color: colorHex,
-        transparent: true,
-        opacity: 0,
-        toneMapped: false,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
-      });
-      this.disposableMaterials.add(mat);
-      const mesh = new THREE.Mesh(wispGeo, mat);
-      const angle = (i / 5) * Math.PI * 2;
-      const basePos = new THREE.Vector3(Math.cos(angle) * spread, 0.06, Math.sin(angle) * spread);
-      mesh.position.copy(basePos);
-      mesh.userData.hakoniwaInternal = true;
-      group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 5 });
-    }
-
-    for (let r = 0; r < 2; r++) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        map: this.mistRingTexture,
-        color: colorHex,
-        transparent: true,
-        opacity: 0,
-        toneMapped: false,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
-      });
-      this.disposableMaterials.add(ringMat);
-      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-      const basePos = new THREE.Vector3(0, 0.04, 0);
-      ringMesh.position.copy(basePos);
-      ringMesh.userData.hakoniwaInternal = true;
-      group.add(ringMesh);
-      elements.push({ mesh: ringMesh, material: ringMat, basePosition: basePos, phaseOffset: r * 0.5, isRing: true });
-    }
-
-    node.add(group);
-    return { kind: 'updraft', group, elements, active: false, speed: 0.68, maxOpacity, travelDistance: 0.62 };
-  }
-
-  private createScentMistEffectRig(
-    node: THREE.Object3D,
-    nodeBox: THREE.Box3,
-    boxCenterWorld: THREE.Vector3,
-    parentWall: CutawayWallRig | null,
-  ): DeviceEffectRig {
-    const group = new THREE.Group();
-    group.userData.hakoniwaInternal = true;
-    group.visible = false;
-
-    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.02, boxCenterWorld.z);
-    group.position.copy(node.worldToLocal(topWorld));
-
-    const puffGeo = new THREE.PlaneGeometry(0.14, 0.14);
-    this.disposableGeometries.add(puffGeo);
-    if (!this.mistRingTexture) {
-      this.mistRingTexture = createSoftMistRingTexture();
-    }
-
-    const elements: EffectElement[] = [];
-    for (let i = 0; i < 4; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: this.mistRingTexture,
-        color: 0xffe094,
-        transparent: true,
-        opacity: 0,
-        toneMapped: false,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
-      });
-      this.disposableMaterials.add(mat);
-      const mesh = new THREE.Mesh(puffGeo, mat);
-      const basePos = new THREE.Vector3((i - 1.5) * 0.024, 0.02, 0);
-      mesh.position.copy(basePos);
-      mesh.userData.hakoniwaInternal = true;
-      group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 4 });
-    }
-
-    node.add(group);
-    return { kind: 'scent_mist', group, elements, active: false, speed: 0.50, maxOpacity: 0.68, travelDistance: 0.52 };
-  }
-
-  private createMusicNotesEffectRig(
-    node: THREE.Object3D,
-    nodeBox: THREE.Box3,
-    boxCenterWorld: THREE.Vector3,
-    parentWall: CutawayWallRig | null,
-  ): DeviceEffectRig {
-    const group = new THREE.Group();
-    group.userData.hakoniwaInternal = true;
-    group.visible = false;
-
-    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.07, boxCenterWorld.z);
-    group.position.copy(node.worldToLocal(topWorld));
-
-    if (!this.musicNoteTextures[0]) {
-      this.musicNoteTextures = [createMusicNoteTexture('♪'), createMusicNoteTexture('♫')];
-    }
-    const noteGeo = new THREE.PlaneGeometry(0.20, 0.20);
-    this.disposableGeometries.add(noteGeo);
-
-    const elements: EffectElement[] = [];
-    for (let i = 0; i < 3; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: this.musicNoteTextures[i % 2],
-        color: 0xf07c3e,
-        transparent: true,
-        opacity: 0,
-        toneMapped: false,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
-      });
-      this.disposableMaterials.add(mat);
-      const mesh = new THREE.Mesh(noteGeo, mat);
-      const basePos = new THREE.Vector3((i - 1) * 0.065, 0.03, 0);
-      mesh.position.copy(basePos);
-      mesh.userData.hakoniwaInternal = true;
-      group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
-    }
-
-    node.add(group);
-    return { kind: 'music_notes', group, elements, active: false, speed: 0.48, maxOpacity: 0.94, travelDistance: 0.58 };
+    const items = Array.from(this.boundRigs.values(), (rig) => ({
+      bindingId: rig.binding.id,
+      effectRig: rig.effectRig,
+    }));
+    clampHorizontalEffectTravelsHelper(items, this.pickableMeshes, this.meshToBindingId, this.raycaster);
   }
 
   private applyBindingStateVisuals(rig: BoundNodeRig, state: BindingState): void {
@@ -2494,9 +2085,34 @@ export class HakoniwaSceneEngine {
     return { bubbleText: null, secretTriggered: false };
   }
 
+  private getActiveSafeAreaInsets(): SafeAreaInsets {
+    const base = this.baseSafeAreaInsets;
+    const overlay = this.overlaySafeAreaInsets;
+    if (!overlay) return base;
+    return {
+      top: Math.max(base.top, overlay.top),
+      right: Math.max(base.right, overlay.right),
+      bottom: Math.max(base.bottom, overlay.bottom),
+      left: Math.max(base.left, overlay.left),
+    };
+  }
+
+  private getVisibleWorldHeightAtDepth(depth: number): number {
+    if (this.viewMode === '2d') {
+      return (this.orthoCamera.top - this.orthoCamera.bottom) / Math.max(0.1, this.orthoCamera.zoom);
+    }
+    return 2 * Math.max(0.5, depth) * Math.tan(THREE.MathUtils.degToRad(this.perspCamera.fov) * 0.5);
+  }
+
+  /** Updates persistent UI chrome insets (top HUD header, bottom dock) for safe-area framing. */
+  setBaseSafeArea(insets: SafeAreaInsets): void {
+    this.baseSafeAreaInsets = { ...insets };
+  }
+
   /**
-   * Smoothly focuses the camera on a specific Binding or Exhibit with breathing room above the
-   * bottom Inspector Sheet.
+   * Smoothly focuses the camera on a specific Binding or Exhibit using `camera-controls`'s native
+   * `getDistanceToFitBox` and `setFocalOffset` so all 8 bounding corners stay inside the
+   * unobstructed safe area across widescreens, narrow desktops, iPads, and phones.
    */
   focusObject(targetId: string, animate = true): boolean {
     const bindingRig = this.boundRigs.get(targetId);
@@ -2505,13 +2121,19 @@ export class HakoniwaSceneEngine {
     if (!rig || !this.modelGroup) return false;
 
     const shouldAnimate = animate && !this.reducedMotion;
+    this.applyHoverHighlight(null);
     rig.root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(rig.root);
+    const box = new THREE.Box3();
+    for (const mesh of rig.meshes) {
+      box.expandByObject(mesh);
+    }
+    if (box.isEmpty()) {
+      box.setFromObject(rig.root);
+    }
     const size = box.isEmpty() ? new THREE.Vector3(0.4, 0.4, 0.4) : box.getSize(new THREE.Vector3());
     const center = box.isEmpty()
       ? rig.root.getWorldPosition(new THREE.Vector3())
       : box.getCenter(new THREE.Vector3());
-    const objRadius = THREE.MathUtils.clamp(Math.hypot(size.x, size.y, size.z) * 0.5, 0.32, 1.45);
 
     if (this.focusedTargetId === null) {
       this.preFocusRoomId = this.activeRoomId;
@@ -2526,6 +2148,10 @@ export class HakoniwaSceneEngine {
     };
     this.callbacks.onFocusTarget?.(targetRef);
 
+    const insets = this.getActiveSafeAreaInsets();
+    const w = Math.max(1, this.lastWidth);
+    const h = Math.max(1, this.lastHeight);
+
     if (this.viewMode === '2d') {
       const aspect = this.getViewportAspect();
       const fullHalfHeight = computeOrthoHalfHeight(
@@ -2533,19 +2159,25 @@ export class HakoniwaSceneEngine {
         this.modelFootprint.depth,
         aspect,
       );
-      const objHalfHeight = computeOrthoHalfHeight(
-        Math.max(0.9, size.x * 2.2),
-        Math.max(0.9, size.z * 2.2),
-        aspect,
-        1.35,
+      const fit = computeSafeAreaFitParams(
+        { width: Math.max(0.9, size.x * 1.4), height: Math.max(0.9, size.z * 1.4), depth: 0.5 },
+        insets,
+        w,
+        h,
+        0.74,
+        0.9,
       );
+      const objHalfHeight = computeOrthoHalfHeight(fit.fitWidth, fit.fitHeight, aspect, 1.0);
       const targetZoom = THREE.MathUtils.clamp(
         fullHalfHeight / Math.max(0.3, objHalfHeight),
         1.4,
         this.orthoControls.maxZoom,
       );
+      const visibleH = (this.orthoCamera.top - this.orthoCamera.bottom) / targetZoom;
+      const offset = computeSafeAreaFocalOffset(insets, w, h, visibleH);
       void this.orthoControls.setLookAt(center.x, 18, center.z + 0.001, center.x, 0, center.z, shouldAnimate);
       void this.orthoControls.zoomTo(targetZoom, shouldAnimate);
+      void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     } else {
       this.perspControls.getPosition(this.tmpCamPos, false);
       let az = Math.atan2(this.tmpCamPos.x - center.x, this.tmpCamPos.z - center.z);
@@ -2553,25 +2185,26 @@ export class HakoniwaSceneEngine {
         az = THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg);
       }
       const pol = THREE.MathUtils.degToRad(44);
-      const aspect = this.getViewportAspect();
-      const vFovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
-      const halfV = Math.tan(vFovRad / 2);
-      const halfH = halfV * aspect;
-      // Reserve vertical safe margin for top HUD and bottom dock so slender objects (e.g. floor
-      // lamps) keep both their shade and base comfortably framed.
-      const fitVerticalDist = (Math.max(size.y, 0.45) * 0.5) / (halfV * 0.58);
-      const fitHorizontalDist = (Math.max(size.x, size.z, 0.45) * 0.5) / (halfH * 0.62);
-      const fitRadiusDist = computePerspectiveFitDistance(objRadius, this.perspCamera.fov, aspect, 3.15);
-      const dist = THREE.MathUtils.clamp(
-        Math.max(fitRadiusDist, fitVerticalDist, fitHorizontalDist),
-        2.05,
-        5.8,
+      const basis = computeOrbitCameraBasis(az, pol);
+      const extents = projectBoxOntoCameraBasis(box, basis);
+      const fit = computeSafeAreaFitParams(extents, insets, w, h, 0.72, 0.48);
+      const dist = Math.max(
+        1.85,
+        this.perspControls.getDistanceToFitBox(fit.fitWidth, fit.fitHeight, fit.fitDepth, false),
       );
+      this.perspControls.maxDistance = Math.max(this.perspControls.maxDistance, dist * 2.2);
+      const requiredFar = Math.max(120, dist * 4);
+      if (this.perspCamera.far < requiredFar) {
+        this.perspCamera.far = requiredFar;
+        this.perspCamera.updateProjectionMatrix();
+      }
       const lookY = Math.max(0.15, center.y);
       const x = center.x + dist * Math.sin(pol) * Math.sin(az);
       const y = lookY + dist * Math.cos(pol);
       const z = center.z + dist * Math.sin(pol) * Math.cos(az);
+      const offset = computeSafeAreaFocalOffset(insets, w, h, this.getVisibleWorldHeightAtDepth(dist));
       void this.perspControls.setLookAt(x, y, z, center.x, lookY, center.z, shouldAnimate);
+      void this.perspControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     }
 
     if (!shouldAnimate) {
@@ -2637,78 +2270,75 @@ export class HakoniwaSceneEngine {
   }
 
   /**
-   * When a bottom-docked Inspector Sheet opens on a narrow viewport and covers the target device,
-   * smoothly pans the camera downward in view-plane space so the device stays visible above the
-   * sheet while adjusting sliders.
+   * Adapts framing via `camera-controls`'s native `setFocalOffset` whenever a desktop right
+   * Inspector Card or narrow mobile bottom sheet opens so the inspected target stays unobstructed.
    */
-  ensureTargetVisibleAboveBottomSheet(
-    targetId: string,
-    sheetHeightPx: number,
+  setOverlaySafeArea(
+    insets: SafeAreaInsets | null,
+    targetId: string | null,
     animate = true,
   ): void {
-    if (this.disposed || this.lastHeight <= 0 || sheetHeightPx <= 0) return;
+    if (this.disposed) return;
+    this.overlaySafeAreaInsets = insets ? { ...insets } : null;
+    if (this.lastWidth <= 0 || this.lastHeight <= 0) return;
+    const shouldAnimate = animate && !this.reducedMotion;
+
+    if (!insets) {
+      if (this.focusedTargetId) {
+        this.focusObject(this.focusedTargetId, shouldAnimate);
+      } else if (this.overlayOffsetApplied) {
+        this.overlayOffsetApplied = false;
+        const depth = this.activeControls.getPosition(this.tmpCamPos, true).distanceTo(
+          this.activeControls.getTarget(this.tmpTarget, true),
+        );
+        const baseOffset = computeSafeAreaFocalOffset(
+          this.baseSafeAreaInsets,
+          this.lastWidth,
+          this.lastHeight,
+          this.getVisibleWorldHeightAtDepth(depth),
+        );
+        void this.activeControls.setFocalOffset(baseOffset.x, baseOffset.y, 0, shouldAnimate);
+        this.requestRender();
+      }
+      return;
+    }
+
+    if (targetId && this.focusedTargetId === targetId) {
+      this.focusObject(targetId, shouldAnimate);
+      return;
+    }
+
+    if (!targetId) return;
     const rig = this.boundRigs.get(targetId) ?? this.exhibitRigs.get(targetId);
     if (!rig) return;
-
-    const safeTopY = 82;
-    const safeBottomY = this.lastHeight - sheetHeightPx - 28;
-    if (safeBottomY <= safeTopY + 32) return;
 
     this.tmpCenter.copy(rig.localCenter);
     rig.root.localToWorld(this.tmpCenter);
     this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
     if (this.tmpProjectedCenter.z < -1 || this.tmpProjectedCenter.z > 1) return;
 
+    const screenX = (this.tmpProjectedCenter.x * 0.5 + 0.5) * this.lastWidth;
     const screenY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * this.lastHeight;
-    if (screenY <= safeBottomY) return;
-
-    const desiredY = Math.max(safeTopY + 24, safeTopY + (safeBottomY - safeTopY) * 0.58);
-    const pixelShift = screenY - desiredY;
-    if (pixelShift <= 4) return;
-
-    const shouldAnimate = animate && !this.reducedMotion;
-    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.activeCamera.quaternion).normalize();
-
     this.activeControls.getPosition(this.tmpCamPos, false);
-    this.activeControls.getTarget(this.tmpTarget, false);
+    const visibleH = this.getVisibleWorldHeightAtDepth(this.tmpCamPos.distanceTo(this.tmpCenter));
+    const delta = computeRevealOverlayOffsetDelta(
+      screenX,
+      screenY,
+      this.getActiveSafeAreaInsets(),
+      this.lastWidth,
+      this.lastHeight,
+      visibleH,
+    );
+    if (!delta) return;
 
-    let metersPerPx: number;
-    if (this.viewMode === '2d') {
-      const visibleWorldH = (this.orthoCamera.top - this.orthoCamera.bottom) / Math.max(0.1, this.orthoCamera.zoom);
-      metersPerPx = visibleWorldH / this.lastHeight;
-    } else {
-      const depth = Math.max(0.5, this.tmpCamPos.distanceTo(this.tmpCenter));
-      const vFovRad = THREE.MathUtils.degToRad(this.perspCamera.fov);
-      metersPerPx = (2 * depth * Math.tan(vFovRad / 2)) / this.lastHeight;
-    }
-
-    const shiftVec = camUp.multiplyScalar(-pixelShift * metersPerPx);
-    const nextCam = this.tmpCamPos.clone().add(shiftVec);
-    const nextTarget = this.tmpTarget.clone().add(shiftVec);
-
-    if (this.viewMode === '2d') {
-      this.hasCustom2DCamera = true;
-      void this.orthoControls.setLookAt(
-        nextCam.x,
-        nextCam.y,
-        nextCam.z,
-        nextTarget.x,
-        nextTarget.y,
-        nextTarget.z,
-        shouldAnimate,
-      );
-    } else {
-      this.hasCustom3DCamera = true;
-      void this.perspControls.setLookAt(
-        nextCam.x,
-        nextCam.y,
-        nextCam.z,
-        nextTarget.x,
-        nextTarget.y,
-        nextTarget.z,
-        shouldAnimate,
-      );
-    }
+    const currentOffset = this.activeControls.getFocalOffset(this.tmpTarget, true);
+    this.overlayOffsetApplied = true;
+    void this.activeControls.setFocalOffset(
+      currentOffset.x + delta.x,
+      currentOffset.y + delta.y,
+      currentOffset.z,
+      shouldAnimate,
+    );
     this.requestRender();
   }
 
@@ -2799,8 +2429,10 @@ export class HakoniwaSceneEngine {
 
     this.activeRoomId = roomId;
     this.focusedTargetId = null;
+    this.overlayOffsetApplied = false;
     this.hasCustom3DCamera = false;
     this.hasCustom2DCamera = false;
+    this.applyHoverHighlight(null);
     this.callbacks.onRoomChange?.(roomId);
     this.callbacks.onFocusTarget?.(null);
 
@@ -2906,9 +2538,11 @@ export class HakoniwaSceneEngine {
     this.positionPerspectiveCamera(
       this.dioramaCenter,
       this.dioramaRadius,
+      this.dioramaBox,
       azimuthDeg,
       polarDeg,
       distanceScale,
+      0.86,
       shouldAnimate,
     );
     if (!shouldAnimate) {
@@ -2930,9 +2564,11 @@ export class HakoniwaSceneEngine {
       this.positionPerspectiveCamera(
         roomRig.center,
         roomRig.radius,
+        roomRig.box,
         roomRig.config.azimuth ?? this.lastOrbitPreset.azimuthDeg,
         roomRig.config.polar ?? DEFAULT_ROOM_POLAR_DEG,
         roomRig.config.distance_scale ?? DEFAULT_ROOM_DISTANCE_SCALE,
+        0.84,
         animate,
       );
       return;
@@ -2940,15 +2576,21 @@ export class HakoniwaSceneEngine {
     this.positionPerspectiveCamera(
       this.dioramaCenter,
       this.dioramaRadius,
+      this.dioramaBox,
       this.lastOrbitPreset.azimuthDeg,
       this.lastOrbitPreset.polarDeg,
       this.lastOrbitPreset.distanceScale,
+      0.86,
       animate,
     );
   }
 
   private positionOrthographicCameraForRoom(roomRig: RoomRig | null, animate: boolean): void {
+    const w = Math.max(1, this.lastWidth);
+    const h = Math.max(1, this.lastHeight);
     if (!roomRig) {
+      const visibleH = this.orthoCamera.top - this.orthoCamera.bottom;
+      const offset = computeSafeAreaFocalOffset(this.baseSafeAreaInsets, w, h, visibleH);
       void this.orthoControls.setLookAt(
         this.dioramaCenter.x,
         18,
@@ -2959,6 +2601,7 @@ export class HakoniwaSceneEngine {
         animate,
       );
       void this.orthoControls.zoomTo(1, animate);
+      void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, animate);
       return;
     }
 
@@ -2968,12 +2611,22 @@ export class HakoniwaSceneEngine {
       this.modelFootprint.depth,
       aspect,
     );
-    const roomHalfHeight = computeOrthoHalfHeight(roomRig.width, roomRig.depth, aspect, 1.32);
+    const fit = computeSafeAreaFitParams(
+      { width: roomRig.width, height: roomRig.depth, depth: 0.5 },
+      this.baseSafeAreaInsets,
+      w,
+      h,
+      0.84,
+      1.0,
+    );
+    const roomHalfHeight = computeOrthoHalfHeight(fit.fitWidth, fit.fitHeight, aspect, 1.0);
     const targetZoom = THREE.MathUtils.clamp(
       fullHalfHeight / Math.max(0.25, roomHalfHeight),
       1,
       this.orthoControls.maxZoom,
     );
+    const visibleH = (this.orthoCamera.top - this.orthoCamera.bottom) / targetZoom;
+    const offset = computeSafeAreaFocalOffset(this.baseSafeAreaInsets, w, h, visibleH);
     void this.orthoControls.setLookAt(
       roomRig.center.x,
       18,
@@ -2984,24 +2637,40 @@ export class HakoniwaSceneEngine {
       animate,
     );
     void this.orthoControls.zoomTo(targetZoom, animate);
+    void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, animate);
   }
 
   private positionPerspectiveCamera(
     targetCenter: THREE.Vector3,
     targetRadius: number,
+    targetBox: THREE.Box3,
     azimuthDeg: number,
     polarDeg: number,
     distanceScale: number,
+    safeFillRatio: number,
     animate: boolean,
   ): void {
     const az = THREE.MathUtils.degToRad(azimuthDeg);
     const pol = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(polarDeg, 8, 82));
-    const dist = computePerspectiveFitDistance(
+    const legacyDist = computePerspectiveFitDistance(
       targetRadius,
       this.perspCamera.fov,
       this.getViewportAspect(),
       distanceScale,
     );
+    const basis = computeOrbitCameraBasis(az, pol);
+    const extents = projectBoxOntoCameraBasis(targetBox, basis);
+    const fit = computeSafeAreaFitParams(
+      extents,
+      this.baseSafeAreaInsets,
+      Math.max(1, this.lastWidth),
+      Math.max(1, this.lastHeight),
+      safeFillRatio,
+      0.9,
+    );
+    const safeFitDist = this.perspControls.getDistanceToFitBox(fit.fitWidth, fit.fitHeight, fit.fitDepth, false);
+    const dist = Math.max(legacyDist, safeFitDist);
+
     this.perspControls.maxDistance = Math.max(28, dist * 2.2);
     const requiredFar = Math.max(120, dist * 4);
     if (this.perspCamera.far < requiredFar) {
@@ -3011,7 +2680,14 @@ export class HakoniwaSceneEngine {
     const x = targetCenter.x + dist * Math.sin(pol) * Math.sin(az);
     const y = targetCenter.y + dist * Math.cos(pol);
     const z = targetCenter.z + dist * Math.sin(pol) * Math.cos(az);
+    const offset = computeSafeAreaFocalOffset(
+      this.baseSafeAreaInsets,
+      Math.max(1, this.lastWidth),
+      Math.max(1, this.lastHeight),
+      this.getVisibleWorldHeightAtDepth(dist),
+    );
     void this.perspControls.setLookAt(x, y, z, targetCenter.x, targetCenter.y, targetCenter.z, animate);
+    void this.perspControls.setFocalOffset(offset.x, offset.y, 0, animate);
   }
 
   resetView(animate = true): void {
@@ -3496,97 +3172,20 @@ export class HakoniwaSceneEngine {
   };
 
   private updateDeviceEffects(dtSec: number): boolean {
-    let anyActive = false;
     if (!this.reducedMotion) {
       this.effectClockSec += dtSec;
     }
+    const effectRigs: Array<DeviceEffectRig | null> = [];
     for (const rig of this.boundRigs.values()) {
-      const fx = rig.effectRig;
-      if (!fx || !fx.active) continue;
-      if (!this.reducedMotion) {
-        anyActive = true;
-      }
-      for (const el of fx.elements) {
-        const p = this.reducedMotion
-          ? 0.38 + el.phaseOffset * 0.28
-          : (this.effectClockSec * fx.speed + el.phaseOffset) % 1;
-        const alpha = this.reducedMotion
-          ? fx.maxOpacity * 0.72
-          : Math.sin(p * Math.PI) * fx.maxOpacity;
-        el.material.opacity = alpha;
-        if (fx.kind === 'airflow') {
-          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.04;
-          const travel = fx.travelDistance;
-          el.mesh.position.set(
-            el.basePosition.x + sway,
-            el.basePosition.y - p * (travel * 0.72),
-            el.basePosition.z + p * travel,
-          );
-          const scale = 0.76 + p * 0.52;
-          el.mesh.scale.set(scale, scale, 1);
-        } else if (fx.kind === 'fan_breeze') {
-          const travel = fx.travelDistance;
-          if (el.isRing) {
-            el.material.opacity = alpha * 0.82;
-            el.mesh.position.set(el.basePosition.x, el.basePosition.y, el.basePosition.z + p * (travel * 0.88));
-            const ringScale = 0.42 + p * 0.92;
-            el.mesh.scale.setScalar(ringScale);
-          } else {
-            const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.032;
-            const lengthScale = Math.min(1, travel / 0.62);
-            el.mesh.position.set(
-              el.basePosition.x + sway,
-              el.basePosition.y,
-              el.basePosition.z + p * travel,
-            );
-            const scale = (0.72 + p * 0.58) * lengthScale;
-            el.mesh.scale.set(0.75 + p * 0.45, 1, scale);
-          }
-        } else if (fx.kind === 'updraft') {
-          if (el.isRing) {
-            el.material.opacity = alpha * 0.80;
-            el.mesh.position.set(el.basePosition.x, el.basePosition.y + p * 0.56, el.basePosition.z);
-            const ringScale = 0.52 + p * 1.12;
-            el.mesh.scale.set(ringScale, 1, ringScale);
-          } else {
-            const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.032;
-            el.mesh.position.set(
-              el.basePosition.x + sway,
-              el.basePosition.y + p * 0.62,
-              el.basePosition.z,
-            );
-            fx.group.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
-            el.mesh.quaternion.copy(this.tmpParentQuat);
-            const scale = 0.78 + p * 0.52;
-            el.mesh.scale.set(scale, scale, 1);
-          }
-        } else if (fx.kind === 'scent_mist') {
-          const curlX = Math.sin(p * Math.PI * 2.5 + el.phaseOffset * 6.28) * 0.055;
-          const curlZ = Math.cos(p * Math.PI * 2.0 + el.phaseOffset * 6.28) * 0.038;
-          el.mesh.position.set(
-            el.basePosition.x + curlX,
-            el.basePosition.y + p * 0.52,
-            el.basePosition.z + curlZ,
-          );
-          fx.group.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
-          el.mesh.quaternion.copy(this.tmpParentQuat);
-          const scale = 0.72 + p * 1.15;
-          el.mesh.scale.setScalar(scale);
-        } else if (fx.kind === 'music_notes') {
-          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.085;
-          el.mesh.position.set(
-            el.basePosition.x + sway,
-            el.basePosition.y + p * 0.58,
-            el.basePosition.z,
-          );
-          fx.group.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
-          el.mesh.quaternion.copy(this.tmpParentQuat);
-          const scale = 0.80 + p * 0.42;
-          el.mesh.scale.setScalar(scale);
-        }
-      }
+      effectRigs.push(rig.effectRig);
     }
-    return anyActive;
+    return stepDeviceEffects(
+      effectRigs,
+      this.effectClockSec,
+      this.activeCamera,
+      this.reducedMotion,
+      this.tmpParentQuat,
+    );
   }
 
   private renderFrame(updateMarkers = true): void {
@@ -3868,51 +3467,8 @@ export class HakoniwaSceneEngine {
     if (this.tmpFrameBox.isEmpty()) {
       this.tmpFrameBox.setFromObject(rig.root);
     }
-    if (this.tmpFrameBox.isEmpty()) {
-      frame.group.visible = false;
-      return;
-    }
-
-    this.tmpFrameBox.getCenter(this.tmpFrameCenter);
-    this.tmpFrameBox.getSize(this.tmpFrameSize);
-
-    const pad = 0.065;
-    const w = Math.max(0.26, this.tmpFrameSize.x + pad * 2);
-    const h = Math.max(0.20, this.tmpFrameSize.y + pad * 1.6);
-    const d = Math.max(0.26, this.tmpFrameSize.z + pad * 2);
-    const baseY = Math.max(0.014, this.tmpFrameBox.min.y + 0.01);
-
-    const accentHex = isPressed
-      ? 0xffa64d
-      : bindingRig
-        ? 0xe86b35
-        : 0x56b39a;
-    frame.fillMat.color.setHex(accentHex);
-    frame.cornerBarMat.color.setHex(accentHex);
-    frame.wireMat.color.setHex(accentHex);
-
-    frame.group.position.set(this.tmpFrameCenter.x, baseY, this.tmpFrameCenter.z);
-    frame.fillMesh.scale.set(w, 1, d);
-    frame.fillMesh.position.set(0, 0, 0);
-
-    const arm = THREE.MathUtils.clamp(Math.min(w, d) * 0.30, 0.075, 0.24);
-    const thick = 0.028;
-    const hw = w / 2;
-    const hd = d / 2;
-    for (const bar of frame.cornerBars) {
-      const { sx, sz, axis } = bar.userData as { sx: number; sz: number; axis: 'x' | 'z' };
-      if (axis === 'x') {
-        bar.scale.set(arm, 1, thick);
-        bar.position.set(sx * (hw - arm / 2), 0.002, sz * (hd - thick / 2));
-      } else {
-        bar.scale.set(thick, 1, arm);
-        bar.position.set(sx * (hw - thick / 2), 0.002, sz * (hd - arm / 2));
-      }
-    }
-
-    frame.wireframe.position.set(0, this.tmpFrameCenter.y - baseY, 0);
-    frame.wireframe.scale.set(w, h, d);
-    frame.group.visible = true;
+    const accentHex = isPressed ? 0xffa64d : bindingRig ? 0xe86b35 : 0x56b39a;
+    positionSelectionFrameOnBox(frame, this.tmpFrameBox, accentHex, this.tmpFrameCenter, this.tmpFrameSize);
   }
 
   private updateSelectionFrames(): void {
@@ -4027,6 +3583,7 @@ export class HakoniwaSceneEngine {
     if (ev.pointerType === 'touch') {
       return;
     }
+    this.lastFinePointerPos = { x: ev.clientX, y: ev.clientY };
     if (ev.buttons !== 0) {
       this.applyHoverHighlight(null);
       return;
@@ -4160,6 +3717,7 @@ export class HakoniwaSceneEngine {
   };
 
   private onPointerLeave = (ev: PointerEvent): void => {
+    this.lastFinePointerPos = null;
     this.activePointerIds.delete(ev.pointerId);
     this.clearLongPress();
     this.setPressedFeedback(null);
@@ -4245,13 +3803,17 @@ export class HakoniwaSceneEngine {
 
     this.disposableGeometries.clear();
     this.disposableMaterials.clear();
-    this.airflowTexture?.dispose();
-    this.airflowTexture = null;
-    this.mistRingTexture?.dispose();
-    this.mistRingTexture = null;
-    this.musicNoteTextures[0]?.dispose();
-    this.musicNoteTextures[1]?.dispose();
-    this.musicNoteTextures = [null, null];
+    this.disposeEffectTextures();
+  }
+
+  private disposeEffectTextures(): void {
+    this.effectTextures.airflow?.dispose();
+    this.effectTextures.airflow = null;
+    this.effectTextures.mistRing?.dispose();
+    this.effectTextures.mistRing = null;
+    this.effectTextures.musicNotes[0]?.dispose();
+    this.effectTextures.musicNotes[1]?.dispose();
+    this.effectTextures.musicNotes = [null, null];
   }
 
   dispose(): void {
@@ -4287,13 +3849,7 @@ export class HakoniwaSceneEngine {
     disposeSelectionFrameRig(this.hoverFrame);
     disposeSelectionFrameRig(this.inspectedFrame);
     this.interactionManager.dispose();
-    this.airflowTexture?.dispose();
-    this.airflowTexture = null;
-    this.mistRingTexture?.dispose();
-    this.mistRingTexture = null;
-    this.musicNoteTextures[0]?.dispose();
-    this.musicNoteTextures[1]?.dispose();
-    this.musicNoteTextures = [null, null];
+    this.disposeEffectTextures();
     this.plinthShadowPlane.geometry.dispose();
     (this.plinthShadowPlane.material as THREE.Material).dispose();
     this.plinthShadowTexture?.dispose();
