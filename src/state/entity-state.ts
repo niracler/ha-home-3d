@@ -352,9 +352,38 @@ export function describeBindingState(
   states: EntityStateMap | undefined,
 ): BindingState {
   const domain = getEntityDomain(binding.entity);
-  const entity = states?.[binding.entity];
-  const availability = getEntityAvailability(entity);
+  const primaryEntity = states?.[binding.entity];
+  const primaryAvailability = getEntityAvailability(primaryEntity);
   const telemetry = parseTelemetryReadings(binding.telemetry_entities, states);
+
+  // For media_player bindings backed by Music Assistant, resolve effective playback state from
+  // `music_assistant.player_entity` whenever the primary speaker entity is off/idle/unavailable
+  // or the Music Assistant queue is actively playing/buffering/paused.
+  let effectiveEntityId = binding.entity;
+  let entity = primaryEntity;
+  let availability = primaryAvailability;
+  if (domain === 'media_player' && binding.music_assistant?.player_entity) {
+    const maEntityId = binding.music_assistant.player_entity;
+    const maEntity = states?.[maEntityId];
+    if (maEntity && isEntityAvailable(maEntity)) {
+      const primaryLower =
+        primaryAvailability === 'available' && primaryEntity
+          ? String(primaryEntity.state).trim().toLowerCase()
+          : 'off';
+      const maLower = String(maEntity.state).trim().toLowerCase();
+      const maActive = maLower === 'playing' || maLower === 'buffering' || maLower === 'paused';
+      const primaryInactive =
+        primaryAvailability !== 'available' ||
+        primaryLower === 'off' ||
+        primaryLower === 'standby' ||
+        primaryLower === 'idle';
+      if (maActive || primaryInactive) {
+        effectiveEntityId = maEntityId;
+        entity = maEntity;
+        availability = 'available';
+      }
+    }
+  }
 
   if (availability !== 'available' || !entity) {
     return {
@@ -582,8 +611,15 @@ export function describeBindingState(
         typeof attrs.media_title === 'string' && attrs.media_title.trim() ? attrs.media_title.trim() : null;
       const mediaArtist =
         typeof attrs.media_artist === 'string' && attrs.media_artist.trim() ? attrs.media_artist.trim() : null;
-      const entityPicture =
-        typeof attrs.entity_picture === 'string' && attrs.entity_picture.trim() ? attrs.entity_picture.trim() : null;
+      const entityPictureLocal =
+        typeof attrs.entity_picture_local === 'string' && attrs.entity_picture_local.trim()
+          ? attrs.entity_picture_local.trim()
+          : null;
+      const entityPictureRaw =
+        typeof attrs.entity_picture === 'string' && attrs.entity_picture.trim()
+          ? attrs.entity_picture.trim()
+          : null;
+      const entityPicture = entityPictureLocal ?? entityPictureRaw;
       const volRaw = parseNumericValue(attrs.volume_level);
       const volumePercent = volRaw !== null ? Math.max(0, Math.min(100, Math.round(volRaw * 100))) : null;
       const sourceList = Array.isArray(attrs.source_list)
@@ -593,7 +629,7 @@ export function describeBindingState(
 
       return {
         kind: 'media_player',
-        entityId: binding.entity,
+        entityId: effectiveEntityId,
         domain,
         availability: 'available',
         on,

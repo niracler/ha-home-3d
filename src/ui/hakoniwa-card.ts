@@ -2279,7 +2279,10 @@ export class HakoniwaCardElement extends LitElement {
       ? (config.diorama.rooms.find((r) => r.id === inspectedBinding.room)?.name ?? null)
       : null;
     const inspectedPendingIntent = inspectedBinding
-      ? this.optimisticOverrides.get(inspectedBinding.entity)?.pendingIntent
+      ? (this.optimisticOverrides.get(inspectedBinding.entity)?.pendingIntent ??
+          (inspectedBinding.music_assistant?.player_entity
+            ? this.optimisticOverrides.get(inspectedBinding.music_assistant.player_entity)?.pendingIntent
+            : undefined))
       : undefined;
 
     return html`

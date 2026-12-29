@@ -409,3 +409,45 @@ test('doesRealStateMatchOptimistic enforces patched attribute agreement and exac
     false,
   );
 });
+
+test('describeBindingState resolves active Music Assistant player_entity and prefers entity_picture_local proxy URL', () => {
+  const homepod = {
+    id: 'homepod',
+    object: 'HomePod',
+    entity: 'media_player.speaker_airplay',
+    name: 'HomePod mini',
+    music_assistant: {
+      config_entry_id: 'entry_1',
+      player_entity: 'media_player.ma_living',
+      limit: 12,
+    },
+  };
+  const state = describeBindingState(homepod, {
+    'media_player.speaker_airplay': {
+      entity_id: 'media_player.speaker_airplay',
+      state: 'off',
+      attributes: {},
+    },
+    'media_player.ma_living': {
+      entity_id: 'media_player.ma_living',
+      state: 'playing',
+      attributes: {
+        media_title: '戦い',
+        media_artist: 'Yoshiaki Fujisawa',
+        volume_level: 0.55,
+        entity_picture: 'http://192.168.31.65:8095/imageproxy/private.jpg',
+        entity_picture_local: '/api/media_player_proxy/media_player.ma_living?token=abc',
+      },
+    },
+  });
+
+  assert.equal(state.kind, 'media_player');
+  if (state.kind === 'media_player') {
+    assert.equal(state.entityId, 'media_player.ma_living');
+    assert.equal(state.playbackState, 'playing');
+    assert.equal(state.on, true);
+    assert.equal(state.active, true);
+    assert.equal(state.mediaTitle, '戦い');
+    assert.equal(state.entityPicture, '/api/media_player_proxy/media_player.ma_living?token=abc');
+  }
+});

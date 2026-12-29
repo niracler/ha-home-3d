@@ -149,12 +149,12 @@ export function createMusicNoteTexture(glyph: '♪' | '♫'): THREE.CanvasTextur
   if (!ctx) return null;
 
   ctx.clearRect(0, 0, 64, 64);
-  ctx.font = '700 42px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.font = '700 44px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(255, 212, 150, 0.65)';
-  ctx.shadowBlur = 8;
-  ctx.fillStyle = '#fff5e4';
+  ctx.shadowColor = 'rgba(84, 34, 12, 0.42)';
+  ctx.shadowBlur = 6;
+  ctx.fillStyle = '#ffffff';
   ctx.fillText(glyph, 32, 34);
 
   const tex = new THREE.CanvasTexture(canvas);

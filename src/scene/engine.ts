@@ -2193,14 +2193,14 @@ export class HakoniwaSceneEngine {
     if (!this.musicNoteTextures[0]) {
       this.musicNoteTextures = [createMusicNoteTexture('♪'), createMusicNoteTexture('♫')];
     }
-    const noteGeo = new THREE.PlaneGeometry(0.18, 0.18);
+    const noteGeo = new THREE.PlaneGeometry(0.20, 0.20);
     this.disposableGeometries.add(noteGeo);
 
     const elements: EffectElement[] = [];
     for (let i = 0; i < 3; i++) {
       const mat = new THREE.MeshBasicMaterial({
         map: this.musicNoteTextures[i % 2],
-        color: 0xffe6b8,
+        color: 0xf07c3e,
         transparent: true,
         opacity: 0,
         toneMapped: false,
