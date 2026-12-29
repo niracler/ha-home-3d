@@ -141,6 +141,7 @@ interface EffectElement {
   material: THREE.MeshBasicMaterial;
   basePosition: THREE.Vector3;
   phaseOffset: number;
+  isRing?: boolean;
 }
 
 interface DeviceEffectRig {
@@ -150,6 +151,7 @@ interface DeviceEffectRig {
   active: boolean;
   speed: number;
   maxOpacity: number;
+  travelDistance: number;
 }
 
 interface RoomRig {
@@ -1302,6 +1304,7 @@ export class HakoniwaSceneEngine {
       }
       this.pickableMeshes.push(obj);
     });
+    this.clampHorizontalEffectTravels();
 
     this.updateOrthographicFrustum();
     // Pre-position both cameras cleanly at overview so switching 3D <-> 2D never sweeps the
@@ -1684,15 +1687,15 @@ export class HakoniwaSceneEngine {
       } else if (isFanEntity && rotorNode && !nodeBox.isEmpty()) {
         effectRig = this.createFanBreezeEffectRig(node, rotorNode, parentWall);
       } else if (isFanEntity && !nodeBox.isEmpty()) {
-        effectRig = this.createUpdraftEffectRig(node, nodeBox, boxSize, boxCenterWorld, 0xa8e6c3, 0.22, parentWall);
+        effectRig = this.createUpdraftEffectRig(node, nodeBox, boxSize, boxCenterWorld, 0x5ef2ad, 0.66, parentWall);
       } else if (binding.entity.startsWith('humidifier.') && !nodeBox.isEmpty()) {
         effectRig = this.createUpdraftEffectRig(
           node,
           nodeBox,
           boxSize,
           boxCenterWorld,
-          isDehumidifierLike ? 0xf2cfa0 : 0xb8e6fa,
-          isDehumidifierLike ? 0.20 : 0.24,
+          isDehumidifierLike ? 0xffc65c : 0x6cd8ff,
+          isDehumidifierLike ? 0.66 : 0.68,
           parentWall,
         );
       } else if (isDiffuserLike && !nodeBox.isEmpty()) {
@@ -1921,37 +1924,68 @@ export class HakoniwaSceneEngine {
       group.rotation.y = Math.atan2(localInward.x, localInward.z);
     }
 
-    const span = Math.max(0.32, Math.max(boxSize.x, boxSize.z) * 0.68);
-    const bladeGeo = new THREE.PlaneGeometry(0.11, 0.48);
+    const span = Math.max(0.38, Math.max(boxSize.x, boxSize.z) * 0.78);
+    const bladeGeo = new THREE.PlaneGeometry(0.16, 0.72);
     this.disposableGeometries.add(bladeGeo);
     if (!this.airflowTexture) {
       this.airflowTexture = createFeatheredAirflowTexture();
     }
 
     const elements: EffectElement[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const mat = new THREE.MeshBasicMaterial({
         map: this.airflowTexture,
-        color: 0x8be0fa,
+        color: 0x4bd8ff,
         transparent: true,
         opacity: 0,
+        toneMapped: false,
         side: THREE.DoubleSide,
         depthWrite: false,
         clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
       });
       this.disposableMaterials.add(mat);
       const mesh = new THREE.Mesh(bladeGeo, mat);
-      const offsetX = (i - 1.5) * (span * 0.26);
-      const basePos = new THREE.Vector3(offsetX, -0.06, 0.08);
+      const offsetX = (i - 2) * (span * 0.22);
+      const basePos = new THREE.Vector3(offsetX, -0.06, 0.10);
       mesh.position.copy(basePos);
-      mesh.rotation.x = -0.78;
+      mesh.rotation.x = -0.82;
       mesh.userData.hakoniwaInternal = true;
       group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 4 });
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 5 });
     }
 
     node.add(group);
-    return { kind: 'airflow', group, elements, active: false, speed: 0.72, maxOpacity: 0.30 };
+    return { kind: 'airflow', group, elements, active: false, speed: 0.85, maxOpacity: 0.72, travelDistance: 0.78 };
+  }
+
+  private clampHorizontalEffectTravels(): void {
+    if (this.pickableMeshes.length === 0) return;
+    const origin = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    for (const rig of this.boundRigs.values()) {
+      const fx = rig.effectRig;
+      if (!fx || (fx.kind !== 'fan_breeze' && fx.kind !== 'airflow')) continue;
+      fx.group.updateMatrixWorld(true);
+      fx.group.getWorldPosition(origin);
+      fx.group.getWorldQuaternion(quat);
+      dir.set(0, 0, 1).applyQuaternion(quat).normalize();
+      if (fx.kind === 'airflow') {
+        dir.y -= 0.45;
+        dir.normalize();
+      }
+      this.raycaster.set(origin, dir);
+      const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+      for (const hit of hits) {
+        if (this.meshToBindingId.get(hit.object) === rig.binding.id) continue;
+        if (hit.distance < 0.08) continue;
+        const maxClear = Math.max(0.22, hit.distance - 0.14);
+        if (maxClear < fx.travelDistance) {
+          fx.travelDistance = maxClear;
+        }
+        break;
+      }
+    }
   }
 
   private createFanBreezeEffectRig(
@@ -1965,37 +1999,63 @@ export class HakoniwaSceneEngine {
     node.updateMatrixWorld(true);
     rotorNode.updateMatrixWorld(true);
     const localRotorPos = node.worldToLocal(rotorNode.getWorldPosition(new THREE.Vector3()));
-    group.position.set(localRotorPos.x, localRotorPos.y, localRotorPos.z + 0.08);
+    group.position.set(localRotorPos.x, localRotorPos.y, localRotorPos.z + 0.09);
 
-    const wispGeo = new THREE.PlaneGeometry(0.08, 0.34);
+    const wispGeo = new THREE.PlaneGeometry(0.13, 0.62);
     wispGeo.rotateX(Math.PI / 2);
     this.disposableGeometries.add(wispGeo);
+    const ringGeo = new THREE.PlaneGeometry(0.36, 0.36);
+    this.disposableGeometries.add(ringGeo);
     if (!this.airflowTexture) {
       this.airflowTexture = createFeatheredAirflowTexture();
     }
+    if (!this.mistRingTexture) {
+      this.mistRingTexture = createSoftMistRingTexture();
+    }
 
     const elements: EffectElement[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       const mat = new THREE.MeshBasicMaterial({
         map: this.airflowTexture,
-        color: 0xdff5ec,
+        color: 0x7aefff,
         transparent: true,
         opacity: 0,
+        toneMapped: false,
         side: THREE.DoubleSide,
         depthWrite: false,
         clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
       });
       this.disposableMaterials.add(mat);
       const mesh = new THREE.Mesh(wispGeo, mat);
-      const basePos = new THREE.Vector3((i - 1) * 0.085, (i === 1 ? 0.03 : -0.03), 0.04);
+      const basePos = new THREE.Vector3((i - 2) * 0.085, (i % 2 === 0 ? 0.045 : -0.045), 0.06);
       mesh.position.copy(basePos);
       mesh.userData.hakoniwaInternal = true;
       group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 5 });
+    }
+
+    for (let r = 0; r < 2; r++) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        map: this.mistRingTexture,
+        color: 0x8ef2ff,
+        transparent: true,
+        opacity: 0,
+        toneMapped: false,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
+      });
+      this.disposableMaterials.add(ringMat);
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      const basePos = new THREE.Vector3(0, 0, 0.06);
+      ringMesh.position.copy(basePos);
+      ringMesh.userData.hakoniwaInternal = true;
+      group.add(ringMesh);
+      elements.push({ mesh: ringMesh, material: ringMat, basePosition: basePos, phaseOffset: r * 0.5, isRing: true });
     }
 
     node.add(group);
-    return { kind: 'fan_breeze', group, elements, active: false, speed: 0.88, maxOpacity: 0.24 };
+    return { kind: 'fan_breeze', group, elements, active: false, speed: 0.96, maxOpacity: 0.68, travelDistance: 0.92 };
   }
 
   private createUpdraftEffectRig(
@@ -2014,36 +2074,63 @@ export class HakoniwaSceneEngine {
     const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.02, boxCenterWorld.z);
     group.position.copy(node.worldToLocal(topWorld));
 
-    const wispGeo = new THREE.PlaneGeometry(0.085, 0.26);
+    const wispGeo = new THREE.PlaneGeometry(0.13, 0.44);
     this.disposableGeometries.add(wispGeo);
+    const ringGeo = new THREE.PlaneGeometry(0.36, 0.36);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.disposableGeometries.add(ringGeo);
     if (!this.airflowTexture) {
       this.airflowTexture = createFeatheredAirflowTexture();
     }
+    if (!this.mistRingTexture) {
+      this.mistRingTexture = createSoftMistRingTexture();
+    }
 
-    const spread = Math.max(0.04, Math.min(boxSize.x, boxSize.z) * 0.24);
+    const spread = Math.max(0.055, Math.min(boxSize.x, boxSize.z) * 0.28);
     const elements: EffectElement[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       const mat = new THREE.MeshBasicMaterial({
         map: this.airflowTexture,
         color: colorHex,
         transparent: true,
         opacity: 0,
+        toneMapped: false,
         side: THREE.DoubleSide,
         depthWrite: false,
         clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
       });
       this.disposableMaterials.add(mat);
       const mesh = new THREE.Mesh(wispGeo, mat);
-      const angle = (i / 3) * Math.PI * 2;
-      const basePos = new THREE.Vector3(Math.cos(angle) * spread, 0.04, Math.sin(angle) * spread);
+      const angle = (i / 5) * Math.PI * 2;
+      const basePos = new THREE.Vector3(Math.cos(angle) * spread, 0.06, Math.sin(angle) * spread);
       mesh.position.copy(basePos);
       mesh.userData.hakoniwaInternal = true;
       group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 5 });
+    }
+
+    for (let r = 0; r < 2; r++) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        map: this.mistRingTexture,
+        color: colorHex,
+        transparent: true,
+        opacity: 0,
+        toneMapped: false,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
+      });
+      this.disposableMaterials.add(ringMat);
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      const basePos = new THREE.Vector3(0, 0.04, 0);
+      ringMesh.position.copy(basePos);
+      ringMesh.userData.hakoniwaInternal = true;
+      group.add(ringMesh);
+      elements.push({ mesh: ringMesh, material: ringMat, basePosition: basePos, phaseOffset: r * 0.5, isRing: true });
     }
 
     node.add(group);
-    return { kind: 'updraft', group, elements, active: false, speed: 0.56, maxOpacity };
+    return { kind: 'updraft', group, elements, active: false, speed: 0.68, maxOpacity, travelDistance: 0.62 };
   }
 
   private createScentMistEffectRig(
@@ -2056,37 +2143,38 @@ export class HakoniwaSceneEngine {
     group.userData.hakoniwaInternal = true;
     group.visible = false;
 
-    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.015, boxCenterWorld.z);
+    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.02, boxCenterWorld.z);
     group.position.copy(node.worldToLocal(topWorld));
 
-    const puffGeo = new THREE.PlaneGeometry(0.075, 0.075);
+    const puffGeo = new THREE.PlaneGeometry(0.14, 0.14);
     this.disposableGeometries.add(puffGeo);
     if (!this.mistRingTexture) {
       this.mistRingTexture = createSoftMistRingTexture();
     }
 
     const elements: EffectElement[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const mat = new THREE.MeshBasicMaterial({
         map: this.mistRingTexture,
-        color: 0xf7d8a8,
+        color: 0xffe094,
         transparent: true,
         opacity: 0,
+        toneMapped: false,
         side: THREE.DoubleSide,
         depthWrite: false,
         clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
       });
       this.disposableMaterials.add(mat);
       const mesh = new THREE.Mesh(puffGeo, mat);
-      const basePos = new THREE.Vector3((i - 1) * 0.015, 0.01, 0);
+      const basePos = new THREE.Vector3((i - 1.5) * 0.024, 0.02, 0);
       mesh.position.copy(basePos);
       mesh.userData.hakoniwaInternal = true;
       group.add(mesh);
-      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 3 });
+      elements.push({ mesh, material: mat, basePosition: basePos, phaseOffset: i / 4 });
     }
 
     node.add(group);
-    return { kind: 'scent_mist', group, elements, active: false, speed: 0.42, maxOpacity: 0.30 };
+    return { kind: 'scent_mist', group, elements, active: false, speed: 0.50, maxOpacity: 0.68, travelDistance: 0.52 };
   }
 
   private createMusicNotesEffectRig(
@@ -2099,29 +2187,30 @@ export class HakoniwaSceneEngine {
     group.userData.hakoniwaInternal = true;
     group.visible = false;
 
-    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.06, boxCenterWorld.z);
+    const topWorld = new THREE.Vector3(boxCenterWorld.x, nodeBox.max.y + 0.07, boxCenterWorld.z);
     group.position.copy(node.worldToLocal(topWorld));
 
     if (!this.musicNoteTextures[0]) {
       this.musicNoteTextures = [createMusicNoteTexture('♪'), createMusicNoteTexture('♫')];
     }
-    const noteGeo = new THREE.PlaneGeometry(0.14, 0.14);
+    const noteGeo = new THREE.PlaneGeometry(0.18, 0.18);
     this.disposableGeometries.add(noteGeo);
 
     const elements: EffectElement[] = [];
     for (let i = 0; i < 3; i++) {
       const mat = new THREE.MeshBasicMaterial({
         map: this.musicNoteTextures[i % 2],
-        color: 0xffe4b8,
+        color: 0xffe6b8,
         transparent: true,
         opacity: 0,
+        toneMapped: false,
         side: THREE.DoubleSide,
         depthWrite: false,
         clippingPlanes: parentWall ? [parentWall.clipPlane] : [],
       });
       this.disposableMaterials.add(mat);
       const mesh = new THREE.Mesh(noteGeo, mat);
-      const basePos = new THREE.Vector3((i - 1) * 0.05, 0.02, 0);
+      const basePos = new THREE.Vector3((i - 1) * 0.065, 0.03, 0);
       mesh.position.copy(basePos);
       mesh.userData.hakoniwaInternal = true;
       group.add(mesh);
@@ -2129,7 +2218,7 @@ export class HakoniwaSceneEngine {
     }
 
     node.add(group);
-    return { kind: 'music_notes', group, elements, active: false, speed: 0.42, maxOpacity: 0.82 };
+    return { kind: 'music_notes', group, elements, active: false, speed: 0.48, maxOpacity: 0.94, travelDistance: 0.58 };
   }
 
   private applyBindingStateVisuals(rig: BoundNodeRig, state: BindingState): void {
@@ -2166,24 +2255,24 @@ export class HakoniwaSceneEngine {
     if (state.kind === 'climate') {
       const colorHex =
         state.hvacAction === 'heating'
-          ? 0xff9b54
+          ? 0xff8744
           : state.hvacAction === 'cooling'
-            ? 0x5cccf2
+            ? 0x4bd8ff
             : state.hvacAction === 'drying'
-              ? 0x9aa6f0
-              : 0x62cc9a;
+              ? 0x9a96ff
+              : 0x5ce8a8;
       for (const em of rig.indicatorEmissives) {
         em.material.emissive.setHex(colorHex);
-        em.targetIntensity = state.on ? (state.active ? 3.2 : 1.6) : 0;
+        em.targetIntensity = state.on ? (state.active ? 3.6 : 2.0) : 0;
       }
       if (rig.louverMesh) {
-        rig.louverTargetX = state.on ? rig.louverRestX + 0.52 : rig.louverRestX;
+        rig.louverTargetX = state.on ? rig.louverRestX + 0.56 : rig.louverRestX;
       }
       if (rig.effectRig) {
         rig.effectRig.active = state.on;
         rig.effectRig.group.visible = state.on;
-        rig.effectRig.maxOpacity = state.active ? 0.32 : 0.18;
-        rig.effectRig.speed = state.active ? 0.78 : 0.48;
+        rig.effectRig.maxOpacity = state.active ? 0.74 : 0.48;
+        rig.effectRig.speed = state.active ? 0.92 : 0.58;
         for (const el of rig.effectRig.elements) {
           el.material.color.setHex(colorHex);
         }
@@ -2198,22 +2287,24 @@ export class HakoniwaSceneEngine {
         (state.deviceClass === 'dehumidifier' ||
           /dehumidifier|抽湿|除湿/i.test(`${rig.binding.entity} ${rig.binding.name}`));
       const colorHex =
-        state.kind === 'humidifier' ? (isDehumidifier ? 0xf2cfa0 : 0x66c7f0) : 0x6ec996;
+        state.kind === 'humidifier' ? (isDehumidifier ? 0xffc65c : 0x6cd8ff) : 0x5ef2ad;
       for (const em of rig.indicatorEmissives) {
         em.material.emissive.setHex(colorHex);
-        em.targetIntensity = state.on ? Math.max(2.6, em.baseIntensity * 1.6) * level : 0;
+        em.targetIntensity = state.on ? Math.max(3.0, em.baseIntensity * 1.9) * level : 0;
       }
       if (rig.rotorNode) {
-        rig.rotorTargetSpeed = state.on ? 5.0 + level * 13.0 : 0;
+        rig.rotorTargetSpeed = state.on ? 7.0 + level * 15.0 : 0;
       }
       rig.oscillating = state.kind === 'fan' && state.on && state.oscillating === true;
       if (rig.effectRig) {
         rig.effectRig.active = state.on;
         rig.effectRig.group.visible = state.on;
-        rig.effectRig.speed = rig.effectRig.kind === 'fan_breeze' ? 0.65 + level * 0.75 : 0.48 + level * 0.42;
+        rig.effectRig.maxOpacity =
+          rig.effectRig.kind === 'fan_breeze' ? 0.46 + level * 0.24 : 0.54 + level * 0.16;
+        rig.effectRig.speed = rig.effectRig.kind === 'fan_breeze' ? 0.78 + level * 0.85 : 0.58 + level * 0.48;
         if (state.kind === 'humidifier') {
           for (const el of rig.effectRig.elements) {
-            el.material.color.setHex(isDehumidifier ? 0xf2cfa0 : 0xb8e6fa);
+            el.material.color.setHex(isDehumidifier ? 0xffc65c : 0x6cd8ff);
           }
         }
       }
@@ -3424,56 +3515,73 @@ export class HakoniwaSceneEngine {
           : Math.sin(p * Math.PI) * fx.maxOpacity;
         el.material.opacity = alpha;
         if (fx.kind === 'airflow') {
-          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.022;
+          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.04;
+          const travel = fx.travelDistance;
           el.mesh.position.set(
             el.basePosition.x + sway,
-            el.basePosition.y - p * 0.36,
-            el.basePosition.z + p * 0.42,
+            el.basePosition.y - p * (travel * 0.72),
+            el.basePosition.z + p * travel,
           );
-          const scale = 0.72 + p * 0.42;
+          const scale = 0.76 + p * 0.52;
           el.mesh.scale.set(scale, scale, 1);
         } else if (fx.kind === 'fan_breeze') {
-          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.018;
-          el.mesh.position.set(
-            el.basePosition.x + sway,
-            el.basePosition.y,
-            el.basePosition.z + p * 0.50,
-          );
-          const scale = 0.65 + p * 0.55;
-          el.mesh.scale.set(scale, 1, scale);
+          const travel = fx.travelDistance;
+          if (el.isRing) {
+            el.material.opacity = alpha * 0.82;
+            el.mesh.position.set(el.basePosition.x, el.basePosition.y, el.basePosition.z + p * (travel * 0.88));
+            const ringScale = 0.42 + p * 0.92;
+            el.mesh.scale.setScalar(ringScale);
+          } else {
+            const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.032;
+            const lengthScale = Math.min(1, travel / 0.62);
+            el.mesh.position.set(
+              el.basePosition.x + sway,
+              el.basePosition.y,
+              el.basePosition.z + p * travel,
+            );
+            const scale = (0.72 + p * 0.58) * lengthScale;
+            el.mesh.scale.set(0.75 + p * 0.45, 1, scale);
+          }
         } else if (fx.kind === 'updraft') {
-          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.018;
-          el.mesh.position.set(
-            el.basePosition.x + sway,
-            el.basePosition.y + p * 0.34,
-            el.basePosition.z,
-          );
-          fx.group.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
-          el.mesh.quaternion.copy(this.tmpParentQuat);
-          const scale = 0.72 + p * 0.38;
-          el.mesh.scale.set(scale, scale, 1);
+          if (el.isRing) {
+            el.material.opacity = alpha * 0.80;
+            el.mesh.position.set(el.basePosition.x, el.basePosition.y + p * 0.56, el.basePosition.z);
+            const ringScale = 0.52 + p * 1.12;
+            el.mesh.scale.set(ringScale, 1, ringScale);
+          } else {
+            const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.032;
+            el.mesh.position.set(
+              el.basePosition.x + sway,
+              el.basePosition.y + p * 0.62,
+              el.basePosition.z,
+            );
+            fx.group.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
+            el.mesh.quaternion.copy(this.tmpParentQuat);
+            const scale = 0.78 + p * 0.52;
+            el.mesh.scale.set(scale, scale, 1);
+          }
         } else if (fx.kind === 'scent_mist') {
-          const curlX = Math.sin(p * Math.PI * 2.5 + el.phaseOffset * 6.28) * 0.032;
-          const curlZ = Math.cos(p * Math.PI * 2.0 + el.phaseOffset * 6.28) * 0.022;
+          const curlX = Math.sin(p * Math.PI * 2.5 + el.phaseOffset * 6.28) * 0.055;
+          const curlZ = Math.cos(p * Math.PI * 2.0 + el.phaseOffset * 6.28) * 0.038;
           el.mesh.position.set(
             el.basePosition.x + curlX,
-            el.basePosition.y + p * 0.28,
+            el.basePosition.y + p * 0.52,
             el.basePosition.z + curlZ,
           );
           fx.group.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
           el.mesh.quaternion.copy(this.tmpParentQuat);
-          const scale = 0.65 + p * 0.95;
+          const scale = 0.72 + p * 1.15;
           el.mesh.scale.setScalar(scale);
         } else if (fx.kind === 'music_notes') {
-          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.07;
+          const sway = Math.sin(p * Math.PI * 2 + el.phaseOffset * 6.28) * 0.085;
           el.mesh.position.set(
             el.basePosition.x + sway,
-            el.basePosition.y + p * 0.42,
+            el.basePosition.y + p * 0.58,
             el.basePosition.z,
           );
           fx.group.getWorldQuaternion(this.tmpParentQuat).invert().multiply(this.activeCamera.quaternion);
           el.mesh.quaternion.copy(this.tmpParentQuat);
-          const scale = 0.75 + p * 0.35;
+          const scale = 0.80 + p * 0.42;
           el.mesh.scale.setScalar(scale);
         }
       }
