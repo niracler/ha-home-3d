@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://niracler.github.io/hakoniwa/">在线试玩</a> ·
   <a href="./README.md">English</a> ·
   <a href="./GLOSSARY.md">术语表</a> ·
   <a href="./docs/adr/">架构决策</a>
@@ -86,7 +87,7 @@ Hakoniwa 用同一份 glTF 2.0 `.glb` 模型同时承载 **3D 透视景箱**（�
 <details>
 <summary>仓库会暴露我的真实户型、照片或私有 Home Assistant 域名吗？</summary>
 
-不会。**私人景箱（Personal Diorama）**的真实户型、坐标、个人照片与私有 HA 域名只存放在 `*.local.ts` 与 `public/local-assets/`，已由 `.gitignore` 忽略且被 `tsconfig.json` 排除。仓库中的所有公开提交、截图与测试均只使用内置的 **示例景箱（Sample Diorama）**（`public/studio.glb` 与 `src/sample/studio.ts`）。
+不会。**私人景箱（Personal Diorama）**的真实户型、坐标、个人照片与私有 HA 域名只存放在 `*.local.ts` 与 `public/local-assets/`，已由 `.gitignore` 忽略且被 `tsconfig.json` 排除。仓库中的所有公开提交、截图与测试均只使用内置的 **示例景箱（Sample Diorama）**（`public/sample/studio.glb` 与 `src/sample/studio.ts`）。
 
 </details>
 

@@ -43,6 +43,10 @@ mountEl.appendChild(card);
 const isMobileShot = shotParam === 'mobile';
 const cardHeight = isMobileShot ? '640px' : '680px';
 
+const demoModelUrl = SAMPLE_STUDIO_DIORAMA.model.startsWith('/')
+  ? `${import.meta.env.BASE_URL}${SAMPLE_STUDIO_DIORAMA.model.slice(1)}`
+  : SAMPLE_STUDIO_DIORAMA.model;
+
 const validCardConfig = {
   type: `custom:${HAKONIWA_CARD_TAG}`,
   title: '箱庭示例工作室',
@@ -50,7 +54,10 @@ const validCardConfig = {
   height: cardHeight,
   default_mode: shotParam === '2d' ? '2d' : '3d',
   theme_mode: 'auto',
-  diorama: SAMPLE_STUDIO_DIORAMA,
+  diorama: {
+    ...SAMPLE_STUDIO_DIORAMA,
+    model: demoModelUrl,
+  },
 };
 
 function createMockHass(): HomeAssistantLike {

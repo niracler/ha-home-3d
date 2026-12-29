@@ -36,3 +36,9 @@ jobs:
 
       - name: Build Hakoniwa card bundle
         run: pnpm build
+
+      - name: Build public sample demo bundle
+        run: |
+          pnpm build:demo
+          test -f dist-demo/sample/studio.glb
+          test ! -e dist-demo/local-assets
