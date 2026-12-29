@@ -13,6 +13,8 @@ import {
 } from '../src/scene/framing.ts';
 import {
   canShowHoverTag,
+  formatGestureHintText,
+  formatHoverCue,
   resolveCanvasTapOutcome,
   resolveEscapeKeyOutcome,
 } from '../src/ui/foreground-state.ts';
@@ -227,10 +229,43 @@ test('inspector controls feature-detect native HA custom elements and fall back 
 
     const haIcon = renderControlIcon('mdi:power', 'P');
     assert.ok(JSON.stringify(haIcon).includes('ha-icon'));
+
+    // Secondary color-temperature slider intentionally uses slim native range input for visual hierarchy
+    const kelvinSlider = renderSliderField({
+      label: '色温',
+      valueText: '2900 K',
+      ariaLabel: '色温',
+      ariaValueText: '2900 K',
+      value: 2900,
+      min: 2000,
+      max: 6500,
+      variant: 'kelvin',
+      onChange: () => {},
+    });
+    assert.equal(JSON.stringify(kelvinSlider).includes('ha-control-slider'), false);
   } finally {
     Object.defineProperty(globalThis, 'customElements', {
       configurable: true,
       value: prevRegistry,
     });
   }
+});
+
+test('formatGestureHintText adapts cleanly across desktop/touch, 3D/2D, and writable/read-only modes', () => {
+  assert.match(formatGestureHintText({ isTouch: false, readOnly: false, viewMode: '3d' }), /拖动旋转.*右键调节/);
+  assert.match(formatGestureHintText({ isTouch: true, readOnly: false, viewMode: '3d' }), /单指旋转.*长按调节/);
+  assert.match(formatGestureHintText({ isTouch: false, readOnly: true, viewMode: '3d' }), /拖动旋转.*点击互动/);
+  assert.equal(
+    formatGestureHintText({ isTouch: false, readOnly: true, viewMode: '3d' }).includes('开关'),
+    false,
+  );
+  assert.match(formatGestureHintText({ isTouch: false, readOnly: false, viewMode: '2d' }), /拖动平移/);
+
+  // Hover cue appends right-click inspect hint only before user has learned
+  const lamp = { id: 'lamp', object: 'Lamp', entity: 'light.lamp', name: '台灯' };
+  const states = { 'light.lamp': { entity_id: 'light.lamp', state: 'on', attributes: { brightness: 200 } } };
+  const withHint = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, true);
+  const learned = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, false);
+  assert.ok(withHint?.cue.includes('右键调节'));
+  assert.equal(learned?.cue.includes('右键调节'), false);
 });

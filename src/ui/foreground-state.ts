@@ -1,4 +1,5 @@
 import type { DeviceBindingConfig, ExhibitConfig, QuickActionConfig } from '../schema/diorama.ts';
+import type { ViewportMode } from '../scene/cutaway-math.ts';
 import type { InteractiveTargetRef } from '../scene/engine.ts';
 import {
   describeBindingState,
@@ -169,6 +170,7 @@ export function formatHoverCue(
   states: EntityStateMap,
   readOnly: boolean,
   pendingIntent?: PendingIntent,
+  showInspectHint = false,
 ): { title: string; cue: string; tone: ReturnType<typeof formatBindingStatus>['tone'] } | null {
   if (target.kind === 'exhibit' && item.exhibit) {
     return {
@@ -193,13 +195,15 @@ export function formatHoverCue(
     if (readOnly) {
       return { title: binding.name, cue: `${formatted.label} · 点击查看`, tone: formatted.tone };
     }
+    const domain = getEntityDomain(binding.entity);
+    const inspectSuffix =
+      showInspectHint && domain !== 'sensor' && domain !== 'binary_sensor' ? ' · 右键调节' : '';
     if (binding.tap_action === 'animate') {
-      return { title: binding.name, cue: `${formatted.label} · 点击互动`, tone: formatted.tone };
+      return { title: binding.name, cue: `${formatted.label} · 点击互动${inspectSuffix}`, tone: formatted.tone };
     }
     if (binding.tap_action === 'more-info') {
       return { title: binding.name, cue: `${formatted.label} · 点击查看`, tone: formatted.tone };
     }
-    const domain = getEntityDomain(binding.entity);
     if (domain === 'sensor' || domain === 'binary_sensor') {
       return { title: binding.name, cue: formatted.label, tone: formatted.tone };
     }
@@ -218,12 +222,42 @@ export function formatHoverCue(
             : '点击开启';
       return {
         title: binding.name,
-        cue: `${formatted.label} · ${actionCue}`,
+        cue: `${formatted.label} · ${actionCue}${inspectSuffix}`,
         tone: formatted.tone,
       };
     }
-    return { title: binding.name, cue: formatted.label, tone: formatted.tone };
+    return { title: binding.name, cue: `${formatted.label}${inspectSuffix}`, tone: formatted.tone };
   }
 
   return null;
+}
+
+/**
+ * Formats a concise, mode-aware gesture guide shared between the dismissible first-visit hint pill
+ * and the persistent legend inside the View Controls popover.
+ */
+export function formatGestureHintText(options: {
+  isTouch: boolean;
+  readOnly: boolean;
+  viewMode: ViewportMode;
+}): string {
+  const { isTouch, readOnly, viewMode } = options;
+  if (viewMode === '2d') {
+    if (isTouch) {
+      return readOnly
+        ? '单指平移 · 双指缩放 · 轻点互动'
+        : '单指平移 · 双指缩放 · 轻点开关 · 长按调节';
+    }
+    return readOnly
+      ? '拖动平移 · 滚轮缩放 · 点击互动'
+      : '拖动平移 · 滚轮缩放 · 单击开关 / 右键调节';
+  }
+  if (isTouch) {
+    return readOnly
+      ? '单指旋转 · 双指缩放平移 · 轻点互动'
+      : '单指旋转 · 双指缩放平移 · 轻点开关 · 长按调节';
+  }
+  return readOnly
+    ? '拖动旋转 · 滚轮缩放 · 右键平移 · 点击互动'
+    : '拖动旋转 · 滚轮缩放 · 右键平移 · 单击开关 / 右键调节';
 }

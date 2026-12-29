@@ -46,6 +46,7 @@ import {
 } from './format.ts';
 import {
   canShowHoverTag,
+  formatGestureHintText,
   formatHoverCue,
   isDrawerControllablePowerBinding,
   resolveCanvasTapOutcome,
@@ -112,11 +113,11 @@ interface SliderThrottleEntry {
 
 const TOAST_DURATION_MS = 2400;
 const BUBBLE_DURATION_MS = 3200;
-const MOBILE_HINT_DURATION_MS = 4200;
+const GESTURE_HINT_DURATION_MS = 9000;
 const SLIDER_THROTTLE_MS = 120;
 const OPTIMISTIC_TIMEOUT_MS = 6000;
 const MARKER_LONG_PRESS_MS = 420;
-const GESTURE_HINT_STORAGE_KEY = 'hakoniwa:gesture-hint-learned-v1';
+const GESTURE_HINT_STORAGE_KEY = 'hakoniwa:gesture-hint-learned-v2';
 
 function readGestureHintLearned(): boolean {
   if (typeof window === 'undefined') return false;
@@ -769,16 +770,19 @@ export class HakoniwaCardElement extends LitElement {
     writeGestureHintLearned();
   }
 
-  private maybeShowMobileHint(): void {
-    if (this._gestureHintLearned || this._config?.read_only || this._inspectedTarget || this._drawerOpen) {
-      return;
-    }
-    const isTouchLike =
+  private isTouchInput(): boolean {
+    return (
       this.showMarkers ||
       (typeof window !== 'undefined' &&
         typeof window.matchMedia === 'function' &&
-        window.matchMedia('(pointer: coarse)').matches);
-    if (!isTouchLike) return;
+        window.matchMedia('(pointer: coarse)').matches)
+    );
+  }
+
+  private maybeShowMobileHint(): void {
+    if (this._gestureHintLearned || this._inspectedTarget || this._drawerOpen || this._viewMenuOpen) {
+      return;
+    }
     if (this.mobileHintTimer !== null) {
       window.clearTimeout(this.mobileHintTimer);
     }
@@ -786,7 +790,7 @@ export class HakoniwaCardElement extends LitElement {
     this.mobileHintTimer = window.setTimeout(() => {
       this.mobileHintTimer = null;
       this._mobileHintOpen = false;
-    }, MOBILE_HINT_DURATION_MS);
+    }, GESTURE_HINT_DURATION_MS);
   }
 
   /** Programmatic helper for dev preview & testing harnesses. */
@@ -939,6 +943,9 @@ export class HakoniwaCardElement extends LitElement {
         onInteractionChange: (interacting: boolean) => {
           const shell = this.renderRoot.querySelector<HTMLElement>('.shell');
           shell?.classList.toggle('is-interacting', interacting);
+          if (interacting && this._mobileHintOpen) {
+            this._mobileHintOpen = false;
+          }
         },
         onFrameRendered: (markers) => {
           this.latestMarkers.clear();
@@ -2053,6 +2060,7 @@ export class HakoniwaCardElement extends LitElement {
       states,
       Boolean(this._config?.read_only),
       pendingIntent,
+      !this._gestureHintLearned,
     );
 
     return html`
@@ -2392,9 +2400,6 @@ export class HakoniwaCardElement extends LitElement {
       this._inspectedTarget?.kind === 'binding'
         ? (config.diorama.bindings.find((b) => b.id === this._inspectedTarget?.id) ?? null)
         : null;
-    const inspectedRoomName = inspectedBinding?.room
-      ? (config.diorama.rooms.find((r) => r.id === inspectedBinding.room)?.name ?? null)
-      : null;
     const inspectedPendingIntent = inspectedBinding
       ? (this.optimisticOverrides.get(inspectedBinding.entity)?.pendingIntent ??
           (inspectedBinding.music_assistant?.player_entity
@@ -2607,62 +2612,85 @@ export class HakoniwaCardElement extends LitElement {
                   aria-label="单指视角控制"
                   data-positioned="false"
                 >
-                  <button
-                    type="button"
-                    class="view-menu-btn"
-                    aria-label="放大视角"
-                    @click=${() => this.engine?.zoomView('in')}
-                  >
-                    ${renderControlIcon('mdi:magnify-plus-outline', '+')}
-                    <span>放大</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="view-menu-btn"
-                    aria-label="缩小视角"
-                    @click=${() => this.engine?.zoomView('out')}
-                  >
-                    ${renderControlIcon('mdi:magnify-minus-outline', '−')}
-                    <span>缩小</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="view-menu-btn"
-                    aria-label=${this._viewMode === '2d' ? '向左平移' : '向左旋转'}
-                    @click=${() => this.engine?.nudgeView(-1, 0)}
-                  >
-                    ${renderControlIcon(this._viewMode === '2d' ? 'mdi:arrow-left' : 'mdi:rotate-left', '↺')}
-                    <span>${this._viewMode === '2d' ? '左移' : '左转'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="view-menu-btn"
-                    aria-label=${this._viewMode === '2d' ? '向右平移' : '向右旋转'}
-                    @click=${() => this.engine?.nudgeView(1, 0)}
-                  >
-                    ${renderControlIcon(this._viewMode === '2d' ? 'mdi:arrow-right' : 'mdi:rotate-right', '↻')}
-                    <span>${this._viewMode === '2d' ? '右移' : '右转'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="view-menu-btn"
-                    aria-label="复位全景"
-                    @click=${() => {
-                      this.engine?.resetView(true);
-                      this.dismissForeground({ restoreFocus: false });
-                    }}
-                  >
-                    ${renderControlIcon('mdi:home-outline', '⌂')}
-                    <span>复位</span>
-                  </button>
+                  <div class="view-menu-actions">
+                    <button
+                      type="button"
+                      class="view-menu-btn"
+                      aria-label="放大视角"
+                      @click=${() => this.engine?.zoomView('in')}
+                    >
+                      ${renderControlIcon('mdi:magnify-plus-outline', '+')}
+                      <span>放大</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="view-menu-btn"
+                      aria-label="缩小视角"
+                      @click=${() => this.engine?.zoomView('out')}
+                    >
+                      ${renderControlIcon('mdi:magnify-minus-outline', '−')}
+                      <span>缩小</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="view-menu-btn"
+                      aria-label=${this._viewMode === '2d' ? '向左平移' : '向左旋转'}
+                      @click=${() => this.engine?.nudgeView(-1, 0)}
+                    >
+                      ${renderControlIcon(this._viewMode === '2d' ? 'mdi:arrow-left' : 'mdi:rotate-left', '↺')}
+                      <span>${this._viewMode === '2d' ? '左移' : '左转'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="view-menu-btn"
+                      aria-label=${this._viewMode === '2d' ? '向右平移' : '向右旋转'}
+                      @click=${() => this.engine?.nudgeView(1, 0)}
+                    >
+                      ${renderControlIcon(this._viewMode === '2d' ? 'mdi:arrow-right' : 'mdi:rotate-right', '↻')}
+                      <span>${this._viewMode === '2d' ? '右移' : '右转'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="view-menu-btn"
+                      aria-label="复位全景"
+                      @click=${() => {
+                        this.engine?.resetView(true);
+                        this.dismissForeground({ restoreFocus: false });
+                      }}
+                    >
+                      ${renderControlIcon('mdi:home-outline', '⌂')}
+                      <span>复位</span>
+                    </button>
+                  </div>
+                  <div class="view-menu-legend">
+                    ${formatGestureHintText({
+                      isTouch: this.isTouchInput(),
+                      readOnly: config.read_only,
+                      viewMode: this._viewMode,
+                    })}
+                  </div>
                 </div>
               `
             : nothing}
 
-          ${this._mobileHintOpen && !this._inspectedTarget && !this._drawerOpen
+          ${this._mobileHintOpen && !this._inspectedTarget && !this._drawerOpen && !this._viewMenuOpen
             ? html`
-                <div class="mobile-hint-pill" role="note">
-                  轻点开关 · 长按调节
+                <div class="gesture-hint-pill" role="note">
+                  <span class="gesture-hint-text">
+                    ${formatGestureHintText({
+                      isTouch: this.isTouchInput(),
+                      readOnly: config.read_only,
+                      viewMode: this._viewMode,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    class="gesture-hint-close"
+                    aria-label="关闭操作提示"
+                    @click=${() => this.markGestureHintLearned()}
+                  >
+                    ×
+                  </button>
                 </div>
               `
             : nothing}
@@ -2670,7 +2698,6 @@ export class HakoniwaCardElement extends LitElement {
           ${renderInspectorSheet({
             target: this._inspectedTarget,
             binding: inspectedBinding,
-            roomName: inspectedRoomName,
             isFocused: Boolean(
               inspectedBinding &&
                 this._focusedTarget?.kind === 'binding' &&
