@@ -299,21 +299,18 @@ export function computeSmartFocusAzimuth(input: SmartFocusAzimuthInput): number 
   }
 
   if (blockedByNearbyWall) {
-    if (inLen > 0.25) {
-      return Math.atan2(inDx, inDz);
+    const wallInLen = Math.hypot(wallInwardX, wallInwardZ);
+    if (inLen > 0.25 && wallInLen > 1e-4) {
+      const inDotWall = (inDx * wallInwardX + inDz * wallInwardZ) / (inLen * wallInLen);
+      if (inDotWall > 0.2) {
+        return Math.atan2(inDx, inDz);
+      }
     }
-    if (Math.hypot(wallInwardX, wallInwardZ) > 1e-4) {
+    if (wallInLen > 1e-4) {
       return Math.atan2(wallInwardX, wallInwardZ);
     }
-  }
-
-  if (inLen > 0.35) {
-    const inDirX = inDx / inLen;
-    const inDirZ = inDz / inLen;
-    // If the camera is strongly behind the target relative to the room/diorama center, swing
-    // around to face the object from the interior side.
-    if (curDirX * inDirX + curDirZ * inDirZ < -0.15) {
-      return Math.atan2(inDirX, inDirZ);
+    if (inLen > 0.25) {
+      return Math.atan2(inDx, inDz);
     }
   }
 

@@ -775,24 +775,62 @@ export const hakoniwaCardStyles = css`
       opacity: 1;
     }
 
+    .speech-bubble[data-visible='true'] .speech-bubble-card {
+      pointer-events: auto;
+    }
+
     .speech-bubble-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
       background: var(--_surface);
       backdrop-filter: blur(14px) saturate(1.15);
       -webkit-backdrop-filter: blur(14px) saturate(1.15);
       border: 1px solid var(--_hairline-strong);
       border-radius: 12px;
-      padding: 8px 12px;
+      padding: 7px 8px 7px 12px;
       box-shadow: var(--_shadow-dock);
       font-size: 12.5px;
       line-height: 1.45;
       color: var(--_ink);
       width: max-content;
-      max-width: min(280px, calc(100cqi - 24px));
+      max-width: min(300px, calc(100cqi - 24px));
       box-sizing: border-box;
       white-space: normal;
       overflow-wrap: anywhere;
       text-wrap: pretty;
       position: relative;
+    }
+
+    .speech-bubble-content {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .speech-bubble-focus-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: max(28px, var(--_target-size));
+      min-block-size: max(28px, var(--_target-size));
+      border-radius: 8px;
+      color: var(--_ink-subtle);
+      flex: none;
+      transition: background-color 0.14s ease, color 0.14s ease, scale 0.12s ease;
+    }
+
+    .speech-bubble-focus-btn:hover {
+      background: var(--_hover-bg);
+      color: var(--_ink);
+    }
+
+    .speech-bubble-focus-btn[data-active='true'] {
+      background: var(--_accent-soft);
+      color: var(--_accent);
+    }
+
+    .speech-bubble-focus-btn:active {
+      scale: 0.95;
     }
 
     .speech-bubble-title {
@@ -1955,9 +1993,33 @@ export const hakoniwaCardStyles = css`
       opacity: 0.72;
     }
 
-    .device-power-btn .power-icon {
+    .device-power-btn .power-icon,
+    .device-focus-btn .power-icon {
       width: 15px;
       height: 15px;
+    }
+
+    .device-focus-btn {
+      min-inline-size: max(38px, var(--_target-size));
+      min-block-size: max(38px, var(--_target-size));
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 999px;
+      color: var(--_ink-subtle);
+      flex: none;
+      margin-inline-start: 4px;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+
+    .device-focus-btn:hover {
+      background: var(--_hover-bg);
+      color: var(--_ink);
+    }
+
+    .device-focus-btn[data-active='true'] {
+      background: var(--_accent-soft);
+      color: var(--_accent);
     }
 
     .drawer-empty {

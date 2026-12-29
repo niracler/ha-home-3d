@@ -57,6 +57,7 @@ import {
 } from './foreground-state.ts';
 import {
   renderControlIcon,
+  renderFocusZoomGlyph,
   renderInspectorSheet,
   renderPowerGlyph,
   type InspectedTarget,
@@ -112,7 +113,7 @@ interface SliderThrottleEntry {
 }
 
 const TOAST_DURATION_MS = 2400;
-const BUBBLE_DURATION_MS = 3200;
+const BUBBLE_DURATION_MS = 4500;
 const GESTURE_HINT_DURATION_MS = 9000;
 const SLIDER_THROTTLE_MS = 120;
 const OPTIMISTIC_TIMEOUT_MS = 6000;
@@ -915,6 +916,9 @@ export class HakoniwaCardElement extends LitElement {
             this.inspectTarget({ kind: 'binding', id: binding.id }, { fromUser: true });
           }
         },
+        onInspectExhibit: (exhibitId) => {
+          this.toggleFocusTarget(exhibitId);
+        },
         onEmptyCanvasTap: () => {
           const outcome = resolveCanvasTapOutcome(this._foreground, { kind: 'empty' });
           if (outcome.type === 'dismiss') {
@@ -1190,13 +1194,20 @@ export class HakoniwaCardElement extends LitElement {
     }
   }
 
-  private showSpeechBubble(targetId: string, text: string, title?: string): void {
+  private toggleFocusTarget(targetId: string): void {
+    this._mobileHintOpen = false;
+    if (this._focusedTarget?.id === targetId) {
+      this.engine?.exitFocus(true);
+    } else {
+      if (this._foreground.kind === 'drawer' || this._foreground.kind === 'view_menu') {
+        this.dismissForeground({ restoreFocus: false });
+      }
+      this.focusObject(targetId, true);
+    }
+  }
+
+  private scheduleBubbleAutoDismiss(token: number): void {
     this.clearBubbleTimer();
-    this.clearHover();
-    const token = ++this.bubbleSeq;
-    this._foreground = { kind: 'bubble', targetId, title, text, token };
-    this.announce(title ? `${title}，${text}` : text, false);
-    this.syncMarkerDomTransforms();
     this.bubbleTimer = window.setTimeout(() => {
       this.bubbleTimer = null;
       if (this._foreground.kind === 'bubble' && this._foreground.token === token) {
@@ -1205,15 +1216,27 @@ export class HakoniwaCardElement extends LitElement {
     }, BUBBLE_DURATION_MS);
   }
 
+  private showSpeechBubble(targetId: string, text: string, title?: string): void {
+    this.clearBubbleTimer();
+    this.clearHover();
+    const token = ++this.bubbleSeq;
+    this._foreground = { kind: 'bubble', targetId, title, text, token };
+    this.announce(title ? `${title}，${text}` : text, false);
+    this.syncMarkerDomTransforms();
+    this.scheduleBubbleAutoDismiss(token);
+  }
+
   private handleExhibitSelected(exhibitId: string, bubbleText: string | null): void {
     const exhibit = this._config?.diorama.exhibits.find((e) => e.id === exhibitId);
     if (!exhibit) return;
     // Single tap never pops up a bottom card: play the 3D micro-animation and show an anchored
-    // 3D bubble (quote line if present; otherwise title + note so touch/keyboard users see notes).
+    // 3D bubble (quote line if present; otherwise title + note, or exhibit name with focus action).
     if (bubbleText) {
       this.showSpeechBubble(exhibitId, bubbleText);
     } else if (exhibit.note) {
       this.showSpeechBubble(exhibitId, exhibit.note, exhibit.name);
+    } else {
+      this.showSpeechBubble(exhibitId, exhibit.name);
     }
   }
 
@@ -2095,15 +2118,48 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private renderSpeechBubble() {
+    const bubble = this._speechBubble;
+    const isFocused = Boolean(bubble.open && this._focusedTarget?.id === bubble.targetId);
+    const activeToken = this._foreground.kind === 'bubble' ? this._foreground.token : null;
     return html`
-      <div class="speech-bubble" data-visible="false" aria-hidden="true">
-        ${this._speechBubble.open
+      <div
+        class="speech-bubble"
+        data-visible="false"
+        aria-hidden=${bubble.open ? 'false' : 'true'}
+        ?inert=${!bubble.open}
+      >
+        ${bubble.open
           ? html`
-              <div class="speech-bubble-card">
-                ${this._speechBubble.title
-                  ? html`<div class="speech-bubble-title">${this._speechBubble.title}</div>`
-                  : nothing}
-                <div class="speech-bubble-body">${this._speechBubble.text}</div>
+              <div
+                class="speech-bubble-card"
+                @pointerenter=${() => this.clearBubbleTimer()}
+                @pointerleave=${() => {
+                  if (activeToken !== null) {
+                    this.scheduleBubbleAutoDismiss(activeToken);
+                  }
+                }}
+              >
+                <div class="speech-bubble-content">
+                  ${bubble.title
+                    ? html`<div class="speech-bubble-title">${bubble.title}</div>`
+                    : nothing}
+                  <div class="speech-bubble-body">${bubble.text}</div>
+                </div>
+                <button
+                  type="button"
+                  class="speech-bubble-focus-btn"
+                  data-active=${isFocused ? 'true' : 'false'}
+                  aria-pressed=${isFocused ? 'true' : 'false'}
+                  aria-label=${isFocused ? '退出特写' : '拉近查看'}
+                  title=${isFocused ? '退出特写' : '拉近查看'}
+                  @pointerdown=${(ev: PointerEvent) => ev.stopPropagation()}
+                  @click=${(ev: MouseEvent) => {
+                    ev.stopPropagation();
+                    this.toggleFocusTarget(bubble.targetId);
+                  }}
+                >
+                  ${renderFocusZoomGlyph(isFocused)}
+                </button>
               </div>
               <span class="floating-arrow speech-bubble-arrow" aria-hidden="true"></span>
             `
@@ -2297,6 +2353,22 @@ export class HakoniwaCardElement extends LitElement {
                               <span class="device-name">${exhibit.name}</span>
                             </span>
                           </span>
+                        </button>
+                        <button
+                          type="button"
+                          class="device-focus-btn"
+                          data-active=${this._focusedTarget?.id === exhibit.id ? 'true' : 'false'}
+                          aria-pressed=${this._focusedTarget?.id === exhibit.id ? 'true' : 'false'}
+                          aria-label=${this._focusedTarget?.id === exhibit.id
+                            ? `退出 ${exhibit.name} 特写`
+                            : `拉近查看 ${exhibit.name}`}
+                          title=${this._focusedTarget?.id === exhibit.id ? '退出特写' : '拉近查看'}
+                          @click=${(ev: MouseEvent) => {
+                            ev.stopPropagation();
+                            this.toggleFocusTarget(exhibit.id);
+                          }}
+                        >
+                          ${renderFocusZoomGlyph(this._focusedTarget?.id === exhibit.id)}
                         </button>
                       </li>
                     `,

@@ -98,6 +98,7 @@ export interface SceneEngineCallbacks {
   onSelectBinding?: (bindingId: string, state: BindingState) => void;
   onSelectExhibit?: (exhibitId: string, result: TriggerInteractionResult) => void;
   onInspectBinding?: (bindingId: string, state: BindingState) => void;
+  onInspectExhibit?: (exhibitId: string) => void;
   onLongPressBinding?: (bindingId: string, state: BindingState) => void;
   onHoverBinding?: (bindingId: string | null) => void;
   onHoverTarget?: (target: InteractiveTargetRef | null) => void;
@@ -2599,29 +2600,75 @@ export class HakoniwaSceneEngine {
           nearbyWallOutwardNormals.push(wall.descriptor.outwardNormal);
         }
       }
-      const az = computeSmartFocusAzimuth({
+      let az = computeSmartFocusAzimuth({
         targetPos: { x: center.x, z: center.z },
         currentCamPos: { x: this.tmpCamPos.x, z: this.tmpCamPos.z },
         interiorAnchor: { x: interiorAnchor.x, z: interiorAnchor.z },
-        fallbackAzimuthRad: THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg),
+        fallbackAzimuthRad: THREE.MathUtils.degToRad(
+          targetRoomRig?.config.azimuth ?? this.lastOrbitPreset.azimuthDeg,
+        ),
         nearbyWallOutwardNormals,
       });
       const isElevatedSmallTarget = center.y >= 1.1 && Math.max(size.x, size.z) < 0.8;
       const pol = THREE.MathUtils.degToRad(isElevatedSmallTarget ? 58 : 44);
-      const basis = computeOrbitCameraBasis(az, pol);
-      const extents = projectBoxOntoCameraBasis(box, basis);
-      const fit = computeSafeAreaFitParams(extents, insets, w, h, 0.72, 0.48);
-      const dist = Math.max(
-        Math.max(1.55, this.perspControls.minDistance + 0.15),
-        this.perspControls.getDistanceToFitBox(fit.fitWidth, fit.fitHeight, fit.fitDepth, false),
-      );
+      const lookY = Math.max(0.15, center.y);
+
+      // Verify line-of-sight against interior solid walls so focusing an object never parks the
+      // camera behind a room partition wall.
+      const isAzimuthClear = (candAz: number, testDist: number): boolean => {
+        if (this.pickableMeshes.length === 0) return true;
+        const cx = center.x + testDist * Math.sin(pol) * Math.sin(candAz);
+        const cy = lookY + testDist * Math.cos(pol);
+        const cz = center.z + testDist * Math.sin(pol) * Math.cos(candAz);
+        const origin = new THREE.Vector3(cx, cy, cz);
+        const toTarget = new THREE.Vector3(center.x - cx, lookY - cy, center.z - cz);
+        const distToTarget = toTarget.length();
+        if (distToTarget < 0.1) return true;
+        this.raycaster.set(origin, toTarget.divideScalar(distToTarget));
+        this.raycaster.near = 0.05;
+        this.raycaster.far = distToTarget;
+        const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+        return !isTargetOccludedByHits(hits, this.meshToBindingId, targetId, distToTarget);
+      };
+
+      const computeFitDist = (candAz: number): number => {
+        const basis = computeOrbitCameraBasis(candAz, pol);
+        const extents = projectBoxOntoCameraBasis(box, basis);
+        const fit = computeSafeAreaFitParams(extents, insets, w, h, 0.72, 0.48);
+        return Math.max(
+          Math.max(1.55, this.perspControls.minDistance + 0.15),
+          this.perspControls.getDistanceToFitBox(fit.fitWidth, fit.fitHeight, fit.fitDepth, false),
+        );
+      };
+
+      let dist = computeFitDist(az);
+      if (!isAzimuthClear(az, dist)) {
+        const candidates: number[] = [];
+        if (targetRoomRig?.config.azimuth !== undefined) {
+          candidates.push(THREE.MathUtils.degToRad(targetRoomRig.config.azimuth));
+        }
+        candidates.push(
+          az + Math.PI,
+          az + Math.PI * 0.5,
+          az - Math.PI * 0.5,
+          THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg),
+        );
+        for (const cand of candidates) {
+          const candDist = computeFitDist(cand);
+          if (isAzimuthClear(cand, candDist)) {
+            az = cand;
+            dist = candDist;
+            break;
+          }
+        }
+      }
+
       this.perspControls.maxDistance = Math.max(this.perspControls.maxDistance, dist * 1.8);
       const requiredFar = Math.max(120, dist * 4);
       if (this.perspCamera.far < requiredFar) {
         this.perspCamera.far = requiredFar;
         this.perspCamera.updateProjectionMatrix();
       }
-      const lookY = Math.max(0.15, center.y);
       const x = center.x + dist * Math.sin(pol) * Math.sin(az);
       const y = lookY + dist * Math.cos(pol);
       const z = center.z + dist * Math.sin(pol) * Math.cos(az);
@@ -4186,6 +4233,7 @@ export class HakoniwaSceneEngine {
         } else if (this.exhibitRigs.has(immediateTarget)) {
           consumePointerGestureLongPress(gesture);
           this.setPressedFeedback(null);
+          this.callbacks.onInspectExhibit?.(immediateTarget);
         }
       }, LONG_PRESS_MS);
     }
@@ -4260,14 +4308,21 @@ export class HakoniwaSceneEngine {
     this.suppressNextContextMenu = false;
     this.rightDownPos = null;
     if (dragged) return;
-    if (!this.callbacks.onInspectBinding && !this.callbacks.onLongPressBinding) return;
     const hitTargetId = this.pickBindingAtClientPos(ev.clientX, ev.clientY, 'mouse');
     if (!hitTargetId) return;
     const rig = this.boundRigs.get(hitTargetId);
-    if (!rig) return;
-    this.setPressedFeedback(null);
-    this.applyHoverHighlight(null);
-    this.invokeInspectBinding(hitTargetId, rig.lastState);
+    if (rig) {
+      if (!this.callbacks.onInspectBinding && !this.callbacks.onLongPressBinding) return;
+      this.setPressedFeedback(null);
+      this.applyHoverHighlight(null);
+      this.invokeInspectBinding(hitTargetId, rig.lastState);
+      return;
+    }
+    if (this.exhibitRigs.has(hitTargetId) && this.callbacks.onInspectExhibit) {
+      this.setPressedFeedback(null);
+      this.applyHoverHighlight(null);
+      this.callbacks.onInspectExhibit(hitTargetId);
+    }
   };
 
   private clearLoadedModel(): void {

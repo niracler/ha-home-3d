@@ -148,7 +148,7 @@ export function renderPowerGlyph(): TemplateResult {
   );
 }
 
-function renderFocusZoomGlyph(focused: boolean): TemplateResult {
+export function renderFocusZoomGlyph(focused: boolean): TemplateResult {
   return renderControlIcon(
     focused ? 'mdi:magnify-minus-outline' : 'mdi:magnify-plus-outline',
     html`

@@ -175,7 +175,7 @@ export function formatHoverCue(
   if (target.kind === 'exhibit' && item.exhibit) {
     return {
       title: item.exhibit.name,
-      cue: '戳一下',
+      cue: showInspectHint ? '戳一下 · 右键拉近' : '戳一下',
       tone: 'idle',
     };
   }
