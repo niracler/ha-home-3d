@@ -1,4 +1,4 @@
-# Blender 景箱的 glTF 2.0 资产契约
+# Blender 箱庭的 glTF 2.0 资产契约
 
 为避免 `hakoniwa` 的 YAML 配置里混入几何坐标与灯光偏移量，空间几何与物理绑定关系全部沉淀在由 Blender（或 Sweet Home 3D → Blender）导出的 glTF 2.0（`.glb`）**模型资产（Model Asset）**中，遵循以下 7 项约定：
 

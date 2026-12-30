@@ -2554,8 +2554,8 @@ export class HakoniwaCardElement extends LitElement {
             class="stage"
             tabindex="0"
             role="region"
-            aria-roledescription="交互式景箱视图"
-            aria-label=${config.title ?? 'Hakoniwa 3D/2D 景箱'}
+            aria-roledescription="交互式箱庭视图"
+            aria-label=${config.title ?? 'Hakoniwa 3D/2D 箱庭'}
             aria-describedby="hakoniwa-stage-help"
             data-kbd-focus=${this._stageKbdFocus ? 'true' : 'false'}
             @pointerdown=${() => {
@@ -2896,9 +2896,9 @@ export class HakoniwaCardElement extends LitElement {
           ${this._loading && !this.loadedModelUrl
             ? html`
                 <div class="state-overlay">
-                  <div class="loading-pill" role="progressbar" aria-label="正在加载景箱模型">
+                  <div class="loading-pill" role="progressbar" aria-label="正在加载箱庭模型">
                     <span class="loading-dot" aria-hidden="true"></span>
-                    <span>正在加载景箱模型…</span>
+                    <span>正在加载箱庭模型…</span>
                   </div>
                 </div>
               `
@@ -2908,7 +2908,7 @@ export class HakoniwaCardElement extends LitElement {
             ? html`
                 <div class="state-overlay">
                   <div class="state-card">
-                    <h2 class="state-card-title" data-error="true">无法加载景箱模型</h2>
+                    <h2 class="state-card-title" data-error="true">无法加载箱庭模型</h2>
                     <p class="state-card-msg">模型地址：${config.diorama.model}</p>
                     <pre class="state-card-code">${this._loadError}</pre>
                     <div class="state-card-actions">
