@@ -802,6 +802,7 @@ export const hakoniwaCardStyles = css`
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      min-inline-size: max(26px, var(--_target-size));
       min-block-size: max(26px, var(--_target-size));
       padding: 0 9px;
       border-radius: 999px;

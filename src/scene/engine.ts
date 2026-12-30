@@ -3640,6 +3640,12 @@ export class HakoniwaSceneEngine {
     this.raycaster.near = 0;
     this.raycaster.far = Infinity;
     this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+    const pickRayOriginX = this.raycaster.ray.origin.x;
+    const pickRayOriginY = this.raycaster.ray.origin.y;
+    const pickRayOriginZ = this.raycaster.ray.origin.z;
+    const pickRayDirX = this.raycaster.ray.direction.x;
+    const pickRayDirY = this.raycaster.ray.direction.y;
+    const pickRayDirZ = this.raycaster.ray.direction.z;
     const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
     const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
     if (exactMatch) {
@@ -3708,8 +3714,11 @@ export class HakoniwaSceneEngine {
       const sy = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
       const distPx = Math.hypot(sx - pointerX, sy - pointerY);
       if (distPx > bestDistPx) return;
-      const targetCamDist = this.activeCamera.position.distanceTo(this.tmpCenter);
-      if (targetCamDist > firstSolidHitDist + 0.15) return;
+      const targetRayDepth =
+        (this.tmpCenter.x - pickRayOriginX) * pickRayDirX +
+        (this.tmpCenter.y - pickRayOriginY) * pickRayDirY +
+        (this.tmpCenter.z - pickRayOriginZ) * pickRayDirZ;
+      if (targetRayDepth > firstSolidHitDist + 0.15) return;
       if (this.isRigOccludedFromCamera(id, rig)) return;
       bestDistPx = distPx;
       bestId = id;
