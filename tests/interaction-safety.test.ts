@@ -263,7 +263,7 @@ test('P1 regression: optimistic power feedback uses pending wording and formats 
   const realOff = describeBindingState(lampBinding, {
     'light.desk': { entity_id: 'light.desk', state: 'off', attributes: {} },
   });
-  assert.equal(formatUnconfirmedTimeoutMessage('米家台灯', realOff), '米家台灯 · 未确认，当前仍为已关');
+  assert.equal(formatUnconfirmedTimeoutMessage('米家台灯', realOff), '米家台灯 未确认，当前仍为已关');
 });
 
 test('P1 regression: wrapDoorKnockPivot decouples HA magnetic door angle from knock animation cleanup', () => {

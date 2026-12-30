@@ -10,8 +10,8 @@ export const hakoniwaCardStyles = css`
       height: var(--_host-height, auto);
       --_target-size: 28px;
       container-type: inline-size;
-      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
-        'Hiragino Sans GB', 'Noto Sans SC', system-ui, sans-serif;
+      font-family: var(--hakoniwa-font, inherit);
+      letter-spacing: 0.005em;
       -webkit-font-smoothing: antialiased;
       box-sizing: border-box;
     }
@@ -44,7 +44,7 @@ export const hakoniwaCardStyles = css`
     }
 
     .stage:focus-visible[data-kbd-focus='true'] {
-      outline: 2px solid color-mix(in oklab, var(--_ink) 36%, transparent);
+      outline: 2px solid var(--_focus);
       outline-offset: -3px;
     }
 
@@ -72,58 +72,94 @@ export const hakoniwaCardStyles = css`
   }
 
   @layer theme {
+    /*
+     * Matte Zero-Shadow Architectural Stone-and-Paper System (heyanpo.com-inspired)
+     * paired with authentic smart-home semantic colors & personal #fb8f68 nav mark.
+     * Depth comes from 3 tonal matte steps (--_bg -> --_surface -> --_raised) + crisp 1px hairlines,
+     * never heavy drop shadows or frosted blur.
+     */
     .shell {
-      --_bg: var(--hakoniwa-bg, #d9d0c3);
-      --_surface: var(--hakoniwa-surface, rgba(253, 251, 247, 0.90));
+      --_r-sm: 6px;
+      --_r-in: 8px;
+      --_r-out: 14px;
+      --_r-full: 9999px;
+
+      --_bg: var(--hakoniwa-bg, #f7f4ee);
+      --_surface: var(--hakoniwa-surface, #fdfbf7);
       --_surface-solid: var(--hakoniwa-surface-solid, #fdfbf7);
-      --_ink: var(--hakoniwa-ink, #1f1d1a);
-      --_ink-muted: var(--hakoniwa-ink-muted, #4a443c);
-      --_ink-subtle: var(--hakoniwa-ink-subtle, #635c52);
-      --_hairline: var(--hakoniwa-hairline, rgba(31, 29, 26, 0.12));
-      --_hairline-strong: var(--hakoniwa-hairline-strong, rgba(31, 29, 26, 0.24));
-      --_hover-bg: rgba(31, 29, 26, 0.06);
-      --_active-bg: rgba(31, 29, 26, 0.10);
-      --_shadow-dock: 0 8px 26px rgba(38, 31, 22, 0.09), 0 1px 2px rgba(38, 31, 22, 0.05);
-      --_shadow-drawer: 0 18px 42px rgba(38, 31, 22, 0.14), 0 2px 6px rgba(38, 31, 22, 0.06);
-      --_accent: var(--hakoniwa-accent, #3d6652);
-      --_accent-soft: color-mix(in oklab, var(--_accent) 13%, transparent);
-      --_warm: #c27236;
-      --_cool: #336d85;
-      --_alert: #9d2933;
-      --_alert-bg: #9d2933;
+      --_raised: var(--hakoniwa-raised, #efe9df);
+      --_ink: var(--hakoniwa-ink, #1f1b16);
+      --_ink-muted: var(--hakoniwa-ink-muted, #5e554a);
+      --_ink-subtle: var(--hakoniwa-ink-subtle, #72685c);
+      --_line: var(--hakoniwa-hairline, rgba(31, 27, 22, 0.12));
+      --_line2: var(--hakoniwa-hairline-strong, rgba(31, 27, 22, 0.24));
+      --_hover-bg: rgba(31, 27, 22, 0.05);
+      --_active-bg: rgba(31, 27, 22, 0.09);
+
+      /* Personal #fb8f68 navigation / tab underline mark */
+      --_brand: var(--hakoniwa-brand, #fb8f68);
+
+      /* Smart-home physical semantic palette (Day) */
+      --_accent: var(--hakoniwa-accent, #456f5a);
+      --_accent-soft: rgba(69, 111, 90, 0.14);
+      --_accent-border: rgba(69, 111, 90, 0.36);
+
+      --_warm: #c97b32;
+      --_warm-soft: rgba(201, 123, 50, 0.15);
+      --_warm-border: rgba(201, 123, 50, 0.42);
+      --_warm-track: #d99148;
+
+      --_cool: #2f708d;
+      --_cool-soft: rgba(47, 112, 141, 0.14);
+      --_cool-border: rgba(47, 112, 141, 0.40);
+
+      --_alert: #b03a2a;
+      --_alert-bg: #b03a2a;
       --_alert-ink: #ffffff;
-      --_focus: #1d4ed8;
-      --_halo: rgba(217, 208, 195, 0.78);
-      --_mono: 'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+      --_focus: #1f1b16;
+      --_text-halo: rgba(247, 244, 238, 0.88);
+      --_mono: 'DM Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
 
       color-scheme: light;
       color: var(--_ink);
       background: var(--_bg);
-      transition: background-color 0.35s ease, color 0.35s ease;
+      transition: background-color 0.3s ease, color 0.3s ease;
     }
 
     .shell[data-surface='night'] {
-      --_bg: var(--hakoniwa-night-bg, #22201d);
-      --_surface: var(--hakoniwa-night-surface, rgba(31, 30, 28, 0.90));
-      --_surface-solid: var(--hakoniwa-night-surface-solid, #22211f);
-      --_ink: var(--hakoniwa-night-ink, #f4f1ec);
-      --_ink-muted: var(--hakoniwa-night-ink-muted, #bfb8ae);
-      --_ink-subtle: var(--hakoniwa-night-ink-subtle, #979086);
-      --_hairline: var(--hakoniwa-night-hairline, rgba(244, 241, 236, 0.12));
-      --_hairline-strong: var(--hakoniwa-night-hairline-strong, rgba(244, 241, 236, 0.24));
-      --_hover-bg: rgba(244, 241, 236, 0.08);
-      --_active-bg: rgba(244, 241, 236, 0.14);
-      --_shadow-dock: 0 10px 32px rgba(0, 0, 0, 0.44), 0 1px 3px rgba(0, 0, 0, 0.28);
-      --_shadow-drawer: 0 24px 56px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.30);
-      --_accent: var(--hakoniwa-night-accent, #74ba94);
-      --_accent-soft: color-mix(in oklab, var(--_accent) 18%, transparent);
-      --_warm: #dfa163;
-      --_cool: #6bb5d4;
-      --_alert: #f4848d;
-      --_alert-bg: #b8333f;
+      --_bg: var(--hakoniwa-night-bg, #26221e);
+      --_surface: var(--hakoniwa-night-surface, #322d27);
+      --_surface-solid: var(--hakoniwa-night-surface-solid, #322d27);
+      --_raised: var(--hakoniwa-night-raised, #3d3730);
+      --_ink: var(--hakoniwa-night-ink, #f3eee6);
+      --_ink-muted: var(--hakoniwa-night-ink-muted, #d2c9bb);
+      --_ink-subtle: var(--hakoniwa-night-ink-subtle, #a59b8d);
+      --_line: var(--hakoniwa-night-hairline, rgba(243, 238, 230, 0.14));
+      --_line2: var(--hakoniwa-night-hairline-strong, rgba(243, 238, 230, 0.28));
+      --_hover-bg: rgba(243, 238, 230, 0.06);
+      --_active-bg: rgba(243, 238, 230, 0.11);
+
+      --_brand: var(--hakoniwa-night-brand, #fb8f68);
+
+      /* Smart-home physical semantic palette (Night) */
+      --_accent: var(--hakoniwa-night-accent, #9cc4ae);
+      --_accent-soft: rgba(156, 196, 174, 0.18);
+      --_accent-border: rgba(156, 196, 174, 0.45);
+
+      --_warm: #e6a866;
+      --_warm-soft: rgba(230, 168, 102, 0.18);
+      --_warm-border: rgba(230, 168, 102, 0.48);
+      --_warm-track: #dfa15e;
+
+      --_cool: #83c2df;
+      --_cool-soft: rgba(131, 194, 223, 0.18);
+      --_cool-border: rgba(131, 194, 223, 0.46);
+
+      --_alert: #ef8a7f;
+      --_alert-bg: #b83a2e;
       --_alert-ink: #ffffff;
-      --_focus: #80b8ff;
-      --_halo: rgba(34, 32, 29, 0.82);
+      --_focus: #f3eee6;
+      --_text-halo: rgba(38, 34, 30, 0.84);
 
       color-scheme: dark;
     }
@@ -136,9 +172,9 @@ export const hakoniwaCardStyles = css`
       width: 100%;
       height: 100%;
       overflow: hidden;
-      border-radius: var(--ha-card-border-radius, 12px);
+      border-radius: var(--ha-card-border-radius, var(--_r-out, 14px));
       border: var(--ha-card-border-width, 1px) solid
-        var(--ha-card-border-color, var(--divider-color, rgba(31, 29, 26, 0.12)));
+        var(--ha-card-border-color, var(--divider-color, rgba(31, 27, 22, 0.12)));
       box-shadow: var(--ha-card-box-shadow, none);
       background: transparent;
     }
@@ -161,42 +197,10 @@ export const hakoniwaCardStyles = css`
       touch-action: none;
     }
 
-    /* Top edge veil keeps frameless HUD typography legible even over bright night-lamp close-ups */
-    .top-veil {
-      position: absolute;
-      inset: 0 0 auto 0;
-      height: 118px;
-      pointer-events: none;
-      background: linear-gradient(
-        to bottom,
-        color-mix(in oklab, var(--_bg) 88%, transparent) 0%,
-        color-mix(in oklab, var(--_bg) 48%, transparent) 58%,
-        transparent 100%
-      );
-      opacity: 0.92;
-      z-index: 2;
-    }
-
-    .shell[data-surface='night'] .top-veil {
-      background: linear-gradient(
-        to bottom,
-        rgba(18, 17, 15, 0.88) 0%,
-        rgba(18, 17, 15, 0.56) 56%,
-        transparent 100%
-      );
-      opacity: 1;
-    }
-
-    .shell[data-surface='night'] .title,
-    .shell[data-surface='night'] .subtitle,
-    .shell[data-surface='night'] .live-trigger,
-    .shell[data-surface='night'] .env-line {
-      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.52);
-    }
-
+    /* Generous gallery-scale outer margin (24px top / 28px sides on desktop) */
     .hud-header {
       position: absolute;
-      inset: 20px 24px auto 24px;
+      inset: max(24px, env(safe-area-inset-top, 0px)) 28px auto 28px;
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
@@ -204,9 +208,39 @@ export const hakoniwaCardStyles = css`
       pointer-events: none;
       z-index: 5;
     }
+
+    /* Invisible against overview backdrop; quietly protects HUD legibility over bright/dark close-ups */
+    .hud-header::before {
+      content: '';
+      position: absolute;
+      inset: calc(-1 * max(24px, env(safe-area-inset-top, 0px))) -28px -36px -28px;
+      background: linear-gradient(
+        180deg,
+        rgba(247, 244, 238, 0.42) 0%,
+        rgba(247, 244, 238, 0.14) 58%,
+        transparent 100%
+      );
+      pointer-events: none;
+      z-index: -1;
+    }
+
+    .shell[data-surface='night'] .hud-header::before {
+      background: linear-gradient(
+        180deg,
+        rgba(24, 21, 18, 0.62) 0%,
+        rgba(24, 21, 18, 0.24) 60%,
+        transparent 100%
+      );
+    }
+
+    .shell[data-surface='night'] .subtitle,
+    .shell[data-surface='night'] .env-line {
+      color: var(--_ink-muted);
+    }
   }
 
   @layer components {
+    /* Monumental editorial room title + quiet subtitle */
     .title-block {
       min-width: 0;
       max-width: 56%;
@@ -214,20 +248,23 @@ export const hakoniwaCardStyles = css`
 
     .title {
       margin: 0;
-      font-size: 21px;
+      font-size: 28px;
       font-weight: 600;
       letter-spacing: -0.02em;
-      line-height: 1.2;
+      line-height: 1.18;
       color: var(--_ink);
       text-wrap: balance;
+      text-shadow: 0 1px 12px var(--_text-halo);
     }
 
     .subtitle {
-      margin: 4px 0 0;
-      font-size: 12px;
+      margin: 5px 0 0;
+      font-size: 13px;
+      font-weight: 400;
       line-height: 1.4;
-      color: var(--_ink-muted);
+      color: var(--_ink-subtle);
       font-variant-numeric: tabular-nums;
+      text-shadow: 0 1px 10px var(--_text-halo);
     }
 
     .telemetry-corner {
@@ -239,75 +276,72 @@ export const hakoniwaCardStyles = css`
       margin-inline-start: auto;
     }
 
+    /* Frameless right-aligned live status trigger, strictly flush with the 28px right axis */
     .live-trigger {
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      min-block-size: max(34px, var(--_target-size));
-      min-inline-size: max(34px, var(--_target-size));
-      padding: 4px 10px;
-      margin-inline-end: -10px;
-      border-radius: 999px;
-      font-size: 12.5px;
+      min-block-size: max(28px, var(--_target-size));
+      min-inline-size: max(32px, var(--_target-size));
+      padding: 2px 0;
+      border-radius: var(--_r-sm);
+      font-size: 14px;
       font-weight: 500;
-      line-height: 1.3;
+      line-height: 1.25;
       color: var(--_ink);
       font-variant-numeric: tabular-nums;
-      transition: background-color 0.18s ease;
+      text-shadow: 0 1px 10px var(--_text-halo);
+      transition: opacity 0.16s ease;
     }
 
     .live-trigger:hover {
-      background: var(--_hover-bg);
-    }
-
-    .live-trigger[aria-expanded='true'] {
-      background: var(--_active-bg);
+      opacity: 0.78;
     }
 
     .live-dot {
       width: 7px;
       height: 7px;
-      border-radius: 999px;
+      border-radius: var(--_r-full);
       background: var(--_accent);
-      box-shadow: 0 0 0 3px color-mix(in oklab, var(--_accent) 22%, transparent);
       flex: none;
     }
 
     .live-dot[data-offline='true'] {
       background: var(--_ink-subtle);
-      box-shadow: none;
     }
 
     .live-chevron {
-      font-size: 13px;
-      color: var(--_ink-muted);
-      transition: transform 0.2s ease;
+      font-size: 14px;
+      color: var(--_ink-subtle);
+      transition: transform 0.18s ease;
     }
 
     .live-trigger[aria-expanded='true'] .live-chevron {
       transform: rotate(90deg);
+      color: var(--_ink);
     }
 
     .env-line {
       margin: 0;
-      font-size: 12px;
+      font-size: 13px;
+      font-weight: 400;
       line-height: 1.35;
-      color: var(--_ink-muted);
+      color: var(--_ink-subtle);
       font-variant-numeric: tabular-nums;
       pointer-events: none;
+      text-shadow: 0 1px 10px var(--_text-halo);
     }
 
     .stage-kbd-hint {
       position: absolute;
       left: 50%;
-      top: 16px;
+      top: 24px;
       transform: translateX(-50%);
       padding: 5px 12px;
-      border-radius: 999px;
+      border-radius: var(--_r-in);
       background: var(--_surface);
-      border: 1px solid var(--_hairline-strong);
-      box-shadow: var(--_shadow-dock);
-      font-size: 11.5px;
+      border: 1px solid var(--_line2);
+      font-size: 13px;
       color: var(--_ink);
       white-space: nowrap;
       pointer-events: none;
@@ -320,7 +354,7 @@ export const hakoniwaCardStyles = css`
       opacity: 1;
     }
 
-    /* Device Markers layer (Dual-Tree DOM controls: keyboard-focusable on desktop, visible dots on touch) */
+    /* Device Markers layer (Dual-Tree DOM controls) */
     .markers-layer {
       position: absolute;
       inset: 0;
@@ -329,6 +363,7 @@ export const hakoniwaCardStyles = css`
       z-index: 4;
     }
 
+    /* High-contrast inverted spatial hover tag with 1px pointer stem (heyanpo.com signature) */
     .hover-tag {
       position: absolute;
       top: 0;
@@ -347,14 +382,11 @@ export const hakoniwaCardStyles = css`
     }
 
     .hover-tag-card {
-      background: var(--_surface);
-      backdrop-filter: blur(14px) saturate(1.1);
-      -webkit-backdrop-filter: blur(14px) saturate(1.1);
-      border: 1px solid var(--_hairline);
-      border-radius: 12px;
-      padding: 8px 12px;
-      box-shadow: var(--_shadow-dock);
-      max-width: min(360px, calc(100cqi - 24px));
+      background: var(--_ink);
+      color: var(--_surface);
+      border-radius: var(--_r-sm);
+      padding: 5px 10px;
+      max-width: min(340px, calc(100cqi - 24px));
       width: max-content;
       box-sizing: border-box;
       white-space: normal;
@@ -367,9 +399,10 @@ export const hakoniwaCardStyles = css`
     }
 
     .hover-tag-arrow {
-      width: 1px;
+      width: 1.5px;
       height: 11px;
-      background: var(--_hairline-strong);
+      background: var(--_ink);
+      opacity: 0.85;
       top: 100%;
     }
 
@@ -384,14 +417,14 @@ export const hakoniwaCardStyles = css`
       gap: 7px;
       min-width: 0;
       max-width: 100%;
-      font-size: 12.5px;
+      font-size: 13px;
       line-height: 1.3;
       white-space: nowrap;
     }
 
     .hover-tag-name {
-      font-weight: 500;
-      color: var(--_ink);
+      font-weight: 600;
+      color: var(--_surface);
       min-width: 0;
       flex: 0 1 auto;
       overflow: hidden;
@@ -399,10 +432,12 @@ export const hakoniwaCardStyles = css`
     }
 
     .hover-tag-state {
-      color: var(--_ink-muted);
-      font-family: var(--_mono);
-      font-size: 11.5px;
+      color: var(--_surface);
+      opacity: 0.72;
+      font-size: 13px;
       font-variant-numeric: tabular-nums;
+      padding-inline-start: 7px;
+      border-inline-start: 1px solid color-mix(in srgb, var(--_surface) 28%, transparent);
       flex: none;
     }
 
@@ -416,7 +451,7 @@ export const hakoniwaCardStyles = css`
       display: flex;
       align-items: center;
       justify-content: center;
-      border-radius: 999px;
+      border-radius: var(--_r-full);
       opacity: 0;
       pointer-events: none;
       will-change: transform;
@@ -429,8 +464,6 @@ export const hakoniwaCardStyles = css`
       pointer-events: auto;
     }
 
-    /* Visual device dots stay non-intercepting so 1-finger orbits and 2-finger pinch/pan always
-       reach CameraControls natively; canvas hit-testing matches closest decluttered dot center. */
     .shell[data-show-markers='true'] .marker-dot-btn {
       opacity: 1;
       pointer-events: none;
@@ -446,7 +479,6 @@ export const hakoniwaCardStyles = css`
       }
     }
 
-    /* Exhibits stay keyboard-focusable without cluttering touch screens with persistent dots. */
     .shell .exhibit-marker-btn,
     .shell[data-show-markers='true'] .exhibit-marker-btn {
       opacity: 0;
@@ -466,51 +498,48 @@ export const hakoniwaCardStyles = css`
     .marker-dot-core {
       width: 11px;
       height: 11px;
-      border-radius: 999px;
-      border: 2px solid var(--_surface-solid);
+      border-radius: var(--_r-full);
+      border: 2px solid var(--_surface);
       background: var(--_ink-subtle);
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
-      transition: transform 0.16s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+      transition: transform 0.16s ease, background-color 0.2s ease;
     }
 
     .marker-dot-btn:active .marker-dot-core {
-      transform: scale(1.25);
+      transform: scale(1.2);
     }
 
     .marker-dot-btn[data-tone='warm'] .marker-dot-core {
       background: var(--_warm);
-      box-shadow: 0 0 0 4px color-mix(in oklab, var(--_warm) 28%, transparent), 0 2px 6px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 0 0 3px var(--_warm-soft);
     }
 
     .marker-dot-btn[data-tone='active'] .marker-dot-core {
       background: var(--_accent);
-      box-shadow: 0 0 0 4px color-mix(in oklab, var(--_accent) 26%, transparent), 0 2px 6px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 0 0 3px var(--_accent-soft);
     }
 
     .marker-dot-btn[data-tone='cool'] .marker-dot-core {
       background: var(--_cool);
-      box-shadow: 0 0 0 4px color-mix(in oklab, var(--_cool) 26%, transparent), 0 2px 6px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 0 0 3px var(--_cool-soft);
     }
 
     .marker-dot-btn[data-tone='alert'] .marker-dot-core {
       background: var(--_alert);
-      box-shadow: 0 0 0 4px color-mix(in oklab, var(--_alert) 26%, transparent), 0 2px 6px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--_alert) 24%, transparent);
     }
 
     .marker-dot-btn[data-tone='offline'] .marker-dot-core {
       background: transparent;
       border: 1.5px dashed var(--_ink-subtle);
-      box-shadow: none;
     }
 
-    /* Status Indicator dot shared by hover tag & drawer */
     .status-dot {
       width: 7px;
       height: 7px;
-      border-radius: 999px;
+      border-radius: var(--_r-full);
       flex: none;
       background: transparent;
-      border: 1.5px solid var(--_ink-subtle);
+      border: 1.5px solid var(--_line2);
     }
 
     .status-dot[data-tone='active'] {
@@ -536,29 +565,30 @@ export const hakoniwaCardStyles = css`
     .status-dot[data-tone='offline'] {
       background: transparent;
       border: 1.5px dashed var(--_ink-subtle);
-      opacity: 0.65;
+      opacity: 0.7;
     }
 
-    /* Bottom Floating Control Dock (rooms + 2D / 3D two-segment pill) */
+    /*
+     * Bottom Architectural Ruler Dock (heyanpo.com signature):
+     * Zero drop shadow, crisp 1px outer hairline (14px radius), full-height inner dividers,
+     * clean 1.5px underline active states (no grey box fill behind 3D!).
+     */
     .control-dock {
       position: absolute;
       left: 50%;
-      bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+      bottom: calc(24px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%) translateY(0);
       display: inline-flex;
-      align-items: center;
-      min-block-size: 40px;
-      padding: 4px 12px;
-      border-radius: 999px;
+      align-items: stretch;
+      min-block-size: 46px;
+      padding: 0 4px;
+      border-radius: var(--_r-out);
       background: var(--_surface);
-      backdrop-filter: blur(16px) saturate(1.1);
-      -webkit-backdrop-filter: blur(16px) saturate(1.1);
-      border: 1px solid var(--_hairline);
-      box-shadow: var(--_shadow-dock);
+      border: 1px solid var(--_line2);
       z-index: 6;
-      max-width: calc(100% - 24px);
+      max-width: calc(100% - 32px);
       opacity: 1;
-      transition: transform 0.22s ease-out, opacity 0.18s ease;
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s ease;
     }
 
     .view-menu {
@@ -568,13 +598,12 @@ export const hakoniwaCardStyles = css`
       display: flex;
       flex-direction: column;
       align-items: stretch;
-      gap: 6px;
-      padding: 6px 8px 8px;
+      gap: 0;
+      padding: 8px 10px 10px;
       max-width: calc(100% - 24px);
-      border-radius: 14px;
-      background: var(--_surface-solid);
-      border: 1px solid var(--_hairline-strong);
-      box-shadow: var(--_shadow-drawer);
+      border-radius: var(--_r-out);
+      background: var(--_surface);
+      border: 1px solid var(--_line2);
       z-index: 9;
       opacity: 0;
       transition: opacity 0.14s ease;
@@ -583,29 +612,38 @@ export const hakoniwaCardStyles = css`
     .view-menu-mode-row {
       display: none;
       grid-template-columns: 1fr 1fr;
-      gap: 4px;
-      padding: 3px;
-      border-radius: 10px;
-      background: var(--_hover-bg);
+      gap: 0;
+      margin-bottom: 8px;
+      border-radius: var(--_r-in);
+      border: 1px solid var(--_line2);
+      overflow: hidden;
     }
 
     .view-menu-mode-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-block-size: max(32px, var(--_target-size));
-      padding: 0 10px;
-      border-radius: 7px;
-      font-size: 12px;
+      min-block-size: max(36px, var(--_target-size));
+      padding: 0 12px;
+      font-size: 14px;
       font-weight: 500;
-      color: var(--_ink-muted);
+      color: var(--_ink-subtle);
       transition: background-color 0.14s ease, color 0.14s ease;
     }
 
-    .view-menu-mode-btn[aria-pressed='true'] {
-      background: var(--_surface-solid);
+    .view-menu-mode-btn + .view-menu-mode-btn {
+      border-inline-start: 1px solid var(--_line);
+    }
+
+    .view-menu-mode-btn:hover {
+      background: var(--_raised);
       color: var(--_ink);
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    }
+
+    .view-menu-mode-btn[aria-pressed='true'] {
+      background: var(--_raised);
+      color: var(--_ink);
+      font-weight: 600;
     }
 
     .view-menu-actions {
@@ -613,14 +651,15 @@ export const hakoniwaCardStyles = css`
       flex-wrap: wrap;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: 2px;
     }
 
     .view-menu-legend {
-      padding: 6px 8px 2px;
-      border-top: 1px solid var(--_hairline);
-      font-size: 11px;
-      line-height: 1.4;
+      margin-top: 8px;
+      padding: 8px 6px 2px;
+      border-top: 1px solid var(--_line);
+      font-size: 13px;
+      line-height: 1.45;
       color: var(--_ink-subtle);
       text-align: center;
       white-space: nowrap;
@@ -634,12 +673,12 @@ export const hakoniwaCardStyles = css`
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      min-block-size: max(38px, var(--_target-size));
-      min-inline-size: max(38px, var(--_target-size));
-      padding: 0 9px;
-      border-radius: 8px;
-      font-size: 12px;
+      gap: 5px;
+      min-block-size: max(36px, var(--_target-size));
+      min-inline-size: max(40px, var(--_target-size));
+      padding: 0 10px;
+      border-radius: var(--_r-in);
+      font-size: 13.5px;
       font-weight: 500;
       color: var(--_ink);
       white-space: nowrap;
@@ -647,13 +686,14 @@ export const hakoniwaCardStyles = css`
     }
 
     .view-menu-btn:hover {
-      background: var(--_hover-bg);
+      background: var(--_raised);
     }
 
     .dock-group {
       display: inline-flex;
       align-items: center;
       gap: 2px;
+      padding: 3px 2px;
       flex: none;
     }
 
@@ -668,11 +708,12 @@ export const hakoniwaCardStyles = css`
       display: none;
     }
 
+    /* Full-height hairline dividers across the 46px ruler bar */
     .dock-divider {
       width: 1px;
-      height: 16px;
-      background: var(--_hairline-strong);
-      margin: 0 10px;
+      align-self: stretch;
+      background: var(--_line);
+      margin: 0 4px;
       flex: none;
     }
 
@@ -681,13 +722,13 @@ export const hakoniwaCardStyles = css`
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-block-size: max(34px, var(--_target-size));
-      min-inline-size: max(36px, var(--_target-size));
-      padding: 0 10px;
-      border-radius: 6px;
-      font-size: 12.5px;
-      font-weight: 500;
-      color: var(--_ink-muted);
+      min-block-size: max(38px, var(--_target-size));
+      min-inline-size: max(40px, var(--_target-size));
+      padding: 0 12px;
+      border-radius: var(--_r-in);
+      font-size: 14px;
+      font-weight: 450;
+      color: var(--_ink-subtle);
       white-space: nowrap;
       flex: none;
       transition: color 0.16s ease, background-color 0.16s ease;
@@ -695,52 +736,56 @@ export const hakoniwaCardStyles = css`
 
     .dock-tab:hover {
       color: var(--_ink);
-      background: var(--_hover-bg);
+      background: var(--_raised);
     }
 
     .dock-tab[aria-pressed='true'] {
       color: var(--_ink);
+      font-weight: 600;
     }
 
-    .dock-tab[aria-pressed='true']::after {
+    /* Personal #fb8f68 underline on active room tab */
+    .dock-rooms .dock-tab[aria-pressed='true']::after {
+      content: '';
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 6px;
+      height: 2px;
+      border-radius: 1px;
+      background: var(--_brand);
+    }
+
+    /* Clean ink hairline underline on active 2D/3D (matches heyanpo.com, no grey box) */
+    .dock-tab.mode-tab {
+      font-size: 13.5px;
+      min-inline-size: 38px;
+      padding: 0 9px;
+      letter-spacing: 0.02em;
+    }
+
+    .dock-tab.mode-tab[aria-pressed='true']::after {
       content: '';
       position: absolute;
       left: 9px;
       right: 9px;
-      bottom: 4px;
+      bottom: 6px;
       height: 1.5px;
-      border-radius: 1px;
       background: var(--_ink);
     }
 
-    .dock-tab.mode-tab {
-      font-family: var(--_mono);
-      font-size: 12px;
-      letter-spacing: 0.02em;
+    .view-menu-trigger {
+      margin: 3px 2px;
     }
 
     @media (pointer: coarse) {
       .control-dock {
         min-block-size: 48px;
-        padding: 2px 10px;
-      }
-
-      .dock-tab[aria-pressed='true']::after {
-        bottom: 6px;
+        padding: 0 4px;
       }
     }
 
-    /* Pause live backdrop blur during touch camera gestures so mobile WebGL stays 60fps. */
-    .shell.is-interacting .control-dock,
-    .shell.is-interacting .hover-tag-card,
-    .shell.is-interacting .inspector-sheet,
-    .shell.is-interacting .speech-bubble-card {
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-      background: var(--_surface-solid);
-    }
-
-    /* 3D-anchored transient speech / status bubble */
+    /* 3D-anchored matte speech bubble — zero shadow, crisp 1px hairline */
     .speech-bubble {
       position: absolute;
       top: 0;
@@ -763,23 +808,21 @@ export const hakoniwaCardStyles = css`
 
     .speech-bubble-card {
       display: flex;
-      align-items: center;
-      gap: 10px;
+      align-items: stretch;
+      gap: 0;
       background: var(--_surface);
-      backdrop-filter: blur(16px) saturate(1.18);
-      -webkit-backdrop-filter: blur(16px) saturate(1.18);
-      border: 1px solid var(--_hairline-strong);
-      border-radius: 14px;
-      padding: 8px 9px 8px 14px;
-      box-shadow: var(--_shadow-dock);
-      font-size: 12.5px;
-      line-height: 1.45;
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-out);
+      overflow: hidden;
+      padding: 0;
+      font-size: 14px;
+      line-height: 1.55;
       color: var(--_ink);
       width: max-content;
-      max-width: min(304px, calc(100cqi - 24px));
+      max-width: min(336px, calc(100cqi - 24px));
       box-sizing: border-box;
       white-space: normal;
-      overflow-wrap: anywhere;
+      overflow-wrap: break-word;
       text-wrap: pretty;
       position: relative;
     }
@@ -787,51 +830,68 @@ export const hakoniwaCardStyles = css`
     .speech-bubble-card[data-titled='true'] {
       flex-direction: column;
       align-items: stretch;
-      gap: 5px;
-      padding: 10px 12px 11px 14px;
+      gap: 6px;
+      padding: 13px 16px 14px;
     }
 
     .speech-bubble-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 16px;
     }
 
+    /* Borderless architectural action — zero nested box inside the bubble */
     .speech-bubble-focus-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-inline-size: max(26px, var(--_target-size));
-      min-block-size: max(26px, var(--_target-size));
-      padding: 0 9px;
-      border-radius: 999px;
-      background: var(--_hover-bg);
-      color: var(--_ink-muted);
-      font-size: 11.5px;
-      font-weight: 500;
+      min-inline-size: max(40px, var(--_target-size));
+      min-block-size: max(38px, var(--_target-size));
+      padding: 0 11px;
+      border: 0;
+      border-inline-start: 1px solid var(--_line);
+      border-radius: 0;
+      color: var(--_ink-subtle);
       line-height: 1;
-      white-space: nowrap;
       flex: none;
-      transition: background-color 0.14s ease, color 0.14s ease, scale 0.12s ease;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+
+    .speech-bubble-focus-btn .power-icon {
+      width: 15px;
+      height: 15px;
     }
 
     .speech-bubble-focus-btn:hover {
-      background: var(--_active-bg);
+      background: var(--_raised);
       color: var(--_ink);
     }
 
-    .speech-bubble-focus-btn[data-active='true'] {
-      background: var(--_accent-soft);
-      color: var(--_accent);
+    .speech-bubble-card[data-titled='true'] .speech-bubble-focus-btn {
+      min-inline-size: max(30px, var(--_target-size));
+      min-block-size: max(30px, var(--_target-size));
+      padding: 0;
+      margin-inline-end: -6px;
+      border-inline-start: 0;
+      border-radius: var(--_r-in);
     }
 
-    .speech-bubble-focus-btn:active {
-      scale: 0.96;
+    .speech-bubble-arrow {
+      width: 1.5px;
+      height: 12px;
+      background: var(--_ink);
+      opacity: 0.45;
+      top: 100%;
+    }
+
+    .speech-bubble[data-placement='bottom'] .speech-bubble-arrow {
+      top: auto;
+      bottom: 100%;
     }
 
     .speech-bubble-title {
-      font-size: 12.5px;
+      font-size: 15px;
       font-weight: 600;
       line-height: 1.3;
       color: var(--_ink);
@@ -839,49 +899,45 @@ export const hakoniwaCardStyles = css`
     }
 
     .speech-bubble-body {
-      font-size: 12.5px;
-      line-height: 1.45;
+      font-size: 14px;
+      line-height: 1.6;
       color: var(--_ink-muted);
       min-width: 0;
       flex: 1;
     }
 
     .speech-bubble-card[data-titled='false'] .speech-bubble-body {
+      padding: 10px 14px;
       font-weight: 500;
       color: var(--_ink);
     }
 
-    /* CRAP-aligned non-blocking Inspector Sheet: strong 20px left/right axes, clear primary vs secondary hierarchy */
+    /*
+     * Matte Zero-Shadow Inspector Sheet (heyanpo.com material + tactile smart-home controls):
+     * Aligned cleanly with the 24px/28px gallery frame.
+     */
     .inspector-sheet {
       position: absolute;
-      top: 86px;
-      right: 20px;
-      width: min(320px, calc(100% - 40px));
-      max-height: calc(100% - 164px);
+      top: 24px;
+      right: 28px;
+      width: min(336px, calc(100% - 56px));
+      max-height: calc(100% - 48px);
       display: flex;
       flex-direction: column;
       background: var(--_surface);
-      backdrop-filter: blur(24px) saturate(1.25);
-      -webkit-backdrop-filter: blur(24px) saturate(1.25);
-      border: 1px solid var(--_hairline);
-      border-radius: 16px;
-      box-shadow: var(--_shadow-drawer), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-out);
       overflow: hidden;
       opacity: 0;
-      transform: translateY(-6px) scale(0.985);
+      transform: translateY(-4px);
       pointer-events: none;
-      z-index: 8;
-      transition: transform 0.24s ease-out, opacity 0.18s ease-out;
-      transition-timing-function: linear(0, 0.38, 0.78, 0.96, 1.015, 1.005, 1), ease-out;
-    }
-
-    .shell:not([data-surface='night']) .inspector-sheet {
-      box-shadow: var(--_shadow-drawer), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+      z-index: 9;
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s ease;
     }
 
     .inspector-sheet[data-open='true'] {
       opacity: 1;
-      transform: translateY(0) scale(1);
+      transform: translateY(0);
       pointer-events: auto;
     }
 
@@ -889,28 +945,73 @@ export const hakoniwaCardStyles = css`
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 16px 20px 0;
+      gap: 10px;
+      padding: 13px 16px 11px;
+      border-bottom: 1px solid var(--_line);
+    }
+
+    .inspector-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    /* Semantic domain icon badge (glances ON vs OFF in 50ms) */
+    .domain-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: var(--_r-in);
+      background: var(--_raised);
+      color: var(--_ink-subtle);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      transition: background-color 0.18s ease, color 0.18s ease;
+    }
+
+    .domain-badge[data-tone='warm'] {
+      background: var(--_warm-soft);
+      color: var(--_warm);
+    }
+
+    .domain-badge[data-tone='cool'] {
+      background: var(--_cool-soft);
+      color: var(--_cool);
+    }
+
+    .domain-badge[data-tone='active'] {
+      background: var(--_accent-soft);
+      color: var(--_accent);
+    }
+
+    .domain-badge[data-tone='alert'] {
+      background: color-mix(in srgb, var(--_alert) 16%, transparent);
+      color: var(--_alert);
+    }
+
+    .domain-badge .domain-icon {
+      width: 16px;
+      height: 16px;
     }
 
     .inspector-title {
       margin: 0;
-      font-size: 15px;
+      font-size: 15.5px;
       font-weight: 600;
       letter-spacing: -0.01em;
       color: var(--_ink);
       line-height: 1.3;
       min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      text-wrap: balance;
     }
 
     .inspector-header-actions {
       display: flex;
       align-items: center;
       gap: 2px;
-      margin-inline-end: -9px;
+      margin-inline-end: -6px;
       flex: none;
     }
 
@@ -920,35 +1021,36 @@ export const hakoniwaCardStyles = css`
       justify-content: center;
       min-block-size: max(32px, var(--_target-size));
       min-inline-size: max(32px, var(--_target-size));
-      border-radius: 8px;
-      font-size: 15px;
+      border-radius: var(--_r-in);
+      font-size: 16px;
       color: var(--_ink-subtle);
       flex: none;
-      transition: background-color 0.14s ease, color 0.14s ease, scale 0.12s ease;
+      transition: background-color 0.14s ease, color 0.14s ease;
     }
 
-    .inspector-icon-btn[data-active='true'] {
-      background: var(--_accent-soft);
-      color: var(--_accent);
+    .inspector-icon-btn:hover {
+      background: var(--_raised);
+      color: var(--_ink);
     }
 
     .ha-ctrl-icon {
-      --mdc-icon-size: 16px;
+      --mdc-icon-size: 17px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       line-height: 1;
     }
 
+    /* Matte tactile HA slider override (semantic physical light/fan color!) */
     ha-control-slider.hakoniwa-ha-slider {
       display: block;
       inline-size: 100%;
-      margin-top: 6px;
+      margin-top: 4px;
       --control-slider-thickness: 28px;
-      --control-slider-border-radius: 9px;
+      --control-slider-border-radius: var(--_r-in);
       --control-slider-color: var(--_accent);
-      --control-slider-background: var(--_hairline-strong);
-      --control-slider-background-opacity: 0.42;
+      --control-slider-background: var(--_raised);
+      --control-slider-background-opacity: 1;
     }
 
     .slider-bare ha-control-slider.hakoniwa-ha-slider {
@@ -956,52 +1058,40 @@ export const hakoniwaCardStyles = css`
     }
 
     ha-control-slider.hakoniwa-ha-slider[data-variant='brightness'] {
-      --control-slider-color: var(--_warm);
+      --control-slider-color: var(--_warm-track);
     }
 
     .slider-compact ha-control-slider.hakoniwa-ha-slider {
       --control-slider-thickness: 24px;
-      --control-slider-border-radius: 8px;
-    }
-
-    .inspector-icon-btn:hover {
-      background: var(--_hover-bg);
-      color: var(--_ink);
-    }
-
-    .inspector-icon-btn:active,
-    .insp-switch:active,
-    .insp-pill:active,
-    .stepper-btn:active,
-    .transport-btn:active,
-    .rgb-swatch:active,
-    .cover-tile:active {
-      scale: 0.97;
     }
 
     .inspector-body {
       overflow-y: auto;
       overscroll-behavior: contain;
-      padding: 14px 20px 20px;
+      padding: 0 16px 16px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
     }
 
     .inspector-controls {
       display: flex;
       flex-direction: column;
-      gap: 18px;
     }
 
     .insp-group {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 11px;
+      padding: 14px 0;
+    }
+
+    .insp-group + .insp-group {
+      border-top: 1px solid var(--_line);
     }
 
     .insp-secondary {
-      gap: 8px;
+      gap: 10px;
+      padding: 12px 0;
     }
 
     .hero-row {
@@ -1024,14 +1114,12 @@ export const hakoniwaCardStyles = css`
       font-weight: 600;
       letter-spacing: -0.025em;
       line-height: 1.1;
-      font-family: var(--_mono);
       font-variant-numeric: tabular-nums;
       color: var(--_ink);
     }
 
     .hero-readout[data-muted='true'] {
       color: var(--_ink-subtle);
-      font-family: inherit;
       font-size: 20px;
       font-weight: 500;
       letter-spacing: -0.01em;
@@ -1039,26 +1127,92 @@ export const hakoniwaCardStyles = css`
 
     .hero-readout[data-pending='true'] {
       color: var(--_warm);
-      font-family: inherit;
       font-size: 16px;
       font-weight: 500;
     }
 
     .hero-sub {
-      font-size: 12px;
+      font-size: 13px;
+      font-weight: 400;
       color: var(--_ink-subtle);
-      font-family: var(--_mono);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
 
+    /* Compact Climate Hero Row: Target Temp + Room Temp on left, tactile −/+ + semantic switch on right */
+    .climate-hero-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .climate-readout-block {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .climate-target-value {
+      font-size: 28px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.08;
+      font-variant-numeric: tabular-nums;
+      color: var(--_ink);
+    }
+
+    .climate-hero-row[data-muted='true'] .climate-target-value {
+      color: var(--_ink-subtle);
+    }
+
+    .climate-current-sub {
+      font-size: 13px;
+      color: var(--_ink-subtle);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .climate-hero-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+
+    .stepper-btn {
+      min-inline-size: max(36px, var(--_target-size));
+      min-block-size: max(36px, var(--_target-size));
+      border-radius: var(--_r-in);
+      border: 1px solid var(--_line2);
+      background: var(--_raised);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      font-weight: 500;
+      color: var(--_ink);
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .stepper-btn:hover:not(:disabled) {
+      border-color: var(--_ink);
+    }
+
+    .stepper-btn:disabled {
+      opacity: 0.32;
+      cursor: not-allowed;
+    }
+
+    /* Semantic Physical Smart-Home Switch (Warm Amber / Ice Blue / Fresh Sage) */
     .insp-switch {
       display: inline-flex;
       align-items: center;
       justify-content: flex-end;
-      min-block-size: max(32px, var(--_target-size));
-      min-inline-size: max(44px, var(--_target-size));
+      min-block-size: max(34px, var(--_target-size));
+      min-inline-size: max(46px, var(--_target-size));
       padding: 0;
+      margin-inline-start: 2px;
       flex: none;
     }
 
@@ -1069,28 +1223,32 @@ export const hakoniwaCardStyles = css`
       width: 44px;
       height: 26px;
       padding: 3px;
-      border-radius: 999px;
-      background: var(--_active-bg);
-      border: 1px solid var(--_hairline-strong);
+      border-radius: var(--_r-full);
+      background: var(--_raised);
+      border: 1px solid var(--_line2);
       transition: background-color 0.18s ease, border-color 0.18s ease;
     }
 
     .insp-switch-thumb {
       width: 18px;
       height: 18px;
-      border-radius: 999px;
-      background: #ffffff;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+      border-radius: var(--_r-full);
+      background: var(--_ink-subtle);
       transform: translateX(0);
-      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease;
     }
 
     .insp-switch[aria-checked='true'] .insp-switch-track {
       border-color: transparent;
     }
 
+    .insp-switch[aria-checked='true'] .insp-switch-thumb {
+      background: #ffffff;
+      transform: translateX(18px);
+    }
+
     .insp-switch[aria-checked='true'][data-tone='warm'] .insp-switch-track {
-      background: var(--_warm);
+      background: var(--_warm-track);
     }
 
     .insp-switch[aria-checked='true'][data-tone='cool'] .insp-switch-track {
@@ -1101,10 +1259,6 @@ export const hakoniwaCardStyles = css`
       background: var(--_accent);
     }
 
-    .insp-switch[aria-checked='true'] .insp-switch-thumb {
-      transform: translateX(18px);
-    }
-
     .inspector-row {
       display: flex;
       align-items: center;
@@ -1113,85 +1267,92 @@ export const hakoniwaCardStyles = css`
     }
 
     .power-icon {
-      width: 14px;
-      height: 14px;
+      width: 16px;
+      height: 16px;
       flex: none;
     }
 
-    .rail-label {
-      font-size: 11.5px;
+    /* Clean open hairline telemetry row */
+    .telemetry-strip {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      padding-top: 10px;
+      border-top: 1px solid var(--_line);
+    }
+
+    .telemetry-cell {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .telemetry-cell-label {
+      font-size: 13px;
       color: var(--_ink-subtle);
       white-space: nowrap;
-      flex: none;
-      margin-inline-end: 2px;
     }
 
-    .telemetry-chip {
-      display: inline-flex;
-      align-items: center;
-      min-block-size: 28px;
-      padding: 0 9px;
-      border-radius: 999px;
-      background: var(--_hover-bg);
-      font-size: 11.5px;
-      font-family: var(--_mono);
+    .telemetry-cell-value {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--_ink);
       font-variant-numeric: tabular-nums;
-      color: var(--_ink-muted);
       white-space: nowrap;
-      flex: none;
     }
 
-    /* Native accessible range slider (Modern Web Guidance compliant: generous touch area, separate WebKit/Firefox pseudo-elements) */
+    /*
+     * Matte Tactile Dimmer / Speed / Volume Bar (28px physical bar, semantic light fill,
+     * crisp 1px border & 2px vertical hairline indicator tick — zero ugly 4px HTML wire!).
+     */
     .slider-field {
       flex: 1;
       min-width: 0;
       width: 100%;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
       transition: opacity 0.18s ease;
     }
 
     .slider-field[data-dimmed='true'] input.hakoniwa-slider,
     .slider-field[data-dimmed='true'] ha-control-slider.hakoniwa-ha-slider {
-      opacity: 0.62;
+      opacity: 0.48;
     }
 
     .slider-field[data-dimmed='true'] input.hakoniwa-slider:not([data-variant='kelvin']) {
-      --_track-fill: color-mix(in oklab, var(--_ink-subtle) 42%, transparent);
-    }
-
-    .slider-field[data-dimmed='true'] ha-control-slider.hakoniwa-ha-slider {
-      --control-slider-color: var(--_ink-subtle);
+      --_track-fill: var(--_line2);
     }
 
     .slider-label-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 12px;
-      color: var(--_ink-muted);
+      font-size: 13px;
+      color: var(--_ink-subtle);
     }
 
     .slider-value {
-      font-family: var(--_mono);
       font-variant-numeric: tabular-nums;
       color: var(--_ink);
       font-weight: 500;
     }
 
     input.hakoniwa-slider {
-      --slider-track-size: 8px;
+      --slider-track-size: 18px;
       --slider-thumb-size: 18px;
       --_track-fill: var(--_accent);
-      --_track-bg: var(--_hairline-strong);
+      --_track-bg: var(--_raised);
       --_progress: calc(progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%);
 
       appearance: none;
       -webkit-appearance: none;
       inline-size: 100%;
-      block-size: 36px;
-      margin: -4px 0;
+      block-size: 34px;
+      margin: 0;
       padding: 0;
       border: 0;
       background: transparent;
@@ -1206,10 +1367,9 @@ export const hakoniwaCardStyles = css`
     }
 
     input.hakoniwa-slider[data-prominence='hero'] {
-      --slider-track-size: 24px;
-      --slider-thumb-size: 24px;
-      block-size: 32px;
-      margin: 0;
+      --slider-track-size: 28px;
+      --slider-thumb-size: 28px;
+      block-size: 36px;
     }
 
     @media (pointer: coarse) {
@@ -1219,7 +1379,12 @@ export const hakoniwaCardStyles = css`
     }
 
     input.hakoniwa-slider[data-variant='brightness'] {
-      --_track-fill: var(--_warm);
+      --_track-fill: var(--_warm-track);
+    }
+
+    input.hakoniwa-slider[data-variant='kelvin'] {
+      --slider-track-size: 10px;
+      --slider-thumb-size: 18px;
     }
 
     @supports not (opacity: progress(1, 0, 100)) {
@@ -1231,13 +1396,13 @@ export const hakoniwaCardStyles = css`
     input.hakoniwa-slider:focus-visible {
       outline: 2px solid var(--_focus);
       outline-offset: 2px;
-      border-radius: 8px;
+      border-radius: var(--_r-in);
     }
 
     input.hakoniwa-slider::-webkit-slider-runnable-track {
       block-size: var(--slider-track-size);
-      border: 0;
-      border-radius: 999px;
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-in);
       background: linear-gradient(
         to right,
         var(--_track-fill) 0%,
@@ -1247,64 +1412,55 @@ export const hakoniwaCardStyles = css`
       );
     }
 
-    input.hakoniwa-slider[data-prominence='hero']::-webkit-slider-runnable-track {
-      border-radius: 9px;
-    }
-
     input.hakoniwa-slider[data-variant='kelvin']::-webkit-slider-runnable-track {
-      background: linear-gradient(to right, #e5a365 0%, #f3e6cf 52%, #9dc1e6 100%);
+      border-radius: var(--_r-full);
+      border-color: var(--_line);
+      background: linear-gradient(to right, #dca065 0%, #ede3d1 52%, #8ec0e6 100%);
     }
 
     input.hakoniwa-slider::-webkit-slider-thumb {
       -webkit-appearance: none;
       appearance: none;
-      inline-size: var(--slider-thumb-size);
-      block-size: var(--slider-thumb-size);
-      margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
-      border-radius: 999px;
+      inline-size: 4px;
+      block-size: calc(var(--slider-track-size) - 10px);
+      margin-block-start: 4px;
+      border-radius: 2px;
       background: #ffffff;
-      border: 1.5px solid rgba(31, 29, 26, 0.28);
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.26);
-      transition: transform 0.14s ease;
+      border: 0;
+      box-shadow: 0 0 0 1px rgba(31, 27, 22, 0.25);
+      transition: transform 0.12s ease;
     }
 
-    input.hakoniwa-slider[data-prominence='hero']::-webkit-slider-thumb {
-      inline-size: 10px;
+    input.hakoniwa-slider[data-variant='kelvin']::-webkit-slider-thumb {
+      inline-size: 16px;
       block-size: 16px;
-      margin-block-start: 4px;
-      border-radius: 999px;
-      border: 0;
-      background: rgba(255, 255, 255, 0.94);
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+      margin-block-start: -4px;
+      border-radius: var(--_r-full);
+      background: var(--_surface);
+      border: 2px solid var(--_ink);
+      box-shadow: none;
     }
 
     input.hakoniwa-slider:active::-webkit-slider-thumb {
-      transform: scale(1.1);
+      transform: scaleY(1.1);
     }
 
     input.hakoniwa-slider::-moz-range-track {
       block-size: var(--slider-track-size);
-      border: 0;
-      border-radius: 999px;
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-in);
       background: var(--_track-bg);
     }
 
-    input.hakoniwa-slider[data-prominence='hero']::-moz-range-track {
-      border-radius: 9px;
-    }
-
     input.hakoniwa-slider[data-variant='kelvin']::-moz-range-track {
-      background: linear-gradient(to right, #e5a365 0%, #f3e6cf 52%, #9dc1e6 100%);
+      border-radius: var(--_r-full);
+      background: linear-gradient(to right, #dca065 0%, #ede3d1 52%, #8ec0e6 100%);
     }
 
     input.hakoniwa-slider::-moz-range-progress {
       block-size: var(--slider-track-size);
-      border-radius: 999px;
+      border-radius: var(--_r-in);
       background: var(--_track-fill);
-    }
-
-    input.hakoniwa-slider[data-prominence='hero']::-moz-range-progress {
-      border-radius: 9px;
     }
 
     input.hakoniwa-slider[data-variant='kelvin']::-moz-range-progress {
@@ -1312,34 +1468,54 @@ export const hakoniwaCardStyles = css`
     }
 
     input.hakoniwa-slider::-moz-range-thumb {
-      inline-size: var(--slider-thumb-size);
-      block-size: var(--slider-thumb-size);
-      border-radius: 999px;
+      inline-size: 4px;
+      block-size: calc(var(--slider-track-size) - 10px);
+      border-radius: 2px;
       background: #ffffff;
-      border: 1.5px solid rgba(31, 29, 26, 0.28);
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.26);
-    }
-
-    input.hakoniwa-slider[data-prominence='hero']::-moz-range-thumb {
-      inline-size: 10px;
-      block-size: 16px;
-      border-radius: 999px;
       border: 0;
-      background: rgba(255, 255, 255, 0.94);
     }
 
-    /* Pill rails & steppers */
-    .pill-rail {
+    input.hakoniwa-slider[data-variant='kelvin']::-moz-range-thumb {
+      inline-size: 16px;
+      block-size: 16px;
+      border-radius: var(--_r-full);
+      background: var(--_surface);
+      border: 2px solid var(--_ink);
+    }
+
+    /*
+     * Single-Layer Hairline Segmented Smart-Home Control Strip:
+     * Clear tappable boundaries + domain mode icons + semantic active tint, ZERO nested outer box!
+     */
+    .spec-row {
       display: flex;
-      align-items: center;
+      flex-direction: column;
       gap: 6px;
+    }
+
+    .rail-label {
+      font-size: 13px;
+      font-weight: 450;
+      color: var(--_ink-subtle);
+      white-space: nowrap;
+    }
+
+    .seg-bar {
+      display: flex;
+      align-items: stretch;
+      border-radius: var(--_r-in);
+      border: 1px solid var(--_line2);
+      overflow: hidden;
+      background: var(--_surface);
+    }
+
+    .seg-bar[data-scrollable='true'] {
       overflow-x: auto;
       scroll-snap-type: x mandatory;
       scrollbar-width: none;
-      padding-bottom: 1px;
     }
 
-    .pill-rail::-webkit-scrollbar {
+    .seg-bar[data-scrollable='true']::-webkit-scrollbar {
       display: none;
     }
 
@@ -1347,89 +1523,57 @@ export const hakoniwaCardStyles = css`
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-inline-size: max(40px, var(--_target-size));
-      min-block-size: max(34px, var(--_target-size));
-      padding: 0 11px;
-      border-radius: 999px;
-      border: 1px solid var(--_hairline);
-      background: transparent;
-      font-size: 12px;
+      gap: 3.5px;
+      flex: 1 0 auto;
+      min-inline-size: max(44px, var(--_target-size));
+      min-block-size: max(36px, var(--_target-size));
+      padding: 0 6px;
+      font-size: 13px;
       font-weight: 500;
       color: var(--_ink-muted);
       white-space: nowrap;
-      flex: none;
       scroll-snap-align: start;
-      transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, scale 0.12s ease;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+
+    .insp-pill + .insp-pill {
+      border-inline-start: 1px solid var(--_line);
     }
 
     .insp-pill:hover {
-      background: var(--_hover-bg);
+      background: var(--_raised);
       color: var(--_ink);
     }
 
     .insp-pill[aria-pressed='true'] {
-      background: var(--_ink);
-      color: var(--_surface-solid);
-      border-color: var(--_ink);
-    }
-
-    .shell[data-surface='night'] .insp-pill[aria-pressed='true'] {
-      background: rgba(244, 241, 236, 0.16);
+      background: var(--_accent-soft);
       color: var(--_ink);
-      border-color: rgba(244, 241, 236, 0.36);
-    }
-
-    .climate-stepper-hero {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 8px;
-      width: 100%;
-      padding: 6px;
-      border-radius: 12px;
-      border: 1px solid var(--_hairline);
-      background: var(--_hover-bg);
-      transition: opacity 0.16s ease;
-    }
-
-    .climate-stepper-hero[data-muted='true'] .climate-target-value {
-      color: var(--_ink-muted);
-    }
-
-    .climate-stepper-center {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      min-width: 0;
-      padding: 2px 0;
-    }
-
-    .climate-target-value {
-      font-size: 22px;
       font-weight: 600;
-      letter-spacing: -0.02em;
-      line-height: 1.15;
-      font-family: var(--_mono);
-      font-variant-numeric: tabular-nums;
-      color: var(--_ink);
     }
 
-    .climate-current-sub {
-      margin-top: 2px;
-      font-size: 11.5px;
-      color: var(--_ink-subtle);
-      font-family: var(--_mono);
-      font-variant-numeric: tabular-nums;
+    .insp-pill[aria-pressed='true'][data-tone='cool'] {
+      background: var(--_cool-soft);
+      color: var(--_cool);
     }
 
-    .insp-telemetry-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px;
+    .insp-pill[aria-pressed='true'][data-tone='warm'] {
+      background: var(--_warm-soft);
+      color: var(--_warm);
     }
 
+    .insp-pill[aria-pressed='true'][data-tone='active'] {
+      background: var(--_accent-soft);
+      color: var(--_accent);
+    }
+
+    .mode-icon {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      opacity: 0.85;
+    }
+
+    /* Vacuum & standalone smart-home action buttons */
     .vacuum-actions {
       display: flex;
       align-items: center;
@@ -1441,111 +1585,156 @@ export const hakoniwaCardStyles = css`
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-block-size: max(36px, var(--_target-size));
-      padding: 0 16px;
-      border-radius: 999px;
+      min-block-size: max(38px, var(--_target-size));
+      padding: 0 15px;
+      border-radius: var(--_r-in);
       background: var(--_accent);
-      color: #ffffff;
-      font-size: 12.5px;
+      color: var(--_surface);
+      font-size: 14px;
       font-weight: 600;
       white-space: nowrap;
-      transition: opacity 0.14s ease, scale 0.12s ease;
+      transition: opacity 0.14s ease;
     }
 
     .shell[data-surface='night'] .insp-btn-primary {
-      color: #161513;
+      color: #1c1916;
     }
 
     .insp-btn-primary:hover {
-      opacity: 0.92;
+      opacity: 0.88;
     }
 
-    .insp-btn-primary:active {
-      scale: 0.97;
-    }
-
-    .stepper-btn {
-      min-inline-size: max(40px, var(--_target-size));
-      min-block-size: max(40px, var(--_target-size));
-      border-radius: 9px;
+    .insp-action-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 16px;
-      font-weight: 600;
+      min-inline-size: max(44px, var(--_target-size));
+      min-block-size: max(38px, var(--_target-size));
+      padding: 0 13px;
+      border-radius: var(--_r-in);
+      border: 1px solid var(--_line2);
+      background: var(--_raised);
+      font-size: 13.5px;
+      font-weight: 500;
       color: var(--_ink);
-      transition: background-color 0.14s ease, scale 0.12s ease;
+      white-space: nowrap;
+      transition: border-color 0.14s ease, background-color 0.14s ease;
     }
 
-    .stepper-btn:hover:not(:disabled) {
-      background: var(--_active-bg);
+    .insp-action-btn:hover {
+      border-color: var(--_ink);
     }
 
-    .stepper-btn:disabled {
-      opacity: 0.35;
-      cursor: not-allowed;
+    .insp-action-btn[aria-pressed='true'] {
+      background: var(--_accent-soft);
+      border-color: var(--_accent-border);
+      color: var(--_accent);
+      font-weight: 600;
+    }
+
+    /* Painterly RGB swatches */
+    .swatch-inline {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
     }
 
     .swatch-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      margin-inline: -7px;
-      width: calc(100% + 14px);
+      gap: 6px;
     }
 
     .rgb-swatch {
       width: max(34px, var(--_target-size));
       height: max(34px, var(--_target-size));
-      border-radius: 999px;
+      border-radius: var(--_r-full);
       position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      transition: scale 0.12s ease;
     }
 
     .rgb-swatch::before {
       content: '';
-      width: 20px;
-      height: 20px;
-      border-radius: 999px;
+      width: 22px;
+      height: 22px;
+      border-radius: var(--_r-full);
       background: var(--_swatch);
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.32), 0 1px 3px rgba(0, 0, 0, 0.18);
+      border: 1px solid var(--_line2);
       forced-color-adjust: none;
     }
 
     .rgb-swatch[aria-pressed='true']::before {
-      border: 1.5px solid var(--_ink);
-      box-shadow: 0 0 0 2px var(--_surface-solid), 0 0 0 3.5px var(--_ink);
+      box-shadow: 0 0 0 2px var(--_surface), 0 0 0 3.5px var(--_ink);
     }
 
-    /* Music Assistant Turntable & Album Cover Wall (heyanpo.com-inspired) */
+    /*
+     * Music Assistant Turntable Crate (heyanpo.com-inspired):
+     * Square album sleeve with sliding vinyl disc peeking out 22px to the right,
+     * tight 6px cover wall with crisp 1px hairline rings.
+     */
+    .turntable-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 14px 0;
+    }
+
     .turntable-bar {
       display: flex;
       align-items: center;
-      gap: 11px;
+      gap: 12px;
     }
 
-    .vinyl-disc {
+    .sleeve-unit {
       position: relative;
-      width: 44px;
-      height: 44px;
-      border-radius: 999px;
+      width: 72px;
+      height: 50px;
       flex: none;
-      background:
-        radial-gradient(circle at center, #262320 0%, #262320 26%, #181614 27%, #2a2724 38%, #151311 50%, #25221f 64%, #141210 100%);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25);
+    }
+
+    .sleeve-vinyl {
+      position: absolute;
+      top: 2px;
+      left: 24px;
+      width: 46px;
+      height: 46px;
+      border-radius: var(--_r-full);
+      background: radial-gradient(
+        circle at center,
+        #221f1c 0%,
+        #221f1c 27%,
+        #151311 28%,
+        #2a2622 39%,
+        #13110f 52%,
+        #24201c 66%,
+        #12100e 100%
+      );
+      border: 1px solid var(--_line2);
       display: flex;
       align-items: center;
       justify-content: center;
-      overflow: hidden;
+    }
+
+    .sleeve-vinyl-label {
+      width: 15px;
+      height: 15px;
+      border-radius: var(--_r-full);
+      background: var(--_brand);
+    }
+
+    .sleeve-vinyl-spindle {
+      position: absolute;
+      width: 4px;
+      height: 4px;
+      border-radius: var(--_r-full);
+      background: var(--_surface);
     }
 
     @media (prefers-reduced-motion: no-preference) {
-      .vinyl-disc[data-playing='true'] {
+      .sleeve-vinyl[data-playing='true'] {
         animation: hakoniwa-vinyl-spin 6.5s linear infinite;
       }
     }
@@ -1559,29 +1748,31 @@ export const hakoniwaCardStyles = css`
       }
     }
 
-    .vinyl-art {
-      position: absolute;
-      width: 22px;
-      height: 22px;
-      border-radius: 999px;
-      object-fit: cover;
+    .sleeve-jacket {
+      position: relative;
       z-index: 1;
+      width: 50px;
+      height: 50px;
+      border-radius: var(--_r-sm);
+      overflow: hidden;
+      background: var(--_raised);
+      border: 1px solid var(--_line2);
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
 
-    .vinyl-label {
-      width: 18px;
-      height: 18px;
-      border-radius: 999px;
-      background: linear-gradient(135deg, #d99b66, #a35e36);
-    }
-
-    .vinyl-spindle {
+    .sleeve-jacket img {
       position: absolute;
-      width: 5px;
-      height: 5px;
-      border-radius: 999px;
-      background: var(--_surface-solid);
-      z-index: 2;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .sleeve-jacket-glyph {
+      font-size: 16px;
+      color: var(--_ink-subtle);
     }
 
     .turntable-track {
@@ -1590,7 +1781,7 @@ export const hakoniwaCardStyles = css`
     }
 
     .turntable-title {
-      font-size: 13px;
+      font-size: 14.5px;
       font-weight: 600;
       color: var(--_ink);
       white-space: nowrap;
@@ -1599,9 +1790,9 @@ export const hakoniwaCardStyles = css`
     }
 
     .turntable-artist {
-      margin-top: 1px;
-      font-size: 11.5px;
-      color: var(--_ink-muted);
+      margin-top: 2px;
+      font-size: 13px;
+      color: var(--_ink-subtle);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1610,45 +1801,47 @@ export const hakoniwaCardStyles = css`
     .transport-group {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 2px;
       flex: none;
     }
 
     .transport-btn {
-      min-inline-size: max(36px, var(--_target-size));
-      min-block-size: max(36px, var(--_target-size));
-      border-radius: 999px;
+      min-inline-size: max(34px, var(--_target-size));
+      min-block-size: max(34px, var(--_target-size));
+      border-radius: var(--_r-in);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 13px;
+      font-size: 15px;
       color: var(--_ink);
-      transition: background-color 0.14s ease, scale 0.12s ease;
+      transition: background-color 0.14s ease, opacity 0.14s ease;
     }
 
     .transport-btn:hover {
-      background: var(--_hover-bg);
+      background: var(--_raised);
     }
 
     .transport-primary {
       background: var(--_ink);
-      color: var(--_surface-solid);
+      color: var(--_surface);
+      border-radius: var(--_r-full);
     }
 
     .transport-primary:hover {
       background: var(--_ink);
-      opacity: 0.9;
+      opacity: 0.86;
     }
 
     .playlist-status {
-      font-size: 12px;
-      color: var(--_ink-muted);
+      font-size: 13px;
+      color: var(--_ink-subtle);
     }
 
+    /* Tight crisp cover wall (heyanpo.com crate feel) */
     .cover-wall {
       display: flex;
       align-items: flex-start;
-      gap: 9px;
+      gap: 7px;
       overflow-x: auto;
       scroll-snap-type: x mandatory;
       scrollbar-width: none;
@@ -1660,29 +1853,32 @@ export const hakoniwaCardStyles = css`
     }
 
     .cover-tile {
-      width: 62px;
+      width: 66px;
       flex: none;
       display: flex;
       flex-direction: column;
-      align-items: center;
-      gap: 4px;
+      align-items: flex-start;
+      gap: 5px;
       scroll-snap-align: start;
-      text-align: center;
-      transition: scale 0.14s ease;
+      text-align: left;
     }
 
     .cover-art {
       position: relative;
-      width: 56px;
-      height: 56px;
-      border-radius: 10px;
+      width: 64px;
+      height: 64px;
+      border-radius: var(--_r-sm);
       overflow: hidden;
-      background: linear-gradient(135deg, var(--_cover-a), var(--_cover-b));
-      border: 1px solid var(--_hairline);
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+      background: var(--_raised);
+      box-shadow: 0 0 0 1px var(--_line2);
       display: flex;
       align-items: center;
       justify-content: center;
+      transition: box-shadow 0.14s ease;
+    }
+
+    .cover-tile:hover .cover-art {
+      box-shadow: 0 0 0 2px var(--_accent);
     }
 
     .cover-art img {
@@ -1697,14 +1893,13 @@ export const hakoniwaCardStyles = css`
     .cover-monogram {
       font-size: 14px;
       font-weight: 600;
-      color: rgba(255, 255, 255, 0.88);
-      letter-spacing: 0.04em;
+      color: var(--_ink-muted);
     }
 
     .cover-name {
       width: 100%;
-      font-size: 11px;
-      line-height: 1.25;
+      font-size: 13px;
+      line-height: 1.3;
       color: var(--_ink-muted);
       white-space: nowrap;
       overflow: hidden;
@@ -1715,40 +1910,42 @@ export const hakoniwaCardStyles = css`
       color: var(--_ink);
     }
 
+    /* Quiet hairline-separated editorial note (zero callout box) */
     .inspector-note {
       margin: 0;
-      font-size: 12px;
+      padding: 12px 0 0;
+      border-top: 1px solid var(--_line);
+      font-size: 13.5px;
       line-height: 1.6;
-      color: var(--_ink-subtle);
+      color: var(--_ink-muted);
       text-wrap: pretty;
     }
 
-    /* Transient non-blocking feedback toast */
+    /* Matte zero-shadow feedback toast */
     .toast {
       position: absolute;
       left: 50%;
-      bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+      bottom: calc(80px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%) translateY(6px);
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      background: var(--_surface-solid);
-      border: 1px solid var(--_hairline);
-      box-shadow: var(--_shadow-dock);
-      font-size: 12.5px;
-      color: var(--_ink);
+      padding: 7px 14px;
+      border-radius: var(--_r-in);
+      background: var(--_ink);
+      color: var(--_surface);
+      font-size: 13.5px;
+      font-weight: 500;
       white-space: nowrap;
       max-width: calc(100% - 32px);
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.18s ease, transform 0.18s ease;
+      transition: opacity 0.16s ease, transform 0.16s ease;
       z-index: 12;
     }
 
     .toast[data-lifted='true'] {
-      top: 68px;
+      top: 72px;
       bottom: auto;
     }
 
@@ -1759,13 +1956,13 @@ export const hakoniwaCardStyles = css`
     }
 
     .toast[data-error='true'] {
-      border-color: color-mix(in oklab, var(--_alert) 50%, transparent);
-      color: var(--_alert);
+      background: var(--_alert-bg);
+      color: var(--_alert-ink);
     }
 
     .toast-icon {
       flex: none;
-      font-size: 13px;
+      font-size: 14px;
       line-height: 1;
     }
 
@@ -1777,30 +1974,33 @@ export const hakoniwaCardStyles = css`
       pointer-events: auto;
     }
 
-    /* On-demand Status Drawer (heyanpo.com "At home now" paper card) */
+    /*
+     * Matte Zero-Shadow Status Drawer:
+     * Flush with 24px/28px gallery frame, crisp 1px horizontal row scaffolding between devices,
+     * semantic domain icon badges for 50ms glanceability, and single-axis alignment.
+     */
     .drawer {
       position: absolute;
-      top: 78px;
-      right: 20px;
-      width: min(326px, calc(100% - 40px));
-      max-height: calc(100% - 150px);
+      top: 24px;
+      right: 28px;
+      bottom: 24px;
+      width: min(336px, calc(100% - 56px));
       display: flex;
       flex-direction: column;
-      background: var(--_surface-solid);
-      border: 1px solid var(--_hairline);
-      border-radius: 14px;
-      box-shadow: var(--_shadow-drawer);
+      background: var(--_surface);
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-out);
       overflow: hidden;
       z-index: 9;
       opacity: 0;
-      transform: translateY(-6px) scale(0.985);
+      transform: translateX(8px);
       pointer-events: none;
-      transition: opacity 0.18s ease, transform 0.18s ease;
+      transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     .drawer[data-open='true'] {
       opacity: 1;
-      transform: translateY(0) scale(1);
+      transform: translateX(0);
       pointer-events: auto;
     }
 
@@ -1808,12 +2008,15 @@ export const hakoniwaCardStyles = css`
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 14px 18px 10px;
+      gap: 12px;
+      padding: 12px 16px 0;
+      border-bottom: 1px solid var(--_line);
     }
 
     .drawer-title {
       margin: 0;
-      font-size: 14px;
+      padding-bottom: 12px;
+      font-size: 15px;
       font-weight: 600;
       color: var(--_ink);
       text-wrap: balance;
@@ -1823,38 +2026,36 @@ export const hakoniwaCardStyles = css`
       min-inline-size: max(32px, var(--_target-size));
       min-block-size: max(32px, var(--_target-size));
       margin-inline-end: -6px;
+      margin-bottom: 8px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border-radius: 8px;
+      border-radius: var(--_r-in);
       font-size: 17px;
-      color: var(--_ink-muted);
-      transition: background-color 0.15s ease, color 0.15s ease;
+      color: var(--_ink-subtle);
+      transition: background-color 0.14s ease, color 0.14s ease;
     }
 
     .drawer-close:hover {
-      background: var(--_hover-bg);
+      background: var(--_raised);
       color: var(--_ink);
     }
 
     .drawer-tabs {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      padding: 0 18px;
-      border-bottom: 1px solid var(--_hairline);
-      gap: 4px;
+      display: inline-flex;
+      align-items: stretch;
+      gap: 20px;
     }
 
     .drawer-tab {
       position: relative;
       display: inline-flex;
       align-items: center;
-      justify-content: center;
       gap: 6px;
       min-block-size: max(36px, var(--_target-size));
-      padding: 0 8px;
-      font-size: 12.5px;
-      font-weight: 500;
+      padding: 0 0 11px;
+      font-size: 14.5px;
+      font-weight: 450;
       color: var(--_ink-subtle);
       transition: color 0.15s ease;
     }
@@ -1865,18 +2066,19 @@ export const hakoniwaCardStyles = css`
 
     .drawer-tab[aria-selected='true'] {
       color: var(--_ink);
+      font-weight: 600;
     }
 
     .drawer-tab[aria-selected='true']::after {
       content: '';
       position: absolute;
-      inset: auto 10px 0 10px;
-      border-block-end: 2px solid var(--_ink);
+      inset: auto 0 -1px 0;
+      height: 2px;
+      background: var(--_brand);
     }
 
     .drawer-tab-count {
-      font-size: 11px;
-      font-family: var(--_mono);
+      font-size: 13px;
       font-variant-numeric: tabular-nums;
       color: var(--_ink-subtle);
     }
@@ -1884,61 +2086,47 @@ export const hakoniwaCardStyles = css`
     .drawer-body {
       overflow-y: auto;
       overscroll-behavior: contain;
-      padding: 0 18px 16px;
+      padding: 0 16px 16px;
     }
 
-    .drawer-env-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-      padding: 14px 0 12px;
-      border-bottom: 1px solid var(--_hairline);
-    }
-
-    .env-col-label {
+    .drawer-env-strip {
       display: flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 11px;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 14px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--_line);
+      font-size: 13px;
+      line-height: 1.4;
       color: var(--_ink-muted);
+      font-variant-numeric: tabular-nums;
     }
 
-    .env-col-value {
-      margin-top: 5px;
-      font-size: 20px;
-      font-weight: 500;
-      letter-spacing: -0.02em;
-      font-family: var(--_mono);
-      font-variant-numeric: tabular-nums;
+    .drawer-env-item:first-child {
       color: var(--_ink);
-      line-height: 1.2;
+      font-weight: 600;
     }
 
-    .env-col-sub {
-      margin-top: 3px;
-      font-size: 11.5px;
-      color: var(--_ink-muted);
-      font-variant-numeric: tabular-nums;
+    .drawer-group {
+      padding-top: 14px;
     }
 
     .drawer-section-title {
-      margin: 16px 0 6px;
+      margin: 0 0 4px;
       display: flex;
       align-items: baseline;
       justify-content: space-between;
       gap: 8px;
-      font-size: 11px;
+      font-size: 13px;
       font-weight: 500;
       color: var(--_ink-subtle);
-      letter-spacing: 0.04em;
     }
 
     .drawer-section-lux {
-      font-size: 11px;
-      font-weight: 450;
-      letter-spacing: 0;
+      font-size: 13px;
+      font-weight: 400;
       font-variant-numeric: tabular-nums;
-      color: var(--_ink-muted);
+      color: var(--_ink-subtle);
     }
 
     .device-list {
@@ -1947,14 +2135,19 @@ export const hakoniwaCardStyles = css`
       padding: 0;
       display: flex;
       flex-direction: column;
-      gap: 2px;
     }
 
+    /* Crisp 1px horizontal row dividers (heyanpo.com architectural list rhythm) */
     .device-row {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 40px;
+      grid-template-columns: minmax(0, 1fr) 34px;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
+      border-bottom: 1px solid var(--_line);
+    }
+
+    .device-row:last-child {
+      border-bottom: 0;
     }
 
     .device-list[data-readonly='true'] .device-row {
@@ -1964,30 +2157,30 @@ export const hakoniwaCardStyles = css`
     .device-main-btn {
       flex: 1;
       min-width: 0;
-      min-block-size: 42px;
+      min-block-size: 46px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 7px 6px 7px 4px;
-      margin-inline-start: -4px;
+      padding: 7px 6px;
+      margin-inline-start: -6px;
       text-align: left;
-      border-radius: 9px;
-      transition: background-color 0.15s ease;
+      border-radius: var(--_r-in);
+      transition: background-color 0.14s ease;
     }
 
     .device-main-btn:hover {
-      background: var(--_hover-bg);
+      background: var(--_raised);
     }
 
     .device-main-btn[data-busy='true'] {
-      opacity: 0.86;
+      opacity: 0.78;
     }
 
     .device-left {
       display: flex;
       align-items: center;
-      gap: 9px;
+      gap: 10px;
       min-width: 0;
     }
 
@@ -1996,7 +2189,7 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-name {
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 500;
       color: var(--_ink);
       white-space: nowrap;
@@ -2005,10 +2198,9 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-sub {
-      margin-top: 2px;
-      font-size: 11px;
+      margin-top: 1px;
+      font-size: 13px;
       color: var(--_ink-subtle);
-      font-family: var(--_mono);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
       overflow: hidden;
@@ -2016,9 +2208,8 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-state {
-      font-size: 12px;
-      color: var(--_ink-muted);
-      font-family: var(--_mono);
+      font-size: 13.5px;
+      color: var(--_ink-subtle);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
       text-align: right;
@@ -2031,18 +2222,47 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-power-btn {
-      width: 36px;
-      height: 36px;
-      justify-self: center;
+      width: 34px;
+      height: 34px;
+      margin-inline-end: -6px;
+      justify-self: end;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border-radius: 999px;
-      border: 1px solid var(--_hairline-strong);
+      border-radius: var(--_r-in);
       background: transparent;
-      color: var(--_ink-muted);
+      color: var(--_ink-subtle);
+      opacity: 0.55;
       flex: none;
-      transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+      transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+    }
+
+    .device-power-btn:hover {
+      background: var(--_raised);
+      color: var(--_ink);
+      opacity: 1;
+    }
+
+    .device-power-btn[aria-pressed='true'] {
+      color: var(--_warm);
+      opacity: 1;
+    }
+
+    .device-power-btn[data-tone='cool'][aria-pressed='true'] {
+      color: var(--_cool);
+    }
+
+    .device-power-btn[data-tone='active'][aria-pressed='true'] {
+      color: var(--_accent);
+    }
+
+    .device-power-btn[data-pending='true'] {
+      opacity: 0.45;
+    }
+
+    .device-power-btn .power-icon {
+      width: 16px;
+      height: 16px;
     }
 
     @media (pointer: coarse) {
@@ -2051,7 +2271,7 @@ export const hakoniwaCardStyles = css`
       }
 
       .device-main-btn {
-        min-block-size: 44px;
+        min-block-size: 48px;
       }
 
       .device-power-btn {
@@ -2061,90 +2281,62 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-row-chevron {
-      justify-self: center;
-      font-size: 14px;
+      width: 34px;
+      margin-inline-end: -6px;
+      justify-self: end;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
       line-height: 1;
       color: var(--_ink-subtle);
-      opacity: 0.45;
+      opacity: 0.55;
       pointer-events: none;
       transition: opacity 0.14s ease, color 0.14s ease;
     }
 
     .device-row:hover .device-row-chevron {
-      opacity: 0.9;
+      opacity: 1;
       color: var(--_ink);
-    }
-
-    .device-power-btn:hover {
-      background: var(--_hover-bg);
-      color: var(--_ink);
-    }
-
-    .device-power-btn[aria-pressed='true'] {
-      background: color-mix(in srgb, var(--_warm) 16%, transparent);
-      border-color: color-mix(in srgb, var(--_warm) 48%, transparent);
-      color: var(--_warm);
-    }
-
-    .device-power-btn[data-tone='cool'][aria-pressed='true'] {
-      background: color-mix(in srgb, var(--_cool) 16%, transparent);
-      border-color: color-mix(in srgb, var(--_cool) 48%, transparent);
-      color: var(--_cool);
-    }
-
-    .device-power-btn[data-tone='active'][aria-pressed='true'] {
-      background: color-mix(in srgb, var(--_accent) 16%, transparent);
-      border-color: color-mix(in srgb, var(--_accent) 48%, transparent);
-      color: var(--_accent);
-    }
-
-    .device-power-btn[data-pending='true'] {
-      opacity: 0.72;
-    }
-
-    .device-power-btn .power-icon {
-      width: 15px;
-      height: 15px;
     }
 
     .exhibit-row {
       display: block;
+      border-bottom: 1px solid var(--_line);
+    }
+
+    .exhibit-row:last-child {
+      border-bottom: 0;
     }
 
     .exhibit-row-btn {
       width: calc(100% + 12px);
       margin-inline: -6px;
-      min-block-size: 40px;
+      min-block-size: 44px;
       padding: 7px 6px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      border-radius: 9px;
+      border-radius: var(--_r-in);
       text-align: left;
       transition: background-color 0.14s ease;
     }
 
     .exhibit-row-btn:hover {
-      background: var(--_hover-bg);
-    }
-
-    @media (pointer: coarse) {
-      .exhibit-row-btn {
-        min-block-size: 44px;
-      }
+      background: var(--_raised);
     }
 
     .exhibit-row-room {
-      font-size: 11.5px;
+      font-size: 13px;
       color: var(--_ink-subtle);
       white-space: nowrap;
       flex: none;
     }
 
     .drawer-empty {
-      padding: 18px 0;
-      font-size: 12.5px;
+      padding: 20px 0;
+      font-size: 14px;
       color: var(--_ink-muted);
       text-align: center;
     }
@@ -2164,16 +2356,15 @@ export const hakoniwaCardStyles = css`
     .state-card {
       max-width: 400px;
       width: 100%;
-      background: var(--_surface-solid);
-      border: 1px solid var(--_hairline);
-      border-radius: 14px;
+      background: var(--_surface);
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-out);
       padding: 20px 22px;
-      box-shadow: var(--_shadow-drawer);
     }
 
     .state-card-title {
       margin: 0 0 8px;
-      font-size: 15px;
+      font-size: 16px;
       font-weight: 600;
       color: var(--_ink);
       text-wrap: balance;
@@ -2185,31 +2376,31 @@ export const hakoniwaCardStyles = css`
 
     .state-card-msg {
       margin: 0;
-      font-size: 12.5px;
-      line-height: 1.55;
+      font-size: 14px;
+      line-height: 1.6;
       color: var(--_ink-muted);
-      word-break: break-word;
+      overflow-wrap: break-word;
       text-wrap: pretty;
     }
 
     .state-card-code {
-      margin: 10px 0 0;
+      margin: 12px 0 0;
       padding: 10px 12px;
-      border-radius: 8px;
-      background: var(--_hover-bg);
-      border: 1px solid var(--_hairline);
+      border-radius: var(--_r-in);
+      background: var(--_raised);
+      border: 1px solid var(--_line);
       font-family: var(--_mono);
-      font-size: 11.5px;
+      font-size: 13px;
       line-height: 1.5;
       color: var(--_ink);
       white-space: pre-wrap;
-      word-break: break-word;
-      max-height: 160px;
+      overflow-wrap: anywhere;
+      max-height: 180px;
       overflow-y: auto;
     }
 
     .state-card-actions {
-      margin-top: 14px;
+      margin-top: 16px;
       display: flex;
       justify-content: flex-end;
     }
@@ -2217,20 +2408,19 @@ export const hakoniwaCardStyles = css`
     .loading-pill {
       display: inline-flex;
       align-items: center;
-      gap: 9px;
+      gap: 10px;
       padding: 9px 16px;
-      border-radius: 999px;
+      border-radius: var(--_r-out);
       background: var(--_surface);
-      border: 1px solid var(--_hairline);
-      box-shadow: var(--_shadow-dock);
-      font-size: 12.5px;
+      border: 1px solid var(--_line2);
+      font-size: 14px;
       color: var(--_ink-muted);
     }
 
     .loading-dot {
       width: 7px;
       height: 7px;
-      border-radius: 999px;
+      border-radius: var(--_r-full);
       background: var(--_accent);
     }
 
@@ -2252,16 +2442,15 @@ export const hakoniwaCardStyles = css`
       }
     }
 
-    /* Native modal <dialog> for switch.* / high-risk confirmations */
+    /* Native modal <dialog> for switch.* confirmations */
     dialog.confirm-dialog {
-      border: 1px solid var(--_hairline);
-      border-radius: 14px;
-      background: var(--_surface-solid);
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-out);
+      background: var(--_surface);
       color: var(--_ink);
       padding: 20px 22px 18px;
-      max-width: min(384px, calc(100vw - 32px));
+      max-width: min(388px, calc(100vw - 32px));
       width: 100%;
-      box-shadow: var(--_shadow-drawer);
     }
 
     dialog.confirm-dialog:modal {
@@ -2269,9 +2458,7 @@ export const hakoniwaCardStyles = css`
     }
 
     dialog.confirm-dialog::backdrop {
-      background: rgba(20, 18, 15, 0.42);
-      backdrop-filter: blur(4px);
-      -webkit-backdrop-filter: blur(4px);
+      background: rgba(24, 21, 18, 0.48);
       overflow: hidden;
       overscroll-behavior: contain;
     }
@@ -2287,8 +2474,8 @@ export const hakoniwaCardStyles = css`
 
     .confirm-desc {
       margin: 0 0 18px;
-      font-size: 13px;
-      line-height: 1.5;
+      font-size: 14px;
+      line-height: 1.55;
       color: var(--_ink-muted);
       text-wrap: pretty;
     }
@@ -2303,21 +2490,21 @@ export const hakoniwaCardStyles = css`
     .btn-danger {
       min-block-size: max(36px, var(--_target-size));
       min-inline-size: var(--_target-size);
-      padding: 0 14px;
-      border-radius: 8px;
-      font-size: 13px;
+      padding: 0 15px;
+      border-radius: var(--_r-in);
+      font-size: 14px;
       font-weight: 500;
-      transition: background-color 0.15s ease, opacity 0.15s ease;
+      transition: background-color 0.14s ease, opacity 0.14s ease;
     }
 
     .btn-secondary {
-      border: 1px solid var(--_hairline-strong);
+      border: 1px solid var(--_line2);
       color: var(--_ink);
-      background: transparent;
+      background: var(--_raised);
     }
 
     .btn-secondary:hover {
-      background: var(--_hover-bg);
+      border-color: var(--_ink);
     }
 
     .btn-danger {
@@ -2332,22 +2519,30 @@ export const hakoniwaCardStyles = css`
     /* Container-query adaptation for narrow mobile / sidebar columns */
     @container (max-width: 560px) {
       .hud-header {
-        inset: 14px 16px auto 16px;
+        inset: max(16px, env(safe-area-inset-top, 0px)) 16px auto 16px;
         gap: 10px;
       }
 
+      .hud-header::before {
+        inset: calc(-1 * max(16px, env(safe-area-inset-top, 0px))) -16px -28px -16px;
+      }
+
       .title {
-        font-size: 17px;
+        font-size: 21px;
       }
 
       .subtitle,
       .env-line {
-        font-size: 11px;
+        font-size: 13px;
+      }
+
+      .live-trigger {
+        font-size: 13.5px;
       }
 
       .control-dock {
         bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-        padding: 3px 8px;
+        padding: 0 3px;
       }
 
       .dock-mode-group,
@@ -2361,12 +2556,18 @@ export const hakoniwaCardStyles = css`
 
       .dock-tab {
         min-inline-size: max(40px, var(--_target-size));
-        padding: 0 7px;
-        font-size: 12px;
+        padding: 0 8px;
+        font-size: 13.5px;
+      }
+
+      .dock-rooms .dock-tab[aria-pressed='true']::after {
+        left: 8px;
+        right: 8px;
+        bottom: 7px;
       }
 
       .dock-divider {
-        margin: 0 6px;
+        margin: 0 2px;
       }
 
       .drawer {
@@ -2376,21 +2577,36 @@ export const hakoniwaCardStyles = css`
         bottom: calc(68px + env(safe-area-inset-bottom, 0px));
         width: auto;
         max-height: 58%;
-        transform: translateY(8px) scale(0.99);
+        transform: translateY(8px);
       }
 
       .drawer[data-open='true'] {
-        transform: translateY(0) scale(1);
+        transform: translateY(0);
+      }
+
+      .drawer-header {
+        padding: 10px 14px 0;
+      }
+
+      .drawer-body {
+        padding: 0 14px 12px;
+      }
+
+      .drawer-env-strip {
+        padding: 9px 0;
+      }
+
+      .drawer-group {
+        padding-top: 10px;
       }
 
       .toast {
-        bottom: calc(68px + env(safe-area-inset-bottom, 0px));
-        font-size: 12px;
-        padding: 6px 12px;
+        bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+        font-size: 13.5px;
       }
 
       .toast[data-lifted='true'] {
-        top: 62px;
+        top: 64px;
         bottom: auto;
       }
 
@@ -2402,12 +2618,12 @@ export const hakoniwaCardStyles = css`
       }
 
       .speech-bubble-card {
-        max-width: min(248px, calc(100cqi - 24px));
+        max-width: min(300px, calc(100cqi - 24px));
       }
 
       .speech-bubble-body {
         display: -webkit-box;
-        -webkit-line-clamp: 3;
+        -webkit-line-clamp: 4;
         -webkit-box-orient: vertical;
         overflow: hidden;
       }
@@ -2418,12 +2634,34 @@ export const hakoniwaCardStyles = css`
         right: 12px;
         bottom: calc(12px + env(safe-area-inset-bottom, 0px));
         width: auto;
-        max-height: min(460px, 64%);
-        transform: translateY(14px) scale(0.985);
+        max-height: min(410px, 50%);
+        transform: translateY(12px);
+      }
+
+      .inspector-header {
+        padding: 11px 14px 9px;
+      }
+
+      .inspector-body {
+        padding: 0 14px 14px;
+      }
+
+      .insp-group {
+        padding: 11px 0;
+        gap: 9px;
+      }
+
+      .insp-secondary {
+        padding: 10px 0;
+        gap: 8px;
+      }
+
+      .inspector-note {
+        padding: 10px 0 0;
       }
 
       .inspector-sheet[data-open='true'] {
-        transform: translateY(0) scale(1);
+        transform: translateY(0);
       }
     }
 
@@ -2456,69 +2694,40 @@ export const hakoniwaCardStyles = css`
       .toast,
       .state-card,
       .loading-pill,
-      .stage-kbd-hint,
+      .seg-bar,
       dialog.confirm-dialog {
         border: 1px solid CanvasText;
         box-shadow: none;
       }
 
-      .insp-pill[aria-pressed='true'],
-      .insp-btn-primary,
-      .transport-primary {
+      .dock-rooms .dock-tab[aria-pressed='true']::after,
+      .dock-tab.mode-tab[aria-pressed='true']::after,
+      .drawer-tab[aria-selected='true']::after {
         background: Highlight;
-        color: HighlightText;
-        border-color: Highlight;
       }
 
-      .drawer-tab[aria-selected='true']::after {
-        border-block-end-color: Highlight;
+      .insp-pill[aria-pressed='true'],
+      .insp-btn-primary,
+      .view-menu-mode-btn[aria-pressed='true'],
+      .transport-primary,
+      .btn-danger {
+        background: Highlight;
+        color: HighlightText;
+      }
+
+      .marker-dot-core,
+      .status-dot,
+      .live-dot {
+        forced-color-adjust: none;
       }
 
       .insp-switch-track {
         border: 1px solid ButtonText;
-        background: Canvas;
       }
 
       .insp-switch[aria-checked='true'] .insp-switch-track {
         background: Highlight;
         border-color: Highlight;
-      }
-
-      .insp-switch-thumb {
-        background: ButtonText;
-        box-shadow: none;
-      }
-
-      .insp-switch[aria-checked='true'] .insp-switch-thumb {
-        background: HighlightText;
-      }
-
-      input.hakoniwa-slider:focus-visible {
-        outline: 2px solid Highlight;
-      }
-
-      .dock-tab[aria-pressed='true']::after {
-        background: Highlight;
-        height: 2px;
-      }
-
-      .marker-dot-core {
-        border: 2px solid ButtonText;
-        background: Canvas;
-        box-shadow: none;
-      }
-
-      .marker-dot-btn[data-tone='active'] .marker-dot-core,
-      .marker-dot-btn[data-tone='warm'] .marker-dot-core,
-      .marker-dot-btn[data-tone='cool'] .marker-dot-core,
-      .marker-dot-btn[data-tone='alert'] .marker-dot-core {
-        background: Highlight;
-      }
-
-      button:focus-visible,
-      .stage:focus-visible,
-      .drawer:focus-visible {
-        outline: 2px solid Highlight;
       }
     }
   }

@@ -7,6 +7,7 @@ import {
   computeSafeAreaFitParams,
   computeSafeAreaFocalOffset,
   projectBoxOntoCameraBasis,
+  resolveFocusAzimuthRad,
   type SafeAreaInsets,
 } from '../src/scene/framing.ts';
 import {
@@ -142,6 +143,11 @@ test('computeCameraTargetBoundary encloses diorama footprint and y=0 for bounded
   const clamped = boundary.clampPoint(new THREE.Vector3(40, 0, -30), new THREE.Vector3());
   assert.equal(clamped.x, 3.2);
   assert.equal(clamped.z, -2.7);
+
+  // Focusing an off-center object must preserve the viewer's current horizontal azimuth instead of rotating the house.
+  assert.equal(resolveFocusAzimuthRad(0.62, 180), 0.62);
+  assert.equal(resolveFocusAzimuthRad(-1.4, 30), -1.4);
+  assert.equal(resolveFocusAzimuthRad(Number.NaN, 30), THREE.MathUtils.degToRad(30));
 });
 
 test('view_menu foreground state blocks hover, swallows outside taps without toggling hardware, and unwinds on Esc', () => {
@@ -230,7 +236,7 @@ test('formatGestureHintText adapts cleanly across desktop/touch, 3D/2D, and writ
   const states = { 'light.lamp': { entity_id: 'light.lamp', state: 'on', attributes: { brightness: 200 } } };
   const lampCue = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, true);
   assert.equal(lampCue?.title, '台灯');
-  assert.equal(lampCue?.cue, '开启 · 78%');
+  assert.equal(lampCue?.cue, '开启 78%');
   assert.equal(lampCue?.cue.includes('右键'), false);
 
   const shark = { id: 'shark', object: 'Shark', name: '大鲨鱼', interaction: 'shark_wiggle' as const };

@@ -61,6 +61,7 @@ import {
   computeSafeAreaFitParams,
   computeSafeAreaFocalOffset,
   projectBoxOntoCameraBasis,
+  resolveFocusAzimuthRad,
   type SafeAreaInsets,
 } from './framing.ts';
 import {
@@ -2551,15 +2552,10 @@ export class HakoniwaSceneEngine {
       void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     } else {
       this.hasCustom3DCamera = true;
-      this.perspControls.getPosition(this.tmpCamPos, false);
-      const targetRoomId = bindingRig ? bindingRig.binding.room : exhibitRig?.exhibit.room;
-      const targetRoomRig = targetRoomId ? this.roomRigs.get(targetRoomId) ?? null : null;
-      const dx = this.tmpCamPos.x - center.x;
-      const dz = this.tmpCamPos.z - center.z;
-      const az =
-        Math.hypot(dx, dz) > 0.05
-          ? Math.atan2(dx, dz)
-          : THREE.MathUtils.degToRad(targetRoomRig?.config.azimuth ?? this.lastOrbitPreset.azimuthDeg);
+      const az = resolveFocusAzimuthRad(
+        this.perspControls.azimuthAngle,
+        this.lastOrbitPreset.azimuthDeg,
+      );
       const isElevatedSmallTarget = center.y >= 1.1 && Math.max(size.x, size.z) < 0.8;
       const pol = THREE.MathUtils.degToRad(isElevatedSmallTarget ? 50 : 42);
       const lookY = Math.max(0.15, center.y);

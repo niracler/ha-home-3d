@@ -1,4 +1,4 @@
-import type { MediaPresetConfig, MusicAssistantConfig } from '../schema/diorama.ts';
+import type { DeviceBindingConfig, MediaPresetConfig, MusicAssistantConfig } from '../schema/diorama.ts';
 
 export interface MusicAssistantPlaylist {
   uri: string;
@@ -153,16 +153,17 @@ export async function fetchMusicAssistantPlaylists(
 }
 
 /**
- * Builds the `music_assistant.play_media` service payload for launching a selected playlist.
+ * Builds the `music_assistant.play_media` service payload for launching a selected playlist or preset.
  */
 export function buildMusicAssistantPlayPayload(
-  playlistUri: string,
+  mediaId: string,
   playerEntityId: string,
+  mediaType = 'playlist',
 ): Record<string, unknown> {
   return {
     entity_id: playerEntityId,
-    media_id: playlistUri,
-    media_type: 'playlist',
+    media_id: mediaId,
+    media_type: mediaType,
     enqueue: 'replace',
   };
 }
@@ -229,5 +230,52 @@ export function buildMediaPlayerPlayPayload(
     entity_id: playerEntityId,
     media_content_id: mediaContentId,
     media_content_type: mediaContentType,
+  };
+}
+
+export interface TurntablePlayRequest {
+  entityId: string;
+  domain: 'media_player' | 'music_assistant';
+  service: 'play_media';
+  payload: Record<string, unknown>;
+  artist?: string;
+}
+
+/**
+ * Resolves the Home Assistant service call for a turntable cover click:
+ * when a binding has `music_assistant` configured, static `media_presets` also route through
+ * `music_assistant.play_media` on `player_entity` so Spotify/MA URIs play on the MA queue.
+ */
+export function resolveTurntablePlayRequest(
+  binding: Pick<DeviceBindingConfig, 'entity' | 'music_assistant'>,
+  item: TurntableMediaItem,
+): TurntablePlayRequest {
+  if (item.source === 'preset') {
+    if (binding.music_assistant) {
+      const playerEntity = binding.music_assistant.player_entity ?? binding.entity;
+      return {
+        entityId: playerEntity,
+        domain: 'music_assistant',
+        service: 'play_media',
+        payload: buildMusicAssistantPlayPayload(item.uri, playerEntity, item.mediaType ?? 'music'),
+        artist: item.artist ?? 'Music Assistant',
+      };
+    }
+    return {
+      entityId: binding.entity,
+      domain: 'media_player',
+      service: 'play_media',
+      payload: buildMediaPlayerPlayPayload(item.uri, item.mediaType ?? 'music', binding.entity),
+      artist: item.artist,
+    };
+  }
+
+  const playerEntity = binding.music_assistant?.player_entity ?? binding.entity;
+  return {
+    entityId: playerEntity,
+    domain: 'music_assistant',
+    service: 'play_media',
+    payload: buildMusicAssistantPlayPayload(item.uri, playerEntity, 'playlist'),
+    artist: 'Music Assistant',
   };
 }

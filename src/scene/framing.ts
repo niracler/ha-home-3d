@@ -201,3 +201,13 @@ export function computeCameraTargetBoundary(dioramaBox: THREE.Box3, padXZ = 0.2)
     new THREE.Vector3(dioramaBox.max.x + pad, maxY, dioramaBox.max.z + pad),
   );
 }
+
+/**
+ * Preserves the viewer's current horizontal orbit heading when zooming into an off-center target
+ * so clicking "拉近" glides straight in without spinning the diorama around.
+ */
+export function resolveFocusAzimuthRad(currentAzimuthRad: number, fallbackDeg: number): number {
+  return Number.isFinite(currentAzimuthRad)
+    ? currentAzimuthRad
+    : THREE.MathUtils.degToRad(fallbackDeg);
+}
