@@ -29,6 +29,7 @@ export interface InspectorCallbacks {
     payload: Record<string, unknown>,
     optimisticPatch: { state?: string; attributes?: Record<string, unknown> },
     commit: boolean,
+    controlGroup?: string,
   ) => void;
   onInvokeService: (
     entityId: string,
@@ -357,6 +358,72 @@ function renderRgbSwatches(
   `;
 }
 
+export interface SliderServiceCommand {
+  domain: string;
+  service: string;
+  payload: Record<string, unknown>;
+  optimisticPatch: { state?: string; attributes?: Record<string, unknown> };
+  controlGroup?: string;
+}
+
+/**
+ * Resolves a light brightness slider change (0–100%).
+ * Moving to 0% explicitly turns an active light off (and is a no-op if already off) instead of
+ * clamping to 1% and unexpectedly illuminating the fixture.
+ */
+export function resolveLightBrightnessSliderCommand(
+  entityId: string,
+  currentOn: boolean,
+  pct: number,
+): SliderServiceCommand | null {
+  const targetPct = Math.max(0, Math.min(100, Math.round(pct)));
+  if (targetPct === 0) {
+    if (!currentOn) return null;
+    return {
+      domain: 'light',
+      service: 'turn_off',
+      payload: { entity_id: entityId },
+      optimisticPatch: { state: 'off', attributes: { brightness: 0 } },
+      controlGroup: 'brightness',
+    };
+  }
+  return {
+    domain: 'light',
+    service: 'turn_on',
+    payload: { entity_id: entityId, brightness_pct: targetPct },
+    optimisticPatch: { state: 'on', attributes: { brightness: Math.round((targetPct / 100) * 255) } },
+    controlGroup: 'brightness',
+  };
+}
+
+/**
+ * Resolves a fan speed slider change (0–100%).
+ * Preserves 0% so Home Assistant stops the fan with a matching off-state optimistic patch, and
+ * avoids turning on an already-off fan when interacting with the 0% endpoint.
+ */
+export function resolveFanPercentageSliderCommand(
+  entityId: string,
+  currentOn: boolean,
+  pct: number,
+): SliderServiceCommand | null {
+  const targetPct = Math.max(0, Math.min(100, Math.round(pct)));
+  if (targetPct === 0) {
+    if (!currentOn) return null;
+    return {
+      domain: 'fan',
+      service: 'set_percentage',
+      payload: { entity_id: entityId, percentage: 0 },
+      optimisticPatch: { state: 'off', attributes: { percentage: 0 } },
+    };
+  }
+  return {
+    domain: 'fan',
+    service: 'set_percentage',
+    payload: { entity_id: entityId, percentage: targetPct },
+    optimisticPatch: { state: 'on', attributes: { percentage: targetPct } },
+  };
+}
+
 function renderLightControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'light' }>,
@@ -398,14 +465,16 @@ function renderLightControls(
               hideLabel: true,
               dimmed: !state.on,
               onChange: (pct, commit) => {
-                const targetPct = Math.max(1, Math.round(pct));
+                const cmd = resolveLightBrightnessSliderCommand(binding.entity, state.on, pct);
+                if (!cmd) return;
                 cb.onSliderInput(
                   binding.entity,
-                  'light',
-                  'turn_on',
-                  { entity_id: binding.entity, brightness_pct: targetPct },
-                  { state: 'on', attributes: { brightness: Math.round((targetPct / 100) * 255) } },
+                  cmd.domain,
+                  cmd.service,
+                  cmd.payload,
+                  cmd.optimisticPatch,
                   commit,
+                  cmd.controlGroup,
                 );
               },
             })
@@ -651,14 +720,16 @@ function renderFanControls(
           hideLabel: true,
           dimmed: !state.on,
           onChange: (nextPct, commit) => {
-            const targetPct = Math.max(1, Math.round(nextPct));
+            const cmd = resolveFanPercentageSliderCommand(binding.entity, state.on, nextPct);
+            if (!cmd) return;
             cb.onSliderInput(
               binding.entity,
-              'fan',
-              'set_percentage',
-              { entity_id: binding.entity, percentage: targetPct },
-              { state: 'on', attributes: { percentage: targetPct } },
+              cmd.domain,
+              cmd.service,
+              cmd.payload,
+              cmd.optimisticPatch,
               commit,
+              cmd.controlGroup,
             );
           },
         })}

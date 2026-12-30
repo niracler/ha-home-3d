@@ -406,53 +406,6 @@ export const hakoniwaCardStyles = css`
       flex: none;
     }
 
-    .gesture-hint-pill {
-      position: absolute;
-      left: 50%;
-      bottom: calc(70px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 5px 8px 5px 14px;
-      max-width: calc(100% - 28px);
-      border-radius: 999px;
-      background: var(--_surface);
-      backdrop-filter: blur(14px) saturate(1.1);
-      -webkit-backdrop-filter: blur(14px) saturate(1.1);
-      border: 1px solid var(--_hairline);
-      box-shadow: var(--_shadow-dock);
-      font-size: 11.5px;
-      line-height: 1.35;
-      color: var(--_ink-muted);
-      z-index: 6;
-    }
-
-    .gesture-hint-text {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .gesture-hint-close {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 22px;
-      height: 22px;
-      border-radius: 999px;
-      color: var(--_ink-subtle);
-      font-size: 13px;
-      line-height: 1;
-      flex: none;
-      transition: background-color 0.14s ease, color 0.14s ease;
-    }
-
-    .gesture-hint-close:hover {
-      background: var(--_hover-bg);
-      color: var(--_ink);
-    }
-
     .marker-dot-btn {
       position: absolute;
       top: 0;
@@ -1198,7 +1151,8 @@ export const hakoniwaCardStyles = css`
       transition: opacity 0.18s ease;
     }
 
-    .slider-field[data-dimmed='true'] {
+    .slider-field[data-dimmed='true'] input.hakoniwa-slider,
+    .slider-field[data-dimmed='true'] ha-control-slider.hakoniwa-ha-slider {
       opacity: 0.62;
     }
 
@@ -2094,9 +2048,13 @@ export const hakoniwaCardStyles = css`
         grid-template-columns: minmax(0, 1fr) 44px;
       }
 
+      .device-main-btn {
+        min-block-size: 44px;
+      }
+
       .device-power-btn {
-        width: 40px;
-        height: 40px;
+        width: 44px;
+        height: 44px;
       }
     }
 
@@ -2167,6 +2125,12 @@ export const hakoniwaCardStyles = css`
 
     .exhibit-row-btn:hover {
       background: var(--_hover-bg);
+    }
+
+    @media (pointer: coarse) {
+      .exhibit-row-btn {
+        min-block-size: 44px;
+      }
     }
 
     .exhibit-row-room {

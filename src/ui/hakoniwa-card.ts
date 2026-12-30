@@ -243,6 +243,7 @@ export class HakoniwaCardElement extends LitElement {
   private suppressNextMarkerClick = false;
   private hoveringTooltip = false;
   private inspectorReturnFocusEl: HTMLElement | null = null;
+  private inspectorReturnFromDrawer = false;
   private dialogPressedOutside = false;
   private stagePointerDownAt = 0;
 
@@ -476,6 +477,7 @@ export class HakoniwaCardElement extends LitElement {
         void this.restoreInspectorFocus();
       } else {
         this.inspectorReturnFocusEl = null;
+        this.inspectorReturnFromDrawer = false;
       }
     } else if (prev.kind === 'drawer' && options?.restoreFocus) {
       void this.updateComplete.then(() => {
@@ -658,15 +660,26 @@ export class HakoniwaCardElement extends LitElement {
       const sheetEl = this.renderRoot.querySelector<HTMLElement>('.inspector-sheet');
       const activeEl = this.shadowRoot?.activeElement;
       if (!prevTarget) {
-        this.inspectorReturnFocusEl = options?.manageFocus
-          ? this.renderRoot.querySelector<HTMLElement>(
-              `.marker-dot-btn[data-binding-id="${target.id}"]`,
-            )
-          : activeEl instanceof HTMLElement &&
-              !activeEl.classList.contains('stage') &&
-              (!sheetEl || !sheetEl.contains(activeEl))
+        const usableActiveEl =
+          activeEl instanceof HTMLElement &&
+          !activeEl.classList.contains('stage') &&
+          (!sheetEl || !sheetEl.contains(activeEl))
             ? activeEl
             : null;
+        const openedFromDrawer = Boolean(
+          this._foreground.kind === 'drawer' || usableActiveEl?.closest('#hakoniwa-status-drawer'),
+        );
+        this.inspectorReturnFromDrawer = Boolean(options?.manageFocus && openedFromDrawer);
+        if (usableActiveEl && !openedFromDrawer) {
+          this.inspectorReturnFocusEl = usableActiveEl;
+        } else if (options?.manageFocus) {
+          this.inspectorReturnFocusEl =
+            this.renderRoot.querySelector<HTMLElement>(
+              `.marker-dot-btn[data-binding-id="${target.id}"]`,
+            ) ?? usableActiveEl;
+        } else {
+          this.inspectorReturnFocusEl = null;
+        }
       }
 
       this.clearBubbleTimer();
@@ -696,6 +709,7 @@ export class HakoniwaCardElement extends LitElement {
       void this.restoreInspectorFocus();
     } else if (!prevTarget || options?.restoreFocus === false) {
       this.inspectorReturnFocusEl = null;
+      this.inspectorReturnFromDrawer = false;
     }
   }
 
@@ -714,16 +728,24 @@ export class HakoniwaCardElement extends LitElement {
 
   private async restoreInspectorFocus(): Promise<void> {
     const returnEl = this.inspectorReturnFocusEl;
+    const fromDrawer = this.inspectorReturnFromDrawer;
     this.inspectorReturnFocusEl = null;
+    this.inspectorReturnFromDrawer = false;
     await this.updateComplete;
     if (!this.isConnected || this._inspectedTarget) return;
-    if (returnEl && returnEl.isConnected && !returnEl.closest('[inert]') && !returnEl.classList.contains('stage')) {
+    if (
+      returnEl &&
+      returnEl.isConnected &&
+      returnEl.dataset.visible !== 'false' &&
+      !returnEl.closest('[inert]') &&
+      !returnEl.classList.contains('stage')
+    ) {
       returnEl.focus({ preventScroll: true });
       if (this.shadowRoot?.activeElement === returnEl) {
         return;
       }
     }
-    if (returnEl?.closest('#hakoniwa-status-drawer')) {
+    if (fromDrawer || returnEl?.closest('#hakoniwa-status-drawer')) {
       this.renderRoot.querySelector<HTMLElement>('.live-trigger')?.focus({ preventScroll: true });
     }
   }
@@ -1287,6 +1309,7 @@ export class HakoniwaCardElement extends LitElement {
     payload: Record<string, unknown>,
     optimisticPatch: { state?: string; attributes?: Record<string, unknown> },
     commit: boolean,
+    controlGroup?: string,
   ): void => {
     const token = this.applyOptimisticPatch(entityId, optimisticPatch);
     if (!this._hass) return;
@@ -1295,7 +1318,9 @@ export class HakoniwaCardElement extends LitElement {
       .filter((k) => k !== 'entity_id')
       .sort()
       .join(',');
-    const controlKey = `${entityId}:${domain}.${service}:${attrKey}`;
+    const controlKey = controlGroup
+      ? `${entityId}:${controlGroup}`
+      : `${entityId}:${domain}.${service}:${attrKey}`;
 
     const dispatchNow = (d: string, s: string, data: Record<string, unknown>, intentToken: number) => {
       const hass = this._hass;

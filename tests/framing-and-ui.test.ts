@@ -20,6 +20,8 @@ import {
   hasHaCustomElement,
   renderControlIcon,
   renderSliderField,
+  resolveFanPercentageSliderCommand,
+  resolveLightBrightnessSliderCommand,
 } from '../src/ui/inspector.ts';
 
 function computeCameraControlsDistanceToFitBox(
@@ -234,4 +236,37 @@ test('formatGestureHintText adapts cleanly across desktop/touch, 3D/2D, and writ
   const exhibitCue = formatHoverCue({ kind: 'exhibit', id: 'shark' }, { exhibit: shark }, states, false, undefined, true);
   assert.equal(exhibitCue?.title, '大鲨鱼');
   assert.equal(exhibitCue?.cue, '');
+});
+
+test('light brightness and fan speed sliders honor 0% as off without waking already-off devices', () => {
+  // Light: 0% turns active light off with shared brightness controlGroup; already-off is a no-op
+  const lightOff = resolveLightBrightnessSliderCommand('light.desk', true, 0);
+  assert.deepEqual(lightOff, {
+    domain: 'light',
+    service: 'turn_off',
+    payload: { entity_id: 'light.desk' },
+    optimisticPatch: { state: 'off', attributes: { brightness: 0 } },
+    controlGroup: 'brightness',
+  });
+  assert.equal(resolveLightBrightnessSliderCommand('light.desk', false, 0), null);
+
+  const lightOn = resolveLightBrightnessSliderCommand('light.desk', false, 45);
+  assert.equal(lightOn?.service, 'turn_on');
+  assert.equal(lightOn?.payload.brightness_pct, 45);
+  assert.equal(lightOn?.controlGroup, 'brightness');
+
+  // Fan: 0% sends percentage: 0 with off optimistic patch; already-off is a no-op
+  const fanOff = resolveFanPercentageSliderCommand('fan.living', true, 0);
+  assert.deepEqual(fanOff, {
+    domain: 'fan',
+    service: 'set_percentage',
+    payload: { entity_id: 'fan.living', percentage: 0 },
+    optimisticPatch: { state: 'off', attributes: { percentage: 0 } },
+  });
+  assert.equal(resolveFanPercentageSliderCommand('fan.living', false, 0), null);
+
+  const fanOn = resolveFanPercentageSliderCommand('fan.living', false, 60);
+  assert.equal(fanOn?.service, 'set_percentage');
+  assert.equal(fanOn?.payload.percentage, 60);
+  assert.equal(fanOn?.optimisticPatch.state, 'on');
 });
