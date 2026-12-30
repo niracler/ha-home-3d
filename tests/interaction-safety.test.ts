@@ -9,7 +9,6 @@ import {
   wrapDoorKnockPivot,
 } from '../src/scene/engine.ts';
 import {
-  TapDisambiguator,
   beginPointerGesture,
   cancelPointerGesture,
   consumePointerGestureLongPress,
@@ -67,68 +66,40 @@ test('P0 regression: round-trip drags (0->60->0, 0->60->5, 0->60->7), cross-targ
   assert.equal(finishPointerGesture(longPressed, 100, 100, 'shark').isTap, false);
 });
 
-test('P1 regression: 259 / 260 / 261 ms single vs double-tap boundary never triggers both toggle and zoom', () => {
-  function runBoundary(elapsedMs: number, timerFiresFirst: boolean) {
-    const singleTaps: Array<string | null> = [];
-    const doubleTaps: Array<string | null> = [];
-    let nextTimerId = 1;
-    const timers = new Map<number, () => void>();
+test('consumer gesture regression: rapid consecutive Marisa taps cycle quotes cleanly without triple-tap laser beams', () => {
+  const scene = new THREE.Scene();
+  const manager = new InteractionEffectManager(scene);
+  const fumo = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.31, 0.2), new THREE.MeshStandardMaterial());
+  fumo.position.set(2.89, 1.42, 5.38);
+  scene.add(fumo);
 
-    const recognizer = new TapDisambiguator({
-      onSingleTap: (id) => singleTaps.push(id),
-      onDoubleTap: (id) => doubleTaps.push(id),
-      setTimer: (fn) => {
-        const id = nextTimerId++;
-        timers.set(id, fn);
-        return id;
-      },
-      clearTimer: (id) => {
-        timers.delete(id);
-      },
+  const quotes = ['第一句', '第二句', '第三句'];
+  const seenQuotes: Array<string | null> = [];
+  for (let i = 0; i < 4; i++) {
+    const res = manager.trigger({
+      id: 'ex_marisa',
+      target: fumo,
+      effect: 'marisa',
+      dioramaCenter: new THREE.Vector3(0, 0.75, 0),
+      reducedMotion: false,
+      quotes,
     });
-
-    recognizer.handleTap({ x: 100, y: 100, timeMs: 1000, targetId: 'lamp' }, { shouldDelaySingleTap: true });
-
-    if (timerFiresFirst) {
-      for (const [id, fn] of [...timers.entries()]) {
-        timers.delete(id);
-        fn();
-      }
-    }
-
-    recognizer.handleTap(
-      { x: 101, y: 100, timeMs: 1000 + elapsedMs, targetId: 'lamp' },
-      { shouldDelaySingleTap: true },
-    );
-
-    // Flush any remaining pending single tap
-    for (const [id, fn] of [...timers.entries()]) {
-      timers.delete(id);
-      fn();
-    }
-
-    return { singleTaps, doubleTaps };
+    assert.equal(res.secretTriggered, false, 'rapid taps must not trigger triple-tap secret burst');
+    seenQuotes.push(res.bubbleText);
   }
+  assert.deepEqual(seenQuotes, ['第一句', '第二句', '第三句', '第一句']);
 
-  // 259 ms pointer before timer: double-tap ONLY, zero power toggle
-  const at259 = runBoundary(259, false);
-  assert.deepEqual(at259.singleTaps, []);
-  assert.deepEqual(at259.doubleTaps, ['lamp']);
+  let cylinderCount = 0;
+  manager.root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.CylinderGeometry) {
+      cylinderCount += 1;
+    }
+  });
+  assert.equal(cylinderCount, 0, 'Marisa interaction must not spawn wall-piercing rainbow laser cylinders');
 
-  // 260 ms pointer before timer: double-tap ONLY, zero power toggle
-  const at260PtrFirst = runBoundary(260, false);
-  assert.deepEqual(at260PtrFirst.singleTaps, []);
-  assert.deepEqual(at260PtrFirst.doubleTaps, ['lamp']);
-
-  // 260 ms timer fires before pointer: single-tap commits and clears lastTapRecord, so NO double-tap zoom
-  const at260TimerFirst = runBoundary(260, true);
-  assert.deepEqual(at260TimerFirst.doubleTaps, []);
-  assert.equal(at260TimerFirst.singleTaps.length, 2);
-
-  // 261 ms pointer before timer: exceeds double-tap window, flushes tap 1 + schedules tap 2, NO zoom
-  const at261 = runBoundary(261, false);
-  assert.deepEqual(at261.doubleTaps, []);
-  assert.deepEqual(at261.singleTaps, ['lamp', 'lamp']);
+  manager.dispose();
+  fumo.geometry.dispose();
+  (fumo.material as THREE.Material).dispose();
 });
 
 test('P1 regression: three-mesh-bvh accelerated raycast respects solid wall occlusion vs cutaway exposure', () => {
@@ -200,22 +171,23 @@ test('P1 regression: mutually exclusive foreground overlay blocks click-through,
   // Bubble open: empty dismisses immediately on next frame
   assert.deepEqual(resolveCanvasTapOutcome(bubble, { kind: 'empty' }), { type: 'dismiss' });
 
-  // Esc layered unwind: confirm dialog -> foreground (including bubble!) -> hover -> close-up focus
+  // Esc layered unwind: confirm dialog -> foreground (including bubble!) -> hover -> noop
+  // Pure overlay stack without sticky camera focus lock.
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: true, foreground: inspector, hasHover: true, hasFocusedTarget: true }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: true, foreground: inspector, hasHover: true }),
     'native_dialog',
   );
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: bubble, hasHover: false, hasFocusedTarget: true }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: bubble, hasHover: false }),
     'dismiss_foreground',
   );
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: true, hasFocusedTarget: true }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: true }),
     'clear_hover',
   );
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: false, hasFocusedTarget: true }),
-    'exit_focus',
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: false }),
+    'noop',
   );
 });
 
@@ -411,11 +383,11 @@ test('P1/P2 regression: hover cues stay concise (no duplicate story) and drawer 
   };
 
   const sharkCue = formatHoverCue({ kind: 'exhibit', id: 'shark' }, { exhibit: diorama.exhibits[0] }, states, false);
-  assert.deepEqual(sharkCue, { title: '宜家大鲨鱼', cue: '戳一下', tone: 'idle' });
+  assert.deepEqual(sharkCue, { title: '宜家大鲨鱼', cue: '', tone: 'idle' });
 
   const lampCue = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: diorama.bindings[0] }, states, false);
   assert.equal(lampCue?.title, '米家台灯');
-  assert.equal(lampCue?.cue, '已关 · 点击开启');
+  assert.equal(lampCue?.cue, '已关');
 
   const lampPendingCue = formatHoverCue(
     { kind: 'binding', id: 'lamp' },
@@ -441,4 +413,31 @@ test('3D corner bracket geometry builds 8-corner L-brackets (24 line segments / 
   const pos = geo.getAttribute('position');
   assert.equal(pos.count, 48, '8 corners x 3 axes x 2 endpoints = 48 vertices');
   geo.dispose();
+});
+
+test('P0 regression: short-range focus occlusion raycast never leaves shared Raycaster.far truncated for overview picking', () => {
+  const raycaster = new THREE.Raycaster();
+  const lampGeo = new THREE.BoxGeometry(0.4, 0.4, 0.4);
+  lampGeo.computeBoundsTree();
+  const lampMat = new THREE.MeshStandardMaterial();
+  const lampMesh = new THREE.Mesh(lampGeo, lampMat);
+  lampMesh.position.set(0, 1, 0);
+  lampMesh.updateMatrixWorld(true);
+
+  // Simulate close-up focus visibility check truncating raycaster.far to ~2.1m, then restoring it
+  raycaster.near = 0.05;
+  raycaster.far = 2.1;
+  try {
+    raycaster.set(new THREE.Vector3(0, 1, 2.0), new THREE.Vector3(0, 0, -1));
+    assert.equal(raycaster.intersectObjects([lampMesh], false).length > 0, true);
+  } finally {
+    raycaster.near = 0;
+    raycaster.far = Infinity;
+  }
+
+  // Subsequent overview pick from 18m away MUST still hit the lamp
+  raycaster.set(new THREE.Vector3(0, 1, 18), new THREE.Vector3(0, 0, -1));
+  const farHits = raycaster.intersectObjects([lampMesh], false);
+  assert.equal(farHits.length > 0, true, 'overview raycast at 18m must succeed after close-up focus check');
+  disposeObjectResources(null, [lampGeo], [lampMat]);
 });

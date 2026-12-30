@@ -9,10 +9,12 @@ import {
   formatBindingStatus,
   formatConfirmPrompt,
   formatEnvironmentSummary,
+  formatFanModeLabel,
   formatHumidifierModeLabel,
   formatHvacModeLabel,
   formatRelativeChanged,
   groupBindingsByRoom,
+  groupExhibitsByCategory,
   isNightSurface,
   summarizeLiveBindings,
 } from '../src/ui/format.ts';
@@ -135,10 +137,93 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
   assert.equal(prompt.confirmLabel, '确认关闭');
   assert.equal(formatActionFeedback(workstation.name, toggleAction), '电脑工位插座 · 正在关闭…');
   assert.equal(formatHvacModeLabel('fan_only'), '送风');
+  assert.equal(formatFanModeLabel('auto'), '自动');
+  assert.equal(formatFanModeLabel('medium'), '中速');
+  assert.equal(formatFanModeLabel('high'), '高速');
   assert.equal(formatHumidifierModeLabel('sleep'), '睡眠');
+  assert.equal(formatHumidifierModeLabel('smart'), '智能');
+  assert.equal(formatHumidifierModeLabel('dry_clothes'), '干衣');
   assert.equal(
     formatRelativeChanged('2026-12-28T10:00:00Z', Date.parse('2026-12-28T10:05:30Z')),
     '5 分钟前',
+  );
+});
+
+test('formatBindingStatus unifies switch off wording, translates illuminance telemetry, and labels CPU/PM2.5 metrics', () => {
+  const switchOff = formatBindingStatus(
+    describeBindingState(
+      { id: 'diffuser', object: 'Diffuser', entity: 'switch.diffuser', name: '香氛机' },
+      { 'switch.diffuser': { entity_id: 'switch.diffuser', state: 'off', attributes: {} } },
+    ),
+  );
+  assert.equal(switchOff.label, '已关');
+
+  const doorWithWeakLight = formatBindingStatus(
+    describeBindingState(
+      {
+        id: 'door',
+        object: 'Door',
+        entity: 'binary_sensor.entry_door',
+        name: '入户门',
+        telemetry_entities: ['sensor.living_illuminance'],
+      },
+      {
+        'binary_sensor.entry_door': {
+          entity_id: 'binary_sensor.entry_door',
+          state: 'off',
+          attributes: { device_class: 'door' },
+        },
+        'sensor.living_illuminance': {
+          entity_id: 'sensor.living_illuminance',
+          state: 'weak',
+          attributes: {},
+        },
+      },
+    ),
+  );
+  assert.equal(doorWithWeakLight.label, '已关闭');
+  assert.equal(doorWithWeakLight.detail, '光照弱');
+
+  const rpiCpu = formatBindingStatus(
+    describeBindingState(
+      {
+        id: 'rpi',
+        object: 'RPi',
+        entity: 'sensor.rpi_cpu_usage',
+        name: '树莓派 4B',
+        telemetry_entities: ['sensor.rpi_cpu_temp'],
+      },
+      {
+        'sensor.rpi_cpu_usage': {
+          entity_id: 'sensor.rpi_cpu_usage',
+          state: '11',
+          attributes: { unit_of_measurement: '%' },
+        },
+        'sensor.rpi_cpu_temp': {
+          entity_id: 'sensor.rpi_cpu_temp',
+          state: '53',
+          attributes: { unit_of_measurement: '°C' },
+        },
+      },
+    ),
+  );
+  assert.equal(rpiCpu.label, 'CPU 11%');
+  assert.equal(rpiCpu.detail, '53 °C');
+
+  const groupedExhibits = groupExhibitsByCategory(
+    [
+      { id: 'ex1', object: 'A', name: '大鲨鱼', room: 'sleep', category: '二次元收藏' },
+      { id: 'ex2', object: 'B', name: '白挂轴', room: 'lounge', category: '挂画收藏' },
+      { id: 'ex3', object: 'C', name: '魔理沙', room: 'lounge', category: '二次元收藏' },
+    ],
+    SAMPLE_STUDIO_DIORAMA.rooms,
+  );
+  assert.deepEqual(
+    groupedExhibits.map((g) => [g.category, g.items.map((i) => `${i.exhibit.name}@${i.roomName}`)]),
+    [
+      ['二次元收藏', ['大鲨鱼@卧室', '魔理沙@客厅']],
+      ['挂画收藏', ['白挂轴@客厅']],
+    ],
   );
 });
 

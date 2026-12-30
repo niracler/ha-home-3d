@@ -1,4 +1,5 @@
 import type { DeviceBindingConfig, ExhibitConfig, QuickActionConfig } from '../schema/diorama.ts';
+import type { ViewportMode } from '../scene/cutaway-math.ts';
 import type { InteractiveTargetRef } from '../scene/engine.ts';
 import {
   describeBindingState,
@@ -34,7 +35,6 @@ export type EscapeKeyOutcome =
   | 'native_dialog'
   | 'dismiss_foreground'
   | 'clear_hover'
-  | 'exit_focus'
   | 'noop';
 
 export type PendingIntent = 'turn_on' | 'turn_off' | 'update';
@@ -76,18 +76,17 @@ export function resolveCanvasTapOutcome(
 }
 
 /**
- * Layered Esc unwind order: native modal dialog -> foreground overlay -> hover cue -> close-up focus.
+ * Layered Esc unwind order for UI overlays only (never hijacks camera position):
+ * native modal dialog -> foreground overlay -> hover cue.
  */
 export function resolveEscapeKeyOutcome(ctx: {
   hasConfirmDialog: boolean;
   foreground: ForegroundOverlay;
   hasHover: boolean;
-  hasFocusedTarget: boolean;
 }): EscapeKeyOutcome {
   if (ctx.hasConfirmDialog) return 'native_dialog';
   if (ctx.foreground.kind !== 'none') return 'dismiss_foreground';
   if (ctx.hasHover) return 'clear_hover';
-  if (ctx.hasFocusedTarget) return 'exit_focus';
   return 'noop';
 }
 
@@ -160,20 +159,21 @@ export function isDrawerControllablePowerBinding(
 }
 
 /**
- * Formats a concise single-line primary hover cue (name + current state + action hint) without
- * duplicating personal stories that belong in click bubbles or the Inspector Sheet.
+ * Formats a concise, scannable hover cue (name + terse state only) without cluttering hover tags
+ * with repeated interaction instructions or personal stories.
  */
 export function formatHoverCue(
   target: InteractiveTargetRef,
   item: { binding?: DeviceBindingConfig; exhibit?: ExhibitConfig },
   states: EntityStateMap,
-  readOnly: boolean,
+  _readOnly: boolean,
   pendingIntent?: PendingIntent,
+  _showInspectHint = false,
 ): { title: string; cue: string; tone: ReturnType<typeof formatBindingStatus>['tone'] } | null {
   if (target.kind === 'exhibit' && item.exhibit) {
     return {
       title: item.exhibit.name,
-      cue: '戳一下',
+      cue: '',
       tone: 'idle',
     };
   }
@@ -187,43 +187,42 @@ export function formatHoverCue(
         pendingIntent === 'turn_on' ? '正在开启' : pendingIntent === 'turn_off' ? '正在关闭' : '同步中';
       return { title: binding.name, cue: pendingText, tone: formatted.tone };
     }
-    if (state.availability !== 'available') {
-      return { title: binding.name, cue: formatted.label, tone: formatted.tone };
-    }
-    if (readOnly) {
-      return { title: binding.name, cue: `${formatted.label} · 点击查看`, tone: formatted.tone };
-    }
-    if (binding.tap_action === 'animate') {
-      return { title: binding.name, cue: `${formatted.label} · 点击互动`, tone: formatted.tone };
-    }
-    if (binding.tap_action === 'more-info') {
-      return { title: binding.name, cue: `${formatted.label} · 点击查看`, tone: formatted.tone };
-    }
-    const domain = getEntityDomain(binding.entity);
-    if (domain === 'sensor' || domain === 'binary_sensor') {
-      return { title: binding.name, cue: formatted.label, tone: formatted.tone };
-    }
-    if (binding.tap_action === 'call-service') {
-      return { title: binding.name, cue: `${formatted.label} · 点击执行`, tone: formatted.tone };
-    }
-    if (DIRECT_TOGGLE_DOMAINS.has(domain)) {
-      const isOn = 'on' in state ? state.on : false;
-      const actionCue =
-        domain === 'switch' && binding.confirm_control !== false
-          ? isOn
-            ? '点击确认关闭'
-            : '点击确认开启'
-          : isOn
-            ? '点击关闭'
-            : '点击开启';
-      return {
-        title: binding.name,
-        cue: `${formatted.label} · ${actionCue}`,
-        tone: formatted.tone,
-      };
-    }
-    return { title: binding.name, cue: formatted.label, tone: formatted.tone };
+    return {
+      title: binding.name,
+      cue: formatted.label,
+      tone: formatted.tone,
+    };
   }
 
   return null;
+}
+
+/**
+ * Formats a concise, mode-aware gesture guide shared between the dismissible first-visit hint pill
+ * and the persistent legend inside the View Controls popover.
+ */
+export function formatGestureHintText(options: {
+  isTouch: boolean;
+  readOnly: boolean;
+  viewMode: ViewportMode;
+}): string {
+  const { isTouch, readOnly, viewMode } = options;
+  if (viewMode === '2d') {
+    if (isTouch) {
+      return readOnly
+        ? '单指平移 · 双指缩放 · 轻点互动'
+        : '单指平移 · 双指缩放 · 轻点开关 · 长按调节';
+    }
+    return readOnly
+      ? '拖动平移 · 滚轮缩放 · 点击互动'
+      : '拖动平移 · 滚轮缩放 · 单击开关 / 右键调节';
+  }
+  if (isTouch) {
+    return readOnly
+      ? '单指旋转 · 双指缩放平移 · 轻点互动'
+      : '单指旋转 · 双指缩放平移 · 轻点开关 · 长按调节';
+  }
+  return readOnly
+    ? '拖动旋转 · 滚轮缩放 · 右键平移 · 点击互动'
+    : '拖动旋转 · 滚轮缩放 · 右键平移 · 单击开关 / 右键调节';
 }

@@ -7,10 +7,12 @@ import {
 } from '../state/entity-state.ts';
 import {
   formatBindingStatus,
+  formatFanModeLabel,
   formatHumidifierModeLabel,
   formatHvacModeLabel,
   formatPendingStatusLabel,
   formatRelativeChanged,
+  formatTelemetryReadingText,
 } from './format.ts';
 import { isRenderableArtworkUrl, type MusicAssistantPlaylist } from './music-assistant.ts';
 
@@ -18,6 +20,7 @@ export type InspectedTarget = { kind: 'binding'; id: string };
 
 export interface InspectorCallbacks {
   onClose: () => void;
+  onFocus?: (binding: DeviceBindingConfig) => void;
   onTogglePower: (binding: DeviceBindingConfig) => void;
   onSliderInput: (
     entityId: string,
@@ -26,6 +29,7 @@ export interface InspectorCallbacks {
     payload: Record<string, unknown>,
     optimisticPatch: { state?: string; attributes?: Record<string, unknown> },
     commit: boolean,
+    controlGroup?: string,
   ) => void;
   onInvokeService: (
     entityId: string,
@@ -42,7 +46,6 @@ export interface InspectorCallbacks {
 export interface InspectorRenderContext {
   target: InspectedTarget | null;
   binding: DeviceBindingConfig | null;
-  roomName?: string | null;
   pendingIntent?: 'turn_on' | 'turn_off' | 'update';
   states: EntityStateMap;
   readOnly: boolean;
@@ -70,15 +73,17 @@ export interface SliderFieldOptions {
   unit?: string;
   variant?: 'default' | 'brightness' | 'kelvin';
   compact?: boolean;
+  hideLabel?: boolean;
+  dimmed?: boolean;
   onChange: (nextValue: number, commit: boolean) => void;
 }
 
 const RGB_SWATCHES: ReadonlyArray<{ label: string; rgb: readonly [number, number, number]; hex: string }> = [
-  { label: '暖白', rgb: [255, 224, 178], hex: '#ffe0b2' },
-  { label: '琥珀', rgb: [255, 168, 92], hex: '#ffa85c' },
-  { label: '珊瑚粉', rgb: [255, 146, 168], hex: '#ff92a8' },
-  { label: '冰蓝', rgb: [122, 206, 255], hex: '#7aceff' },
-  { label: '薰衣草紫', rgb: [184, 152, 255], hex: '#b898ff' },
+  { label: '暖白', rgb: [255, 224, 178], hex: '#f2dab5' },
+  { label: '琥珀', rgb: [255, 168, 92], hex: '#e5a769' },
+  { label: '珊瑚粉', rgb: [255, 146, 168], hex: '#e096a4' },
+  { label: '冰蓝', rgb: [122, 206, 255], hex: '#8fc0e6' },
+  { label: '薰衣草紫', rgb: [184, 152, 255], hex: '#b39ce0' },
 ];
 
 const PLAYLIST_PALETTES: ReadonlyArray<readonly [string, string]> = [
@@ -146,8 +151,28 @@ export function renderPowerGlyph(): TemplateResult {
 }
 
 /**
- * Renders a range control backed by Home Assistant's native `<ha-control-slider>` when running
- * inside HA, falling back to an accessible native `<input type="range">` in standalone pages.
+ * Minimalist geometric 4-corner frame glyph echoing the 3D corner-bracket wireframe motif
+ * (one-shot focus glide button in the Inspector header).
+ */
+export function renderFocusZoomGlyph(): TemplateResult {
+  return html`
+    <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  `;
+}
+
+/**
+ * Renders a range control backed by Home Assistant's native `<ha-control-slider>` for primary bars
+ * when running inside HA, and a sleek native `<input type="range">` for slim spectrum controls
+ * (color temperature) and standalone pages.
  */
 export function renderSliderField(opts: SliderFieldOptions): TemplateResult {
   const {
@@ -162,17 +187,33 @@ export function renderSliderField(opts: SliderFieldOptions): TemplateResult {
     unit = '',
     variant = 'default',
     compact = false,
+    hideLabel = false,
+    dimmed = false,
     onChange,
   } = opts;
   const clamped = Math.max(min, Math.min(max, value));
-  const useHaSlider = hasHaCustomElement('ha-control-slider');
+  // Use slim native range input for the secondary color-temperature bar so its visual weight stays
+  // clearly subordinate to the bold primary brightness bar (CRAP Contrast).
+  const useHaSlider = variant !== 'kelvin' && hasHaCustomElement('ha-control-slider');
+
+  const classes = [
+    'slider-field',
+    compact ? 'slider-compact' : '',
+    hideLabel ? 'slider-bare' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return html`
-    <label class=${compact ? 'slider-field slider-compact' : 'slider-field'}>
-      <span class="slider-label-row">
-        <span>${label}</span>
-        <span class="slider-value">${valueText}</span>
-      </span>
+    <label class=${classes} data-dimmed=${dimmed ? 'true' : 'false'}>
+      ${hideLabel
+        ? nothing
+        : html`
+            <span class="slider-label-row">
+              <span>${label}</span>
+              <span class="slider-value">${valueText}</span>
+            </span>
+          `}
       ${useHaSlider
         ? html`
             <ha-control-slider
@@ -183,7 +224,7 @@ export function renderSliderField(opts: SliderFieldOptions): TemplateResult {
               .max=${max}
               .step=${step}
               .unit=${unit}
-              .mode=${variant === 'kelvin' ? 'cursor' : 'start'}
+              .mode=${'start'}
               ?show-handle=${true}
               tooltip-mode="never"
               aria-label=${ariaLabel}
@@ -205,6 +246,7 @@ export function renderSliderField(opts: SliderFieldOptions): TemplateResult {
               type="range"
               class="hakoniwa-slider"
               data-variant=${variant}
+              data-prominence=${hideLabel ? 'hero' : 'secondary'}
               min=${String(min)}
               max=${String(max)}
               step=${String(step)}
@@ -226,24 +268,43 @@ export function renderSliderField(opts: SliderFieldOptions): TemplateResult {
   `;
 }
 
-function renderPowerButton(
-  binding: DeviceBindingConfig,
-  on: boolean,
-  tone: 'warm' | 'cool' | 'active',
-  onClick: () => void,
-): TemplateResult {
+function renderHeroToggleRow(opts: {
+  binding: DeviceBindingConfig;
+  readout: string;
+  subText?: string | null;
+  on: boolean;
+  tone: 'warm' | 'cool' | 'active';
+  pendingIntent?: 'turn_on' | 'turn_off' | 'update';
+  onToggle: () => void;
+}): TemplateResult {
+  const { binding, readout, subText, on, tone, pendingIntent, onToggle } = opts;
+  const displayReadout = pendingIntent ? formatPendingStatusLabel(pendingIntent) : readout;
   return html`
-    <button
-      type="button"
-      class="insp-power-btn"
-      data-tone=${on ? tone : 'idle'}
-      aria-pressed=${on ? 'true' : 'false'}
-      aria-label=${`电源，${binding.name}`}
-      @click=${onClick}
-    >
-      ${renderPowerGlyph()}
-      <span>电源</span>
-    </button>
+    <div class="hero-row">
+      <div class="hero-status">
+        <span
+          class="hero-readout"
+          data-muted=${!on && !pendingIntent ? 'true' : 'false'}
+          data-pending=${pendingIntent ? 'true' : 'false'}
+        >
+          ${displayReadout}
+        </span>
+        ${subText ? html`<span class="hero-sub">${subText}</span>` : nothing}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        class="insp-switch"
+        data-tone=${tone}
+        aria-checked=${on ? 'true' : 'false'}
+        aria-label=${`电源，${binding.name}`}
+        @click=${onToggle}
+      >
+        <span class="insp-switch-track" aria-hidden="true">
+          <span class="insp-switch-thumb"></span>
+        </span>
+      </button>
+    </div>
   `;
 }
 
@@ -297,80 +358,174 @@ function renderRgbSwatches(
   `;
 }
 
+export interface SliderServiceCommand {
+  domain: string;
+  service: string;
+  payload: Record<string, unknown>;
+  optimisticPatch: { state?: string; attributes?: Record<string, unknown> };
+  controlGroup?: string;
+}
+
+/**
+ * Resolves a light brightness slider change (0–100%).
+ * Moving to 0% explicitly turns an active light off (and is a no-op if already off) instead of
+ * clamping to 1% and unexpectedly illuminating the fixture.
+ */
+export function resolveLightBrightnessSliderCommand(
+  entityId: string,
+  currentOn: boolean,
+  pct: number,
+): SliderServiceCommand | null {
+  const targetPct = Math.max(0, Math.min(100, Math.round(pct)));
+  if (targetPct === 0) {
+    if (!currentOn) return null;
+    return {
+      domain: 'light',
+      service: 'turn_off',
+      payload: { entity_id: entityId },
+      optimisticPatch: { state: 'off' },
+      controlGroup: 'brightness',
+    };
+  }
+  return {
+    domain: 'light',
+    service: 'turn_on',
+    payload: { entity_id: entityId, brightness_pct: targetPct },
+    optimisticPatch: { state: 'on', attributes: { brightness: Math.round((targetPct / 100) * 255) } },
+    controlGroup: 'brightness',
+  };
+}
+
+/**
+ * Resolves a fan speed slider change (0–100%).
+ * Preserves 0% so Home Assistant stops the fan with a matching off-state optimistic patch, and
+ * avoids turning on an already-off fan when interacting with the 0% endpoint.
+ */
+export function resolveFanPercentageSliderCommand(
+  entityId: string,
+  currentOn: boolean,
+  pct: number,
+): SliderServiceCommand | null {
+  const targetPct = Math.max(0, Math.min(100, Math.round(pct)));
+  if (targetPct === 0) {
+    if (!currentOn) return null;
+    return {
+      domain: 'fan',
+      service: 'set_percentage',
+      payload: { entity_id: entityId, percentage: 0 },
+      optimisticPatch: { state: 'off' },
+    };
+  }
+  return {
+    domain: 'fan',
+    service: 'set_percentage',
+    payload: { entity_id: entityId, percentage: targetPct },
+    optimisticPatch: { state: 'on', attributes: { percentage: targetPct } },
+  };
+}
+
 function renderLightControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'light' }>,
+  pendingIntent: 'turn_on' | 'turn_off' | 'update' | undefined,
   cb: InspectorCallbacks,
 ): TemplateResult {
   const brightness = state.on ? (state.brightnessPercent ?? 100) : 0;
   const kelvin = state.colorTempKelvin ?? Math.round((state.minColorTempKelvin + state.maxColorTempKelvin) / 2);
+  const heroReadout = state.on ? (state.supportsBrightness ? `${brightness}%` : '已开启') : '已关';
+  const kelvinText = state.on
+    ? `${kelvin} K`
+    : state.colorTempKelvin !== null
+      ? `上次 ${state.colorTempKelvin} K`
+      : '—';
 
   return html`
     <div class="inspector-controls">
-      <div class="inspector-row">
-        ${renderPowerButton(binding, state.on, 'warm', () => cb.onTogglePower(binding))}
+      <div class="insp-group insp-hero">
+        ${renderHeroToggleRow({
+          binding,
+          readout: heroReadout,
+          on: state.on,
+          tone: 'warm',
+          pendingIntent,
+          onToggle: () => cb.onTogglePower(binding),
+        })}
         ${state.supportsBrightness
           ? renderSliderField({
               label: '亮度',
               valueText: state.on ? `${brightness}%` : '已关',
               ariaLabel: `${binding.name}亮度`,
               ariaValueText: `${brightness}%`,
-              value: Math.max(1, brightness),
-              min: 1,
+              value: brightness,
+              min: 0,
               max: 100,
               step: 1,
               unit: '%',
               variant: 'brightness',
-              onChange: (pct, commit) =>
+              hideLabel: true,
+              dimmed: !state.on,
+              onChange: (pct, commit) => {
+                const cmd = resolveLightBrightnessSliderCommand(binding.entity, state.on, pct);
+                if (!cmd) return;
                 cb.onSliderInput(
                   binding.entity,
-                  'light',
-                  'turn_on',
-                  { entity_id: binding.entity, brightness_pct: Math.round(pct) },
-                  { state: 'on', attributes: { brightness: Math.round((pct / 100) * 255) } },
+                  cmd.domain,
+                  cmd.service,
+                  cmd.payload,
+                  cmd.optimisticPatch,
                   commit,
-                ),
+                  cmd.controlGroup,
+                );
+              },
             })
           : nothing}
       </div>
 
-      ${state.supportsColorTemp
-        ? renderSliderField({
-            label: '色温',
-            valueText: state.on ? `${kelvin} K` : '关',
-            ariaLabel: `${binding.name}色温`,
-            ariaValueText: state.on ? `${kelvin} 开尔文` : '已关',
-            value: kelvin,
-            min: state.minColorTempKelvin,
-            max: state.maxColorTempKelvin,
-            step: 50,
-            unit: ' K',
-            variant: 'kelvin',
-            onChange: (nextK, commit) => {
-              const rounded = Math.round(nextK);
-              cb.onSliderInput(
-                binding.entity,
-                'light',
-                'turn_on',
-                { entity_id: binding.entity, color_temp_kelvin: rounded },
-                { state: 'on', attributes: { color_temp_kelvin: rounded, rgb_color: null } },
-                commit,
-              );
-            },
-          })
-        : nothing}
+      ${state.supportsColorTemp || state.supportsRgb
+        ? html`
+            <div class="insp-group insp-secondary">
+              ${state.supportsColorTemp
+                ? renderSliderField({
+                    label: '色温',
+                    valueText: kelvinText,
+                    ariaLabel: `${binding.name}色温`,
+                    ariaValueText: state.on ? `${kelvin} 开尔文` : '已关',
+                    value: kelvin,
+                    min: state.minColorTempKelvin,
+                    max: state.maxColorTempKelvin,
+                    step: 50,
+                    unit: ' K',
+                    variant: 'kelvin',
+                    compact: true,
+                    dimmed: !state.on,
+                    onChange: (nextK, commit) => {
+                      const rounded = Math.round(nextK);
+                      cb.onSliderInput(
+                        binding.entity,
+                        'light',
+                        'turn_on',
+                        { entity_id: binding.entity, color_temp_kelvin: rounded },
+                        { state: 'on', attributes: { color_temp_kelvin: rounded, rgb_color: null } },
+                        commit,
+                      );
+                    },
+                  })
+                : nothing}
 
-      ${state.supportsRgb
-        ? renderRgbSwatches('氛围色预设', state.rgbColor, (swatch) =>
-            cb.onInvokeService(
-              binding.entity,
-              'light',
-              'turn_on',
-              { entity_id: binding.entity, rgb_color: [...swatch.rgb] },
-              `${binding.name} · ${swatch.label}`,
-              { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
-            ),
-          )
+              ${state.supportsRgb
+                ? renderRgbSwatches('氛围色预设', state.rgbColor, (swatch) =>
+                    cb.onInvokeService(
+                      binding.entity,
+                      'light',
+                      'turn_on',
+                      { entity_id: binding.entity, rgb_color: [...swatch.rgb] },
+                      `${binding.name} · ${swatch.label}`,
+                      { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
+                    ),
+                  )
+                : nothing}
+            </div>
+          `
         : nothing}
     </div>
   `;
@@ -379,12 +534,17 @@ function renderLightControls(
 function renderClimateControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'climate' }>,
+  pendingIntent: 'turn_on' | 'turn_off' | 'update' | undefined,
   cb: InspectorCallbacks,
 ): TemplateResult {
   const targetVal = state.targetTemperature?.value ?? 25;
   const tempUnit = state.targetTemperature?.unit ?? state.currentTemperature?.unit ?? '°C';
   const step = Math.max(0.5, state.tempStep || 1);
   const modes = state.hvacModes.filter((m) => m !== 'off');
+  const currentTempText = state.currentTemperature
+    ? `室温 ${state.currentTemperature.value} ${state.currentTemperature.unit}`
+    : null;
+  const modeStatusText = state.on ? formatHvacModeLabel(state.hvacAction) : '已关';
 
   const adjustTemp = (delta: number) => {
     const next = Math.max(state.minTemp, Math.min(state.maxTemp, Math.round((targetVal + delta) * 10) / 10));
@@ -400,11 +560,22 @@ function renderClimateControls(
 
   return html`
     <div class="inspector-controls">
-      <div class="inspector-row">
-        ${renderPowerButton(binding, state.on, state.hvacAction === 'heating' ? 'warm' : 'cool', () =>
-          cb.onTogglePower(binding),
-        )}
-        <div class="temp-stepper" role="group" aria-label="目标温度">
+      <div class="insp-group insp-hero">
+        ${renderHeroToggleRow({
+          binding,
+          readout: modeStatusText,
+          subText: state.on && state.fanMode ? `风速 ${formatFanModeLabel(state.fanMode)}` : null,
+          on: state.on,
+          tone: state.hvacAction === 'heating' ? 'warm' : 'cool',
+          pendingIntent,
+          onToggle: () => cb.onTogglePower(binding),
+        })}
+        <div
+          class="climate-stepper-hero"
+          data-muted=${state.on ? 'false' : 'true'}
+          role="group"
+          aria-label="目标温度"
+        >
           <button
             type="button"
             class="stepper-btn"
@@ -414,7 +585,10 @@ function renderClimateControls(
           >
             ${renderControlIcon('mdi:minus', '−')}
           </button>
-          <span class="stepper-value">${targetVal} ${tempUnit}</span>
+          <div class="climate-stepper-center">
+            <span class="climate-target-value">${targetVal} ${tempUnit}</span>
+            ${currentTempText ? html`<span class="climate-current-sub">${currentTempText}</span>` : nothing}
+          </div>
           <button
             type="button"
             class="stepper-btn"
@@ -427,40 +601,58 @@ function renderClimateControls(
         </div>
       </div>
 
-      ${renderPillRail(
-        '运行模式',
-        modes.map((mode) => ({
-          label: formatHvacModeLabel(mode),
-          active: state.on && state.hvacMode === mode,
-          onClick: () =>
-            cb.onInvokeService(
-              binding.entity,
-              'climate',
-              'set_hvac_mode',
-              { entity_id: binding.entity, hvac_mode: mode },
-              `${binding.name} · ${formatHvacModeLabel(mode)}`,
-              { state: mode },
-            ),
-        })),
-      )}
+      ${modes.length > 0 || state.fanModes.length > 0
+        ? html`
+            <div class="insp-group insp-secondary">
+              ${renderPillRail(
+                '运行模式',
+                modes.map((mode) => ({
+                  label: formatHvacModeLabel(mode),
+                  active: state.on && state.hvacMode === mode,
+                  onClick: () =>
+                    cb.onInvokeService(
+                      binding.entity,
+                      'climate',
+                      'set_hvac_mode',
+                      { entity_id: binding.entity, hvac_mode: mode },
+                      `${binding.name} · ${formatHvacModeLabel(mode)}`,
+                      { state: mode },
+                    ),
+                })),
+              )}
 
-      ${renderPillRail(
-        '风速档位',
-        state.fanModes.map((fanMode) => ({
-          label: fanMode,
-          active: state.fanMode === fanMode,
-          onClick: () =>
-            cb.onInvokeService(
-              binding.entity,
-              'climate',
-              'set_fan_mode',
-              { entity_id: binding.entity, fan_mode: fanMode },
-              `${binding.name} · 风速 ${fanMode}`,
-              { attributes: { fan_mode: fanMode } },
-            ),
-        })),
-        '风速',
-      )}
+              ${renderPillRail(
+                '风速档位',
+                state.fanModes.map((fanMode) => ({
+                  label: formatFanModeLabel(fanMode),
+                  active: state.fanMode === fanMode,
+                  onClick: () =>
+                    cb.onInvokeService(
+                      binding.entity,
+                      'climate',
+                      'set_fan_mode',
+                      { entity_id: binding.entity, fan_mode: fanMode },
+                      `${binding.name} · 风速 ${formatFanModeLabel(fanMode)}`,
+                      { attributes: { fan_mode: fanMode } },
+                    ),
+                })),
+                '风速',
+              )}
+            </div>
+          `
+        : nothing}
+    </div>
+  `;
+}
+
+function renderTelemetryChips(state: BindingState): TemplateResult | typeof nothing {
+  const chips = state.telemetry
+    .map((reading) => formatTelemetryReadingText(reading, true))
+    .filter((text): text is string => Boolean(text));
+  if (chips.length === 0) return nothing;
+  return html`
+    <div class="insp-telemetry-row" aria-label="环境读数">
+      ${chips.map((text) => html`<span class="telemetry-chip">${text}</span>`)}
     </div>
   `;
 }
@@ -468,11 +660,12 @@ function renderClimateControls(
 function renderFanControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'fan' }>,
+  pendingIntent: 'turn_on' | 'turn_off' | 'update' | undefined,
   cb: InspectorCallbacks,
 ): TemplateResult {
   const pct = state.on ? (state.percentage ?? 50) : 0;
   const modeOptions: PillOption[] = state.presetModes.map((preset) => ({
-    label: preset,
+    label: formatFanModeLabel(preset),
     active: state.presetMode === preset,
     onClick: () =>
       cb.onInvokeService(
@@ -480,7 +673,7 @@ function renderFanControls(
         'fan',
         'set_preset_mode',
         { entity_id: binding.entity, preset_mode: preset },
-        `${binding.name} · ${preset}`,
+        `${binding.name} · ${formatFanModeLabel(preset)}`,
         { state: 'on', attributes: { preset_mode: preset } },
       ),
   }));
@@ -504,30 +697,46 @@ function renderFanControls(
 
   return html`
     <div class="inspector-controls">
-      <div class="inspector-row">
-        ${renderPowerButton(binding, state.on, 'active', () => cb.onTogglePower(binding))}
+      <div class="insp-group insp-hero">
+        ${renderHeroToggleRow({
+          binding,
+          readout: state.on ? `${pct}%` : '已关',
+          on: state.on,
+          tone: 'active',
+          pendingIntent,
+          onToggle: () => cb.onTogglePower(binding),
+        })}
+        ${renderTelemetryChips(state)}
         ${renderSliderField({
           label: '风速',
           valueText: state.on ? `${pct}%` : '已关',
           ariaLabel: `${binding.name}风速`,
           ariaValueText: `${pct}%`,
-          value: Math.max(1, pct),
-          min: 1,
+          value: pct,
+          min: 0,
           max: 100,
           step: 1,
           unit: '%',
-          onChange: (nextPct, commit) =>
+          hideLabel: true,
+          dimmed: !state.on,
+          onChange: (nextPct, commit) => {
+            const cmd = resolveFanPercentageSliderCommand(binding.entity, state.on, nextPct);
+            if (!cmd) return;
             cb.onSliderInput(
               binding.entity,
-              'fan',
-              'set_percentage',
-              { entity_id: binding.entity, percentage: Math.round(nextPct) },
-              { state: 'on', attributes: { percentage: Math.round(nextPct) } },
+              cmd.domain,
+              cmd.service,
+              cmd.payload,
+              cmd.optimisticPatch,
               commit,
-            ),
+              cmd.controlGroup,
+            );
+          },
         })}
       </div>
-      ${renderPillRail('送风模式', modeOptions)}
+      ${modeOptions.length > 0
+        ? html`<div class="insp-group insp-secondary">${renderPillRail('送风模式', modeOptions)}</div>`
+        : nothing}
     </div>
   `;
 }
@@ -535,17 +744,34 @@ function renderFanControls(
 function renderHumidifierControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'humidifier' }>,
+  pendingIntent: 'turn_on' | 'turn_off' | 'update' | undefined,
   cb: InspectorCallbacks,
 ): TemplateResult {
   const targetH = state.targetHumidity ?? Math.round((state.minHumidity + state.maxHumidity) / 2);
+  const subParts: string[] = [];
+  if (state.currentHumidity !== null) {
+    subParts.push(`当前 ${state.currentHumidity}%`);
+  }
+  if (!state.on) {
+    subParts.push(`目标 ${targetH}%`);
+  }
 
   return html`
     <div class="inspector-controls">
-      <div class="inspector-row">
-        ${renderPowerButton(binding, state.on, 'cool', () => cb.onTogglePower(binding))}
+      <div class="insp-group insp-hero">
+        ${renderHeroToggleRow({
+          binding,
+          readout: state.on ? `${targetH}%` : '已关',
+          subText: subParts.length > 0 ? subParts.join(' · ') : null,
+          on: state.on,
+          tone: 'cool',
+          pendingIntent,
+          onToggle: () => cb.onTogglePower(binding),
+        })}
+        ${renderTelemetryChips(state)}
         ${renderSliderField({
           label: '目标湿度',
-          valueText: `${targetH}%${state.currentHumidity !== null ? ` · 当前 ${state.currentHumidity}%` : ''}`,
+          valueText: `${targetH}%`,
           ariaLabel: `${binding.name}目标湿度`,
           ariaValueText: `目标湿度 ${targetH}%`,
           value: targetH,
@@ -553,6 +779,8 @@ function renderHumidifierControls(
           max: state.maxHumidity,
           step: 1,
           unit: '%',
+          hideLabel: true,
+          dimmed: !state.on,
           onChange: (nextH, commit) =>
             cb.onSliderInput(
               binding.entity,
@@ -564,22 +792,28 @@ function renderHumidifierControls(
             ),
         })}
       </div>
-      ${renderPillRail(
-        '运行模式',
-        state.availableModes.map((mode) => ({
-          label: formatHumidifierModeLabel(mode),
-          active: state.mode === mode,
-          onClick: () =>
-            cb.onInvokeService(
-              binding.entity,
-              'humidifier',
-              'set_mode',
-              { entity_id: binding.entity, mode },
-              `${binding.name} · ${formatHumidifierModeLabel(mode)}`,
-              { state: 'on', attributes: { mode } },
-            ),
-        })),
-      )}
+      ${state.availableModes.length > 0
+        ? html`
+            <div class="insp-group insp-secondary">
+              ${renderPillRail(
+                '运行模式',
+                state.availableModes.map((mode) => ({
+                  label: formatHumidifierModeLabel(mode),
+                  active: state.on && state.mode === mode,
+                  onClick: () =>
+                    cb.onInvokeService(
+                      binding.entity,
+                      'humidifier',
+                      'set_mode',
+                      { entity_id: binding.entity, mode },
+                      `${binding.name} · ${formatHumidifierModeLabel(mode)}`,
+                      { state: 'on', attributes: { mode } },
+                    ),
+                })),
+              )}
+            </div>
+          `
+        : nothing}
     </div>
   `;
 }
@@ -588,6 +822,8 @@ function renderSwitchControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'switch' }>,
   states: EntityStateMap,
+  pendingIntent: 'turn_on' | 'turn_off' | 'update' | undefined,
+  detailText: string | null | undefined,
   cb: InspectorCallbacks,
 ): TemplateResult {
   const companionEntityId = binding.companion_light;
@@ -598,42 +834,61 @@ function renderSwitchControls(
       )
     : null;
 
+  const powerReading = state.telemetry.find(
+    (r) => r.availability === 'available' && r.value !== null && /^(?:w|kw)$/i.test(r.unit ?? ''),
+  );
+  const powerText = powerReading ? formatTelemetryReadingText(powerReading, false) : null;
+  const heroReadout = state.on ? (powerText ?? '已开启') : '已关';
+  const heroSub = state.on ? (powerText ? '已开启' : detailText ?? null) : powerText ?? detailText ?? null;
+
   return html`
     <div class="inspector-controls">
-      <div class="inspector-row">
-        ${renderPowerButton(binding, state.on, 'active', () => cb.onTogglePower(binding))}
-        ${companionState?.kind === 'light' && companionEntityId
-          ? html`
-              <button
-                type="button"
-                class="insp-pill"
-                aria-pressed=${companionState.on ? 'true' : 'false'}
-                @click=${() =>
-                  cb.onInvokeService(
-                    companionEntityId,
-                    'light',
-                    companionState.on ? 'turn_off' : 'turn_on',
-                    { entity_id: companionEntityId },
-                    `${binding.name}氛围灯 · ${companionState.on ? '已关' : '已开'}`,
-                    { state: companionState.on ? 'off' : 'on' },
-                  )}
-              >
-                氛围灯 · ${companionState.on ? '开' : '关'}
-              </button>
-            `
-          : nothing}
+      <div class="insp-group insp-hero">
+        ${renderHeroToggleRow({
+          binding,
+          readout: heroReadout,
+          subText: heroSub,
+          on: state.on,
+          tone: 'active',
+          pendingIntent,
+          onToggle: () => cb.onTogglePower(binding),
+        })}
       </div>
-      ${companionState?.kind === 'light' && companionState.supportsRgb && companionEntityId
-        ? renderRgbSwatches('氛围灯色彩', companionState.rgbColor, (swatch) =>
-            cb.onInvokeService(
-              companionEntityId,
-              'light',
-              'turn_on',
-              { entity_id: companionEntityId, rgb_color: [...swatch.rgb] },
-              `${binding.name}氛围灯 · ${swatch.label}`,
-              { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
-            ),
-          )
+      ${companionState?.kind === 'light' && companionEntityId
+        ? html`
+            <div class="insp-group insp-secondary">
+              <div class="inspector-row">
+                <button
+                  type="button"
+                  class="insp-pill"
+                  aria-pressed=${companionState.on ? 'true' : 'false'}
+                  @click=${() =>
+                    cb.onInvokeService(
+                      companionEntityId,
+                      'light',
+                      companionState.on ? 'turn_off' : 'turn_on',
+                      { entity_id: companionEntityId },
+                      `${binding.name}氛围灯 · ${companionState.on ? '已关' : '已开'}`,
+                      { state: companionState.on ? 'off' : 'on' },
+                    )}
+                >
+                  氛围灯 · ${companionState.on ? '开' : '关'}
+                </button>
+              </div>
+              ${companionState.supportsRgb
+                ? renderRgbSwatches('氛围灯色彩', companionState.rgbColor, (swatch) =>
+                    cb.onInvokeService(
+                      companionEntityId,
+                      'light',
+                      'turn_on',
+                      { entity_id: companionEntityId, rgb_color: [...swatch.rgb] },
+                      `${binding.name}氛围灯 · ${swatch.label}`,
+                      { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
+                    ),
+                  )
+                : nothing}
+            </div>
+          `
         : nothing}
     </div>
   `;
@@ -644,65 +899,73 @@ function renderCoverControls(
   state: Extract<BindingState, { kind: 'cover' }>,
   cb: InspectorCallbacks,
 ): TemplateResult {
+  const formatted = formatBindingStatus(state);
   return html`
     <div class="inspector-controls">
-      ${renderPillRail('窗帘控制', [
-        {
-          label: '打开',
-          active: state.coverState === 'open' || state.coverState === 'opening',
-          onClick: () =>
-            cb.onInvokeService(
-              binding.entity,
-              'cover',
-              'open_cover',
-              { entity_id: binding.entity },
-              `${binding.name} · 正在打开`,
-              { state: 'opening' },
-            ),
-        },
-        {
-          label: '停止',
-          onClick: () =>
-            cb.onInvokeService(binding.entity, 'cover', 'stop_cover', { entity_id: binding.entity }, `${binding.name} · 已停止`),
-        },
-        {
-          label: '关闭',
-          active: state.coverState === 'closed' || state.coverState === 'closing',
-          onClick: () =>
-            cb.onInvokeService(
-              binding.entity,
-              'cover',
-              'close_cover',
-              { entity_id: binding.entity },
-              `${binding.name} · 正在关闭`,
-              { state: 'closing' },
-            ),
-        },
-      ])}
-      ${state.position !== null
-        ? renderSliderField({
-            label: '开合度',
-            valueText: `${state.position}%`,
-            ariaLabel: `${binding.name}开合度`,
-            ariaValueText: `开合度 ${state.position}%`,
-            value: state.position,
-            min: 0,
-            max: 100,
-            step: 1,
-            unit: '%',
-            onChange: (nextPos, commit) => {
-              const rounded = Math.round(nextPos);
-              cb.onSliderInput(
+      <div class="insp-group insp-hero">
+        <div class="hero-status">
+          <span class="hero-readout" data-muted=${!formatted.active ? 'true' : 'false'}>
+            ${formatted.label}
+          </span>
+        </div>
+        ${renderPillRail('窗帘控制', [
+          {
+            label: '打开',
+            active: state.coverState === 'open' || state.coverState === 'opening',
+            onClick: () =>
+              cb.onInvokeService(
                 binding.entity,
                 'cover',
-                'set_cover_position',
-                { entity_id: binding.entity, position: rounded },
-                { state: rounded > 0 ? 'open' : 'closed', attributes: { current_position: rounded } },
-                commit,
-              );
-            },
-          })
-        : nothing}
+                'open_cover',
+                { entity_id: binding.entity },
+                `${binding.name} · 正在打开`,
+                { state: 'opening' },
+              ),
+          },
+          {
+            label: '停止',
+            onClick: () =>
+              cb.onInvokeService(binding.entity, 'cover', 'stop_cover', { entity_id: binding.entity }, `${binding.name} · 已停止`),
+          },
+          {
+            label: '关闭',
+            active: state.coverState === 'closed' || state.coverState === 'closing',
+            onClick: () =>
+              cb.onInvokeService(
+                binding.entity,
+                'cover',
+                'close_cover',
+                { entity_id: binding.entity },
+                `${binding.name} · 正在关闭`,
+                { state: 'closing' },
+              ),
+          },
+        ])}
+        ${state.position !== null
+          ? renderSliderField({
+              label: '开合度',
+              valueText: `${state.position}%`,
+              ariaLabel: `${binding.name}开合度`,
+              ariaValueText: `开合度 ${state.position}%`,
+              value: state.position,
+              min: 0,
+              max: 100,
+              step: 1,
+              unit: '%',
+              onChange: (nextPos, commit) => {
+                const rounded = Math.round(nextPos);
+                cb.onSliderInput(
+                  binding.entity,
+                  'cover',
+                  'set_cover_position',
+                  { entity_id: binding.entity, position: rounded },
+                  { state: rounded > 0 ? 'open' : 'closed', attributes: { current_position: rounded } },
+                  commit,
+                );
+              },
+            })
+          : nothing}
+      </div>
     </div>
   `;
 }
@@ -712,18 +975,36 @@ function renderVacuumControls(
   state: Extract<BindingState, { kind: 'vacuum' }>,
   cb: InspectorCallbacks,
 ): TemplateResult {
+  const formatted = formatBindingStatus(state);
   const actions = binding.quick_actions ?? [
     { label: '开始清扫', service: 'vacuum.start', entity_id: binding.entity },
     { label: '返回基站', service: 'vacuum.return_to_base', entity_id: binding.entity },
   ];
   return html`
     <div class="inspector-controls">
-      ${renderPillRail(
-        '清扫快捷指令',
-        actions.map((qa) => ({ label: qa.label, onClick: () => cb.onRunQuickAction(binding, qa) })),
-        undefined,
-        state.batteryPercent !== null ? html`<span class="telemetry-chip">电量 ${state.batteryPercent}%</span>` : nothing,
-      )}
+      <div class="insp-group insp-hero">
+        <div class="hero-status">
+          <span class="hero-readout" data-muted=${!formatted.active ? 'true' : 'false'}>
+            ${formatted.label}
+          </span>
+          ${state.batteryPercent !== null
+            ? html`<span class="hero-sub">电量 ${state.batteryPercent}%</span>`
+            : nothing}
+        </div>
+        <div class="vacuum-actions" role="group" aria-label="清扫快捷指令">
+          ${actions.map(
+            (qa, idx) => html`
+              <button
+                type="button"
+                class=${idx === 0 ? 'insp-btn-primary' : 'insp-pill'}
+                @click=${() => cb.onRunQuickAction(binding, qa)}
+              >
+                ${qa.label}
+              </button>
+            `,
+          )}
+        </div>
+      </div>
     </div>
   `;
 }
@@ -871,42 +1152,51 @@ function renderMediaControls(
     `;
   }
 
+  const formattedMedia = formatBindingStatus(state);
   return html`
     <div class="inspector-controls">
-      <div class="inspector-row">
-        ${renderPowerButton(binding, state.on, 'active', () =>
-          cb.onInvokeService(
-            binding.entity,
-            'media_player',
-            state.on ? 'turn_off' : 'turn_on',
-            { entity_id: binding.entity },
-            `${binding.name} · ${state.on ? '已休眠' : '已唤醒'}`,
-            { state: state.on ? 'standby' : 'idle' },
-          ),
-        )}
-        <button
-          type="button"
-          class="insp-pill"
-          @click=${() =>
+      <div class="insp-group insp-hero">
+        ${renderHeroToggleRow({
+          binding,
+          readout: formattedMedia.label,
+          subText: state.mediaTitle ?? state.source ?? null,
+          on: state.on,
+          tone: 'active',
+          onToggle: () =>
             cb.onInvokeService(
               binding.entity,
               'media_player',
-              'media_play_pause',
+              state.on ? 'turn_off' : 'turn_on',
               { entity_id: binding.entity },
-              `${binding.name} · ${isPlaying ? '暂停' : '播放'}`,
-              { state: isPlaying ? 'paused' : 'playing' },
-            )}
-        >
-          ${isPlaying ? '暂停' : '播放 / 暂停'}
-        </button>
-        ${state.source ? html`<span class="telemetry-chip">${state.source}</span>` : nothing}
+              `${binding.name} · ${state.on ? '已休眠' : '已唤醒'}`,
+              { state: state.on ? 'standby' : 'idle' },
+            ),
+        })}
       </div>
-      ${renderPillRail(
-        '切换应用',
-        state.sourceList.slice(0, 12).map((src) => ({
-          label: src,
-          active: state.source === src,
-          onClick: () =>
+      <div class="insp-group insp-secondary">
+        <div class="inspector-row">
+          <button
+            type="button"
+            class="insp-pill"
+            @click=${() =>
+              cb.onInvokeService(
+                binding.entity,
+                'media_player',
+                'media_play_pause',
+                { entity_id: binding.entity },
+                `${binding.name} · ${isPlaying ? '暂停' : '播放'}`,
+                { state: isPlaying ? 'paused' : 'playing' },
+              )}
+          >
+            ${isPlaying ? '暂停' : '播放 / 暂停'}
+          </button>
+        </div>
+        ${renderPillRail(
+          '切换应用',
+          state.sourceList.slice(0, 12).map((src) => ({
+            label: src,
+            active: state.source === src,
+            onClick: () =>
             cb.onInvokeService(
               binding.entity,
               'media_player',
@@ -929,7 +1219,6 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
   const {
     target,
     binding,
-    roomName,
     pendingIntent,
     states,
     readOnly,
@@ -959,19 +1248,19 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
   if (!readOnly && state.availability === 'available') {
     switch (state.kind) {
       case 'light':
-        controls = renderLightControls(binding, state, callbacks);
+        controls = renderLightControls(binding, state, pendingIntent, callbacks);
         break;
       case 'climate':
-        controls = renderClimateControls(binding, state, callbacks);
+        controls = renderClimateControls(binding, state, pendingIntent, callbacks);
         break;
       case 'fan':
-        controls = renderFanControls(binding, state, callbacks);
+        controls = renderFanControls(binding, state, pendingIntent, callbacks);
         break;
       case 'humidifier':
-        controls = renderHumidifierControls(binding, state, callbacks);
+        controls = renderHumidifierControls(binding, state, pendingIntent, callbacks);
         break;
       case 'switch':
-        controls = renderSwitchControls(binding, state, states, callbacks);
+        controls = renderSwitchControls(binding, state, states, pendingIntent, formatted.detail, callbacks);
         break;
       case 'vacuum':
         controls = renderVacuumControls(binding, state, callbacks);
@@ -986,18 +1275,30 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
       case 'binary_sensor':
       case 'generic':
         controls = html`
-          <div class="inspector-row">
-            <span class="telemetry-chip">${formatted.label}</span>
-            ${formatted.detail ? html`<span class="telemetry-chip">${formatted.detail}</span>` : nothing}
-            ${relativeChanged ? html`<span class="telemetry-chip">${relativeChanged}</span>` : nothing}
+          <div class="insp-group insp-hero">
+            <div class="hero-status">
+              <span class="hero-readout">${formatted.label}</span>
+              ${formatted.detail || relativeChanged
+                ? html`<span class="hero-sub">${[formatted.detail, relativeChanged].filter(Boolean).join(' · ')}</span>`
+                : nothing}
+            </div>
           </div>
         `;
         break;
       default:
         break;
     }
-  } else if (formatted.detail) {
-    controls = html`<div class="inspector-row"><span class="telemetry-chip">${formatted.detail}</span></div>`;
+  } else {
+    controls = html`
+      <div class="insp-group insp-hero">
+        <div class="hero-status">
+          <span class="hero-readout" data-muted=${!formatted.active ? 'true' : 'false'}>
+            ${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}
+          </span>
+          ${formatted.detail ? html`<span class="hero-sub">${formatted.detail}</span>` : nothing}
+        </div>
+      </div>
+    `;
   }
 
   const showSharedQuickActions =
@@ -1012,37 +1313,46 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
       data-open="true"
     >
       <div class="inspector-header">
-        <div class="inspector-title-row">
-          <span class="status-dot" data-tone=${formatted.tone} aria-hidden="true"></span>
-          ${roomName ? html`<span class="inspector-room-tag">${roomName}</span>` : nothing}
-          <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
-          <span class="inspector-state-pill" data-pending=${pendingIntent ? 'true' : 'false'}>
-            ${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}
-          </span>
-          ${!pendingIntent && formatted.detail && state.kind !== 'sensor' && state.kind !== 'binary_sensor'
-            ? html`<span class="inspector-detail-inline">${formatted.detail}</span>`
+        <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
+        <div class="inspector-header-actions">
+          ${callbacks.onFocus
+            ? html`
+                <button
+                  type="button"
+                  class="inspector-icon-btn"
+                  aria-label=${`拉近查看 ${binding.name}`}
+                  title="拉近查看"
+                  @click=${() => callbacks.onFocus?.(binding)}
+                >
+                  ${renderFocusZoomGlyph()}
+                </button>
+              `
             : nothing}
+          <button
+            type="button"
+            class="inspector-icon-btn"
+            aria-label="关闭控制条"
+            @click=${callbacks.onClose}
+          >
+            ${renderControlIcon('mdi:close', '×')}
+          </button>
         </div>
-        <button
-          type="button"
-          class="inspector-icon-btn"
-          aria-label="关闭控制条"
-          @click=${callbacks.onClose}
-        >
-          ${renderControlIcon('mdi:close', '×')}
-        </button>
       </div>
 
       <div class="inspector-body">
         ${controls}
         ${showSharedQuickActions && binding.quick_actions
-          ? renderPillRail(
-              '快捷指令',
-              binding.quick_actions.map((qa) => ({
-                label: qa.label,
-                onClick: () => callbacks.onRunQuickAction(binding, qa),
-              })),
-            )
+          ? html`
+              <div class="insp-group insp-secondary">
+                ${renderPillRail(
+                  '快捷指令',
+                  binding.quick_actions.map((qa) => ({
+                    label: qa.label,
+                    onClick: () => callbacks.onRunQuickAction(binding, qa),
+                  })),
+                )}
+              </div>
+            `
           : nothing}
         ${binding.note ? html`<p class="inspector-note">${binding.note}</p>` : nothing}
       </div>

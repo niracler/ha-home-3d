@@ -185,54 +185,19 @@ export function computeSafeAreaFocalOffset(
 }
 
 /**
- * Computes the minimum screen-plane `focalOffset` delta needed to nudge an already-framed point
- * out from under an opened overlay (desktop right Inspector Card or narrow mobile bottom sheet)
- * without re-zooming the camera.
+ * Computes the camera-controls target boundary enclosing the diorama footprint so panning or
+ * two-finger pinching never drifts the orbit pivot out into empty space (Google `<model-viewer>` /
+ * Apple Quick Look consumer baseline).
  */
-export function computeRevealOverlayOffsetDelta(
-  screenX: number,
-  screenY: number,
-  insets: SafeAreaInsets,
-  viewportWidth: number,
-  viewportHeight: number,
-  visibleWorldHeight: number,
-  marginPx = 28,
-): { x: number; y: number } | null {
-  const safe = normalizeSafeAreaInsets(insets, viewportWidth, viewportHeight);
-  const safeLeft = safe.left + marginPx;
-  const safeRight = viewportWidth - safe.right - marginPx;
-  const safeTop = safe.top + marginPx;
-  const safeBottom = viewportHeight - safe.bottom - marginPx;
-
-  let shiftLeftPx = 0;
-  if (safeRight > safeLeft + 24) {
-    if (screenX > safeRight) {
-      const targetX = safeLeft + (safeRight - safeLeft) * 0.58;
-      shiftLeftPx = screenX - targetX;
-    } else if (screenX < safeLeft) {
-      const targetX = safeLeft + (safeRight - safeLeft) * 0.42;
-      shiftLeftPx = screenX - targetX;
-    }
+export function computeCameraTargetBoundary(dioramaBox: THREE.Box3, padXZ = 0.2): THREE.Box3 {
+  if (dioramaBox.isEmpty()) {
+    return new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 2.4, 2));
   }
-
-  let shiftUpPx = 0;
-  if (safeBottom > safeTop + 24) {
-    if (screenY > safeBottom) {
-      const targetY = safeTop + (safeBottom - safeTop) * 0.56;
-      shiftUpPx = screenY - targetY;
-    } else if (screenY < safeTop) {
-      const targetY = safeTop + (safeBottom - safeTop) * 0.44;
-      shiftUpPx = screenY - targetY;
-    }
-  }
-
-  if (Math.abs(shiftLeftPx) <= 4 && Math.abs(shiftUpPx) <= 4) {
-    return null;
-  }
-
-  const metersPerPx = visibleWorldHeight / Math.max(1, viewportHeight);
-  return {
-    x: shiftLeftPx * metersPerPx,
-    y: shiftUpPx * metersPerPx,
-  };
+  const pad = Math.max(0, padXZ);
+  const minY = Math.min(0, dioramaBox.min.y);
+  const maxY = Math.max(1.2, dioramaBox.max.y);
+  return new THREE.Box3(
+    new THREE.Vector3(dioramaBox.min.x - pad, minY, dioramaBox.min.z - pad),
+    new THREE.Vector3(dioramaBox.max.x + pad, maxY, dioramaBox.max.z + pad),
+  );
 }

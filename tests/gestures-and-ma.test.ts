@@ -8,96 +8,14 @@ import {
 } from '../src/scene/engine.ts';
 import { InteractionEffectManager } from '../src/scene/interactions.ts';
 import {
-  DOUBLE_TAP_MAX_DISTANCE_PX,
-  DOUBLE_TAP_MAX_INTERVAL_MS,
-  SINGLE_TAP_DISAMBIGUATION_MS,
   declutterMarkerPositions,
-  isDoubleTapMatch,
   resolveClosestMarkerHit,
-  shouldDelaySingleTapForDisambiguation,
 } from '../src/scene/gestures.ts';
 import {
   buildMusicAssistantPlayPayload,
   isRenderableArtworkUrl,
   parseMusicAssistantLibraryResponse,
 } from '../src/ui/music-assistant.ts';
-import { parseDioramaConfig } from '../src/schema/diorama.ts';
-
-test('shouldDelaySingleTapForDisambiguation delays only direct-power IoT taps in writable mode', () => {
-  const diorama = parseDioramaConfig({
-    model: '/sample/studio.glb',
-    bindings: [
-      { id: 'lamp', object: 'Lamp', entity: 'light.lamp', name: '灯' },
-      { id: 'pc', object: 'PC', entity: 'switch.pc', name: '主机', tap_action: 'animate' },
-      { id: 'door', object: 'Door', entity: 'binary_sensor.door', name: '门' },
-      { id: 'temp', object: 'Temp', entity: 'sensor.temp', name: '温度' },
-      {
-        id: 'door_action',
-        object: 'Door2',
-        entity: 'binary_sensor.door2',
-        name: '智能门锁',
-        tap_action: 'call-service',
-        service: 'script.unlock_entry',
-      },
-    ],
-  });
-
-  const [lamp, pc, door, temp, doorAction] = diorama.bindings;
-  assert.equal(shouldDelaySingleTapForDisambiguation(lamp!, false), true);
-  assert.equal(shouldDelaySingleTapForDisambiguation(lamp!, true), false);
-  assert.equal(shouldDelaySingleTapForDisambiguation(pc!, false), false);
-  assert.equal(shouldDelaySingleTapForDisambiguation(door!, false), false);
-  assert.equal(shouldDelaySingleTapForDisambiguation(temp!, false), false);
-  assert.equal(shouldDelaySingleTapForDisambiguation(doorAction!, false), true);
-  assert.equal(shouldDelaySingleTapForDisambiguation(doorAction!, true), false);
-  assert.equal(shouldDelaySingleTapForDisambiguation(null, false), false);
-});
-
-test('isDoubleTapMatch validates target identity, interval, and pointer proximity', () => {
-  // Single-tap dispatch must never fire inside the accepted double-tap window.
-  assert.ok(SINGLE_TAP_DISAMBIGUATION_MS >= DOUBLE_TAP_MAX_INTERVAL_MS);
-  assert.equal(DOUBLE_TAP_MAX_INTERVAL_MS, 260);
-  assert.equal(DOUBLE_TAP_MAX_DISTANCE_PX, 8);
-  const first = { x: 120, y: 200, timeMs: 1000, targetId: 'lamp' };
-  assert.equal(
-    isDoubleTapMatch(first, {
-      x: 124,
-      y: 205,
-      timeMs: 1000 + DOUBLE_TAP_MAX_INTERVAL_MS - 10,
-      targetId: 'lamp',
-    }),
-    true,
-  );
-  assert.equal(
-    isDoubleTapMatch(first, {
-      x: 120,
-      y: 200,
-      timeMs: 1000 + DOUBLE_TAP_MAX_INTERVAL_MS + 5,
-      targetId: 'lamp',
-    }),
-    false,
-  );
-  assert.equal(
-    isDoubleTapMatch(first, {
-      x: 120 + DOUBLE_TAP_MAX_DISTANCE_PX + 1,
-      y: 200,
-      timeMs: 1120,
-      targetId: 'lamp',
-    }),
-    false,
-  );
-  assert.equal(
-    isDoubleTapMatch(first, { x: 120, y: 200, timeMs: 1120, targetId: 'other' }),
-    false,
-  );
-  assert.equal(
-    isDoubleTapMatch(
-      { x: 40, y: 40, timeMs: 1000, targetId: null },
-      { x: 42, y: 41, timeMs: 1240, targetId: null },
-    ),
-    true,
-  );
-});
 
 test('declutterMarkerPositions separates crowded mobile markers and resolveClosestMarkerHit picks nearest center', () => {
   const crowded = [

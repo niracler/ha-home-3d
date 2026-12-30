@@ -28,18 +28,15 @@ import {
 } from './cutaway-math.ts';
 import {
   POINTER_DRAG_THRESHOLD_PX,
-  TapDisambiguator,
   beginPointerGesture,
   cancelPointerGesture,
   consumePointerGestureLongPress,
   declutterMarkerPositions,
   finishPointerGesture,
   resolveClosestMarkerHit,
-  shouldDelaySingleTapForDisambiguation,
   updatePointerGestureMove,
   type PointerGestureState,
   type ScreenMarkerPoint,
-  type TapRecord,
 } from './gestures.ts';
 import {
   InteractionEffectManager,
@@ -59,8 +56,8 @@ import {
 } from './effects.ts';
 import {
   DEFAULT_SAFE_AREA_INSETS,
+  computeCameraTargetBoundary,
   computeOrbitCameraBasis,
-  computeRevealOverlayOffsetDelta,
   computeSafeAreaFitParams,
   computeSafeAreaFocalOffset,
   projectBoxOntoCameraBasis,
@@ -104,7 +101,6 @@ export interface SceneEngineCallbacks {
   onHoverTarget?: (target: InteractiveTargetRef | null) => void;
   onEmptyCanvasTap?: () => void;
   onCameraDragStart?: () => void;
-  onFocusTarget?: (target: InteractiveTargetRef | null) => void;
   onLightingChange?: (plan: SunLightingPlan) => void;
   onViewModeChange?: (mode: ViewportMode) => void;
   onRoomChange?: (roomId: string | null) => void;
@@ -135,6 +131,7 @@ export interface SceneEngineOptions {
 interface CutawayWallRig {
   descriptor: CutawayWallDescriptor;
   root: THREE.Object3D;
+  box: THREE.Box3;
   clipPlane: THREE.Plane;
   capPlaneMesh: THREE.Mesh;
   stencilMeshes: THREE.Mesh[];
@@ -220,12 +217,6 @@ interface ExhibitNodeRig {
   emissiveMaterials: Set<THREE.Material>;
 }
 
-const COMPACT_LIGHT_MAX_EXTENT_M = 0.75;
-const EXHIBIT_OVERRIDE_RADIUS_FINE_PX = 22;
-const EXHIBIT_OVERRIDE_RADIUS_TOUCH_PX = 34;
-const COMPACT_LIGHT_OVERRIDE_RADIUS_FINE_PX = 18;
-const COMPACT_LIGHT_OVERRIDE_RADIUS_TOUCH_PX = 26;
-
 const MAX_DPR = 2;
 const TOUCH_INTERACTION_DPR = 1.15;
 const DPR_RESTORE_DELAY_MS = 180;
@@ -235,20 +226,20 @@ const NON_SHADOW_MESH_RE = /(?:floor|plinth|rug|mat|ao|poster|scroll|led|screen|
 const CONTACT_AO_MESH_RE = /^contact[_-]?ao(?:_|$)/i;
 const SPRITE_NODE_RE = /^sprite(?:[:_]|sp_|$)/i;
 const SECTION_CAP_COLOR = 0x26221f;
-const HOVER_EMISSIVE = new THREE.Color(0x88a8c4);
-const PRESS_EMISSIVE = new THREE.Color(0xaed2ee);
+const PRESS_EMISSIVE = new THREE.Color(0x5b768f);
 const SCREEN_OFF_COLOR = new THREE.Color(0x1b1f25);
 const LONG_PRESS_MS = 420;
-const MAGNETIC_PICK_RADIUS_FINE_PX = 28;
-const MAGNETIC_PICK_RADIUS_TOUCH_PX = 36;
+const TOUCH_MARKER_FALLBACK_RADIUS_PX = 10;
+const EMPTY_SPACE_ASSIST_RADIUS_FINE_PX = 6;
+const EMPTY_SPACE_ASSIST_RADIUS_TOUCH_PX = 10;
 const OCCLUSION_EPSILON_M = 0.05;
 const DOOR_SMOOTH_TIME_SEC = 0.08;
 const DEFAULT_FOV_DEG = 24;
 const DEFAULT_AZIMUTH_DEG = 6;
-const DEFAULT_POLAR_DEG = 19;
-const DEFAULT_DISTANCE_SCALE = 4.15;
-const DEFAULT_ROOM_POLAR_DEG = 22;
-const DEFAULT_ROOM_DISTANCE_SCALE = 2.65;
+const DEFAULT_POLAR_DEG = 34;
+const DEFAULT_DISTANCE_SCALE = 0.94;
+const DEFAULT_ROOM_POLAR_DEG = 35;
+const DEFAULT_ROOM_DISTANCE_SCALE = 0.84;
 
 function isCutawayWallNode(obj: THREE.Object3D): boolean {
   if (obj.userData?.hakoniwa_cutaway === true) return true;
@@ -805,7 +796,6 @@ export class HakoniwaSceneEngine {
   private readonly tmpTarget = new THREE.Vector3();
   private readonly tmpAnchor = new THREE.Vector3();
   private readonly tmpCenter = new THREE.Vector3();
-  private readonly tmpProjectedAnchor = new THREE.Vector3();
   private readonly tmpProjectedCenter = new THREE.Vector3();
   private readonly tmpParentQuat = new THREE.Quaternion();
   private readonly tmpFrameBox = new THREE.Box3();
@@ -845,8 +835,6 @@ export class HakoniwaSceneEngine {
   private dioramaCenter = new THREE.Vector3(0, 0.75, 0);
   private modelFootprint = { width: 5.4, depth: 4.4 };
   private baseSafeAreaInsets: SafeAreaInsets = { ...DEFAULT_SAFE_AREA_INSETS };
-  private overlaySafeAreaInsets: SafeAreaInsets | null = null;
-  private overlayOffsetApplied = false;
   private lastFinePointerPos: { x: number; y: number } | null = null;
   private lastOrbitPreset = {
     azimuthDeg: DEFAULT_AZIMUTH_DEG,
@@ -856,8 +844,6 @@ export class HakoniwaSceneEngine {
   private hasCustom3DCamera = false;
   private hasCustom2DCamera = false;
   private activeRoomId: string | null = null;
-  private preFocusRoomId: string | null = null;
-  private focusedTargetId: string | null = null;
   private reducedMotion = false;
   private reducedMotionQuery: MediaQueryList | null = null;
 
@@ -883,7 +869,6 @@ export class HakoniwaSceneEngine {
   private webkitPinchActive = false;
   private lastWebkitGestureScale = 1;
   private longPressTimer: number | null = null;
-  private readonly tapDisambiguator: TapDisambiguator;
   private lastHoverPickMs = 0;
   private effectClockSec = 0;
 
@@ -943,21 +928,6 @@ export class HakoniwaSceneEngine {
     this.interactionManager = new InteractionEffectManager(this.scene, () => this.requestRender());
     this.hoverFrame = createSelectionFrameRig(this.scene, 0xd97548, false);
     this.inspectedFrame = createSelectionFrameRig(this.scene, 0xe8894a, true);
-    this.tapDisambiguator = new TapDisambiguator({
-      onSingleTap: (targetId) => {
-        if (!this.disposed) {
-          this.executeSingleTapTarget(targetId);
-        }
-      },
-      onDoubleTap: (targetId) => {
-        if (this.disposed) return;
-        if (targetId) {
-          this.focusObject(targetId, true);
-        } else {
-          this.resetView(true);
-        }
-      },
-    });
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
@@ -1004,17 +974,17 @@ export class HakoniwaSceneEngine {
     this.orthoCamera = new THREE.OrthographicCamera(-3.5, 3.5, 3.5, -3.5, 0.1, 80);
 
     this.perspControls = new CameraControls(this.perspCamera, this.renderer.domElement);
-    this.perspControls.dollyToCursor = true;
+    this.perspControls.dollyToCursor = false;
     this.perspControls.smoothTime = 0.14;
     this.perspControls.draggingSmoothTime = 0.06;
-    this.perspControls.minPolarAngle = 0.08;
-    this.perspControls.maxPolarAngle = Math.PI / 2 - 0.08;
-    this.perspControls.minDistance = 1.2;
-    this.perspControls.maxDistance = 28;
+    this.perspControls.minPolarAngle = THREE.MathUtils.degToRad(8);
+    this.perspControls.maxPolarAngle = THREE.MathUtils.degToRad(74);
+    this.perspControls.minDistance = 1.1;
+    this.perspControls.maxDistance = 18;
     this.perspControls.minZoom = 1;
     this.perspControls.maxZoom = 1;
     this.perspControls.dollySpeed = 0.72;
-    this.perspControls.truckSpeed = 1.6;
+    this.perspControls.truckSpeed = 1.4;
     this.perspControls.boundaryEnclosesCamera = false;
     this.perspControls.boundaryFriction = 0;
     this.perspControls.restThreshold = 0.01;
@@ -1027,10 +997,10 @@ export class HakoniwaSceneEngine {
     this.perspControls.touches.three = CameraControls.ACTION.TOUCH_TRUCK;
 
     this.orthoControls = new CameraControls(this.orthoCamera, this.renderer.domElement);
-    this.orthoControls.dollyToCursor = true;
+    this.orthoControls.dollyToCursor = false;
     this.orthoControls.smoothTime = 0.12;
     this.orthoControls.draggingSmoothTime = 0.05;
-    this.orthoControls.minZoom = 0.5;
+    this.orthoControls.minZoom = 0.75;
     this.orthoControls.maxZoom = 4.0;
     this.orthoControls.truckSpeed = 1.0;
     this.orthoControls.boundaryEnclosesCamera = false;
@@ -1180,7 +1150,6 @@ export class HakoniwaSceneEngine {
     });
     controls.addEventListener('controlstart', () => {
       this.controlsDragging = true;
-      this.overlayOffsetApplied = false;
       this.applyHoverHighlight(null);
       this.callbacks.onCameraDragStart?.();
       if (isPerspective) {
@@ -1282,6 +1251,11 @@ export class HakoniwaSceneEngine {
       width: Math.max(1.0, size.x),
       depth: Math.max(1.0, size.z),
     };
+    const targetBoundary = computeCameraTargetBoundary(bounds, 0.2);
+    this.perspControls.setBoundary(targetBoundary);
+    this.orthoControls.setBoundary(targetBoundary);
+    this.perspControls.minDistance = Math.max(1.0, Math.min(1.4, this.dioramaRadius * 0.25));
+    this.perspControls.maxDistance = Math.max(12, this.dioramaRadius * 4.2);
 
     const meshBox = new THREE.Box3();
     const meshSize = new THREE.Vector3();
@@ -1800,6 +1774,7 @@ export class HakoniwaSceneEngine {
           cutawayHeight: DEFAULT_CUTAWAY_HEIGHT,
         },
         root: wallRoot,
+        box: box.clone(),
         clipPlane,
         capPlaneMesh,
         stencilMeshes,
@@ -2505,18 +2480,6 @@ export class HakoniwaSceneEngine {
     return { bubbleText: null, secretTriggered: false };
   }
 
-  private getActiveSafeAreaInsets(): SafeAreaInsets {
-    const base = this.baseSafeAreaInsets;
-    const overlay = this.overlaySafeAreaInsets;
-    if (!overlay) return base;
-    return {
-      top: Math.max(base.top, overlay.top),
-      right: Math.max(base.right, overlay.right),
-      bottom: Math.max(base.bottom, overlay.bottom),
-      left: Math.max(base.left, overlay.left),
-    };
-  }
-
   private getVisibleWorldHeightAtDepth(depth: number): number {
     if (this.viewMode === '2d') {
       return (this.orthoCamera.top - this.orthoCamera.bottom) / Math.max(0.1, this.orthoCamera.zoom);
@@ -2530,9 +2493,9 @@ export class HakoniwaSceneEngine {
   }
 
   /**
-   * Smoothly focuses the camera on a specific Binding or Exhibit using `camera-controls`'s native
-   * `getDistanceToFitBox` and `setFocalOffset` so all 8 bounding corners stay inside the
-   * unobstructed safe area across widescreens, narrow desktops, iPads, and phones.
+   * One-shot smooth camera glide (`flyTo`) onto a specific Binding or Exhibit along the user's
+   * current viewing azimuth. Leaves zero sticky focus state so subsequent clicks or overlays
+   * never hijack or fight the camera.
    */
   focusObject(targetId: string, animate = true): boolean {
     const bindingRig = this.boundRigs.get(targetId);
@@ -2555,24 +2518,12 @@ export class HakoniwaSceneEngine {
       ? rig.root.getWorldPosition(new THREE.Vector3())
       : box.getCenter(new THREE.Vector3());
 
-    if (this.focusedTargetId === null) {
-      this.preFocusRoomId = this.activeRoomId;
-    }
-    this.focusedTargetId = targetId;
-    this.hasCustom3DCamera = true;
-    this.hasCustom2DCamera = true;
-
-    const targetRef: InteractiveTargetRef = {
-      kind: bindingRig ? 'binding' : 'exhibit',
-      id: targetId,
-    };
-    this.callbacks.onFocusTarget?.(targetRef);
-
-    const insets = this.getActiveSafeAreaInsets();
+    const insets = this.baseSafeAreaInsets;
     const w = Math.max(1, this.lastWidth);
     const h = Math.max(1, this.lastHeight);
 
     if (this.viewMode === '2d') {
+      this.hasCustom2DCamera = true;
       const aspect = this.getViewportAspect();
       const fullHalfHeight = computeOrthoHalfHeight(
         this.modelFootprint.width,
@@ -2599,26 +2550,34 @@ export class HakoniwaSceneEngine {
       void this.orthoControls.zoomTo(targetZoom, shouldAnimate);
       void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     } else {
+      this.hasCustom3DCamera = true;
       this.perspControls.getPosition(this.tmpCamPos, false);
-      let az = Math.atan2(this.tmpCamPos.x - center.x, this.tmpCamPos.z - center.z);
-      if (!Number.isFinite(az)) {
-        az = THREE.MathUtils.degToRad(this.lastOrbitPreset.azimuthDeg);
-      }
-      const pol = THREE.MathUtils.degToRad(44);
+      const targetRoomId = bindingRig ? bindingRig.binding.room : exhibitRig?.exhibit.room;
+      const targetRoomRig = targetRoomId ? this.roomRigs.get(targetRoomId) ?? null : null;
+      const dx = this.tmpCamPos.x - center.x;
+      const dz = this.tmpCamPos.z - center.z;
+      const az =
+        Math.hypot(dx, dz) > 0.05
+          ? Math.atan2(dx, dz)
+          : THREE.MathUtils.degToRad(targetRoomRig?.config.azimuth ?? this.lastOrbitPreset.azimuthDeg);
+      const isElevatedSmallTarget = center.y >= 1.1 && Math.max(size.x, size.z) < 0.8;
+      const pol = THREE.MathUtils.degToRad(isElevatedSmallTarget ? 50 : 42);
+      const lookY = Math.max(0.15, center.y);
+
       const basis = computeOrbitCameraBasis(az, pol);
       const extents = projectBoxOntoCameraBasis(box, basis);
-      const fit = computeSafeAreaFitParams(extents, insets, w, h, 0.72, 0.48);
+      const fit = computeSafeAreaFitParams(extents, insets, w, h, 0.68, 0.48);
       const dist = Math.max(
-        1.85,
+        Math.max(1.55, this.perspControls.minDistance + 0.15),
         this.perspControls.getDistanceToFitBox(fit.fitWidth, fit.fitHeight, fit.fitDepth, false),
       );
-      this.perspControls.maxDistance = Math.max(this.perspControls.maxDistance, dist * 2.2);
+
+      this.perspControls.maxDistance = Math.max(this.perspControls.maxDistance, dist * 1.8);
       const requiredFar = Math.max(120, dist * 4);
       if (this.perspCamera.far < requiredFar) {
         this.perspCamera.far = requiredFar;
         this.perspCamera.updateProjectionMatrix();
       }
-      const lookY = Math.max(0.15, center.y);
       const x = center.x + dist * Math.sin(pol) * Math.sin(az);
       const y = lookY + dist * Math.cos(pol);
       const z = center.z + dist * Math.sin(pol) * Math.cos(az);
@@ -2627,6 +2586,7 @@ export class HakoniwaSceneEngine {
       void this.perspControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     }
 
+    this.updateSelectionFrames();
     if (!shouldAnimate) {
       this.activeControls.update(0);
       this.updateCutaways(0, true);
@@ -2636,20 +2596,6 @@ export class HakoniwaSceneEngine {
       this.requestRender();
     }
     return true;
-  }
-
-  /** Exits object close-up focus and restores the room or overview camera active beforehand. */
-  exitFocus(animate = true): boolean {
-    if (this.focusedTargetId === null) return false;
-    const restoreRoomId = this.preFocusRoomId;
-    this.preFocusRoomId = null;
-    this.focusedTargetId = null;
-    this.callbacks.onFocusTarget?.(null);
-    return this.focusRoom(restoreRoomId, animate);
-  }
-
-  getFocusedTargetId(): string | null {
-    return this.focusedTargetId;
   }
 
   isTargetVisibleOnScreen(targetId: string): boolean {
@@ -2678,6 +2624,8 @@ export class HakoniwaSceneEngine {
         return false;
       }
       this.tmpLosNdc.set(this.tmpProjectedCenter.x, this.tmpProjectedCenter.y);
+      this.raycaster.near = 0;
+      this.raycaster.far = Infinity;
       this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
       const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
       const targetDistance = this.raycaster.ray.origin.distanceTo(this.tmpCenter);
@@ -2687,79 +2635,6 @@ export class HakoniwaSceneEngine {
     if (testPointVisible(rig.localCenter)) return false;
     if (testPointVisible(rig.localAnchor)) return false;
     return true;
-  }
-
-  /**
-   * Adapts framing via `camera-controls`'s native `setFocalOffset` whenever a desktop right
-   * Inspector Card or narrow mobile bottom sheet opens so the inspected target stays unobstructed.
-   */
-  setOverlaySafeArea(
-    insets: SafeAreaInsets | null,
-    targetId: string | null,
-    animate = true,
-  ): void {
-    if (this.disposed) return;
-    this.overlaySafeAreaInsets = insets ? { ...insets } : null;
-    if (this.lastWidth <= 0 || this.lastHeight <= 0) return;
-    const shouldAnimate = animate && !this.reducedMotion;
-
-    if (!insets) {
-      if (this.focusedTargetId) {
-        this.focusObject(this.focusedTargetId, shouldAnimate);
-      } else if (this.overlayOffsetApplied) {
-        this.overlayOffsetApplied = false;
-        const depth = this.activeControls.getPosition(this.tmpCamPos, true).distanceTo(
-          this.activeControls.getTarget(this.tmpTarget, true),
-        );
-        const baseOffset = computeSafeAreaFocalOffset(
-          this.baseSafeAreaInsets,
-          this.lastWidth,
-          this.lastHeight,
-          this.getVisibleWorldHeightAtDepth(depth),
-        );
-        void this.activeControls.setFocalOffset(baseOffset.x, baseOffset.y, 0, shouldAnimate);
-        this.requestRender();
-      }
-      return;
-    }
-
-    if (targetId && this.focusedTargetId === targetId) {
-      this.focusObject(targetId, shouldAnimate);
-      return;
-    }
-
-    if (!targetId) return;
-    const rig = this.boundRigs.get(targetId) ?? this.exhibitRigs.get(targetId);
-    if (!rig) return;
-
-    this.tmpCenter.copy(rig.localCenter);
-    rig.root.localToWorld(this.tmpCenter);
-    this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
-    if (this.tmpProjectedCenter.z < -1 || this.tmpProjectedCenter.z > 1) return;
-
-    const screenX = (this.tmpProjectedCenter.x * 0.5 + 0.5) * this.lastWidth;
-    const screenY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * this.lastHeight;
-    this.activeControls.getPosition(this.tmpCamPos, false);
-    const visibleH = this.getVisibleWorldHeightAtDepth(this.tmpCamPos.distanceTo(this.tmpCenter));
-    const delta = computeRevealOverlayOffsetDelta(
-      screenX,
-      screenY,
-      this.getActiveSafeAreaInsets(),
-      this.lastWidth,
-      this.lastHeight,
-      visibleH,
-    );
-    if (!delta) return;
-
-    const currentOffset = this.activeControls.getFocalOffset(this.tmpTarget, true);
-    this.overlayOffsetApplied = true;
-    void this.activeControls.setFocalOffset(
-      currentOffset.x + delta.x,
-      currentOffset.y + delta.y,
-      currentOffset.z,
-      shouldAnimate,
-    );
-    this.requestRender();
   }
 
   getBindingMarkers(): ProjectedBindingMarker[] {
@@ -2812,19 +2687,21 @@ export class HakoniwaSceneEngine {
     const activeRoom = this.activeRoomId ? this.roomRigs.get(this.activeRoomId) ?? null : null;
 
     if (mode === '2d') {
-      this.hasCustom2DCamera = false;
-      // Snap orthographic camera height to y=18 immediately when entering 2D mode so near-plane
-      // never slices through elevated sprites or wall caps mid-transition.
-      this.positionOrthographicCameraForRoom(activeRoom, false);
+      if (!this.hasCustom2DCamera) {
+        // Snap orthographic camera height to y=18 immediately when entering 2D mode so near-plane
+        // never slices through elevated sprites or wall caps mid-transition.
+        this.positionOrthographicCameraForRoom(activeRoom, false);
+      }
       this.orthoControls.update(0);
       this.updateCutaways(0, true);
       this.invalidateShadows();
       this.renderFrame();
       return;
     } else {
-      this.hasCustom3DCamera = false;
-      this.positionPerspectiveCameraForRoom(activeRoom, shouldAnimate);
-      if (!shouldAnimate) {
+      if (!this.hasCustom3DCamera) {
+        this.positionPerspectiveCameraForRoom(activeRoom, shouldAnimate);
+      }
+      if (!shouldAnimate || this.hasCustom3DCamera) {
         this.perspControls.update(0);
         this.updateCutaways(0, true);
         this.invalidateShadows();
@@ -2848,14 +2725,11 @@ export class HakoniwaSceneEngine {
     }
 
     this.activeRoomId = roomId;
-    this.focusedTargetId = null;
-    this.overlayOffsetApplied = false;
     this.hasCustom3DCamera = false;
     this.hasCustom2DCamera = false;
     this.applyHoverHighlight(null);
     this.refreshRoomIlluminanceTargets();
     this.callbacks.onRoomChange?.(roomId);
-    this.callbacks.onFocusTarget?.(null);
 
     if (this.viewMode === '2d') {
       this.positionOrthographicCameraForRoom(roomRig, shouldAnimate);
@@ -2952,10 +2826,8 @@ export class HakoniwaSceneEngine {
       this.callbacks.onViewModeChange?.('3d');
     }
     this.activeRoomId = null;
-    this.focusedTargetId = null;
     this.refreshRoomIlluminanceTargets();
     this.callbacks.onRoomChange?.(null);
-    this.callbacks.onFocusTarget?.(null);
     this.lastOrbitPreset = { azimuthDeg, polarDeg, distanceScale };
     this.hasCustom3DCamera = false;
     this.positionPerspectiveCamera(
@@ -2985,14 +2857,21 @@ export class HakoniwaSceneEngine {
 
   private positionPerspectiveCameraForRoom(roomRig: RoomRig | null, animate: boolean): void {
     if (roomRig) {
+      const explicitScale =
+        roomRig.config.distance_scale !== undefined
+          ? THREE.MathUtils.clamp(roomRig.config.distance_scale / 2.65, 0.72, 1.35)
+          : DEFAULT_ROOM_DISTANCE_SCALE;
+      // Ensure room focus crosses the cutaway threshold (>= 34 deg) so camera-facing exterior
+      // walls drop smoothly and desktop/floor objects near front walls stay fully visible & pickable.
+      const roomPolar = Math.max(roomRig.config.polar ?? DEFAULT_ROOM_POLAR_DEG, 34);
       this.positionPerspectiveCamera(
         roomRig.center,
         roomRig.radius,
         roomRig.box,
         roomRig.config.azimuth ?? this.lastOrbitPreset.azimuthDeg,
-        roomRig.config.polar ?? DEFAULT_ROOM_POLAR_DEG,
-        roomRig.config.distance_scale ?? DEFAULT_ROOM_DISTANCE_SCALE,
-        0.84,
+        roomPolar,
+        explicitScale,
+        0.92,
         animate,
       );
       return;
@@ -3004,7 +2883,7 @@ export class HakoniwaSceneEngine {
       this.lastOrbitPreset.azimuthDeg,
       this.lastOrbitPreset.polarDeg,
       this.lastOrbitPreset.distanceScale,
-      0.86,
+      0.88,
       animate,
     );
   }
@@ -3076,12 +2955,6 @@ export class HakoniwaSceneEngine {
   ): void {
     const az = THREE.MathUtils.degToRad(azimuthDeg);
     const pol = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(polarDeg, 8, 82));
-    const legacyDist = computePerspectiveFitDistance(
-      targetRadius,
-      this.perspCamera.fov,
-      this.getViewportAspect(),
-      distanceScale,
-    );
     const basis = computeOrbitCameraBasis(az, pol);
     const extents = projectBoxOntoCameraBasis(targetBox, basis);
     const fit = computeSafeAreaFitParams(
@@ -3093,7 +2966,14 @@ export class HakoniwaSceneEngine {
       0.9,
     );
     const safeFitDist = this.perspControls.getDistanceToFitBox(fit.fitWidth, fit.fitHeight, fit.fitDepth, false);
-    const dist = Math.max(legacyDist, safeFitDist);
+    // Use tight safe-area framing directly so Overview fills the stage cleanly and Room tabs
+    // genuinely zoom into each room; honor explicit distance multipliers when supplied.
+    const distMultiplier =
+      distanceScale > 1.8
+        ? computePerspectiveFitDistance(targetRadius, this.perspCamera.fov, this.getViewportAspect(), distanceScale) /
+          Math.max(0.5, safeFitDist)
+        : Math.max(0.65, distanceScale);
+    const dist = Math.max(this.perspControls.minDistance + 0.5, safeFitDist * distMultiplier);
 
     this.perspControls.maxDistance = Math.max(28, dist * 2.2);
     const requiredFar = Math.max(120, dist * 4);
@@ -3752,11 +3632,50 @@ export class HakoniwaSceneEngine {
     const pointerX = clientX - rect.left;
     const pointerY = clientY - rect.top;
 
-    // On touch devices or when visible device dots are active, match the closest visible decluttered
-    // marker dot first — while STILL verifying BVH line-of-sight occlusion so touch never picks
-    // a device hidden behind a solid unclipped wall.
+    // Always raycast visible 3D meshes FIRST with full near/far range so clicking or tapping any
+    // visible Exhibit or Device directly returns that exact hit — zero cross-object hijacking.
+    this.pointerNdc.x = (pointerX / rect.width) * 2 - 1;
+    this.pointerNdc.y = -(pointerY / rect.height) * 2 + 1;
+
+    this.raycaster.near = 0;
+    this.raycaster.far = Infinity;
+    this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+    const pickRayOriginX = this.raycaster.ray.origin.x;
+    const pickRayOriginY = this.raycaster.ray.origin.y;
+    const pickRayOriginZ = this.raycaster.ray.origin.z;
+    const pickRayDirX = this.raycaster.ray.direction.x;
+    const pickRayDirY = this.raycaster.ray.direction.y;
+    const pickRayDirZ = this.raycaster.ray.direction.z;
+    const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+    const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
+    if (exactMatch) {
+      return exactMatch;
+    }
+
+    // Measure distance to the first solid non-clipped mesh hit at the pointer (e.g. an exterior
+    // wall) so empty-space forgiveness NEVER reaches through a closer solid wall to grab a target.
+    let firstSolidHitDist = Infinity;
+    for (const hit of hits) {
+      if (!isObjectVisibleInHierarchy(hit.object)) continue;
+      const mesh = hit.object as THREE.Mesh;
+      const mat = Array.isArray(mesh.material)
+        ? (mesh.material[hit.face?.materialIndex ?? 0] ?? mesh.material[0])
+        : mesh.material;
+      if (mat?.clippingPlanes && mat.clippingPlanes.length > 0) {
+        if (mat.clippingPlanes.some((plane) => plane.distanceToPoint(hit.point) < -0.005)) continue;
+      }
+      const isOpaque = !mat || !mat.transparent || mat.opacity >= 0.95;
+      if (isOpaque) {
+        firstSolidHitDist = hit.distance;
+        break;
+      }
+    }
+
+    // On touch / visible-marker mode: when the ray missed interactive 3D meshes, allow a tight hit
+    // strictly on a visible unoccluded device dot core (10px).
+    const isTouch = pointerType === 'touch';
     if (
-      (pointerType === 'touch' || this.isCoarsePointer || this.showMarkers) &&
+      (isTouch || this.isCoarsePointer || this.showMarkers) &&
       this.lastDisplayedMarkers.size > 0
     ) {
       const closestDot = resolveClosestMarkerHit(
@@ -3764,7 +3683,7 @@ export class HakoniwaSceneEngine {
         pointerY,
         this.lastDisplayedMarkers.values(),
         '',
-        24,
+        TOUCH_MARKER_FALLBACK_RADIUS_PX,
       );
       const dotRig = closestDot ? this.boundRigs.get(closestDot) : undefined;
       if (closestDot && dotRig && !this.isRigOccludedFromCamera(closestDot, dotRig)) {
@@ -3772,161 +3691,51 @@ export class HakoniwaSceneEngine {
       }
     }
 
-    this.pointerNdc.x = (pointerX / rect.width) * 2 - 1;
-    this.pointerNdc.y = -(pointerY / rect.height) * 2 + 1;
+    // Tight empty-space forgiveness strictly for slender meshes (e.g. thin desk lamps / light bars)
+    // when the pointer barely missed into background space — never crossing a closer solid wall.
+    const assistRadiusPx = isTouch
+      ? EMPTY_SPACE_ASSIST_RADIUS_TOUCH_PX
+      : EMPTY_SPACE_ASSIST_RADIUS_FINE_PX;
+    let bestId: string | null = null;
+    let bestDistPx = assistRadiusPx;
 
-    this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
-    const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
-    const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
-
-    const findBestMagneticTarget = (
-      mode: 'all' | 'bindings_only' | 'compact_lights_only',
-      bindingRadiusPx: number,
-      exhibitRadiusPx = 0,
-    ): string | null => {
-      const shortlist: Array<{
-        bindingId: string;
-        screenX: number;
-        screenY: number;
-        distPx: number;
-        targetWorld: THREE.Vector3;
-        ndcX: number;
-        ndcY: number;
-      }> = [];
-
-      const considerRig = (
-        id: string,
-        rig: Pick<BoundNodeRig, 'root' | 'parentWall' | 'localCenter' | 'localAnchor'>,
-        radiusLimit: number,
-      ): void => {
-        this.tmpCenter.copy(rig.localCenter);
-        rig.root.localToWorld(this.tmpCenter);
-        if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
-          return;
-        }
-
-        this.tmpAnchor.copy(rig.localAnchor);
-        rig.root.localToWorld(this.tmpAnchor);
-
-        this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
-        this.tmpProjectedAnchor.copy(this.tmpAnchor).project(this.activeCamera);
-
-        const centerValid = this.tmpProjectedCenter.z >= -1 && this.tmpProjectedCenter.z <= 1;
-        const anchorValid = this.tmpProjectedAnchor.z >= -1 && this.tmpProjectedAnchor.z <= 1;
-        if (!centerValid && !anchorValid) return;
-
-        const centerX = (this.tmpProjectedCenter.x * 0.5 + 0.5) * rect.width;
-        const centerY = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
-        const anchorX = (this.tmpProjectedAnchor.x * 0.5 + 0.5) * rect.width;
-        const anchorY = (-this.tmpProjectedAnchor.y * 0.5 + 0.5) * rect.height;
-
-        const centerDist = centerValid
-          ? Math.hypot(centerX - pointerX, centerY - pointerY)
-          : Number.POSITIVE_INFINITY;
-        const anchorDist = anchorValid
-          ? Math.hypot(anchorX - pointerX, anchorY - pointerY)
-          : Number.POSITIVE_INFINITY;
-
-        const useCenter = centerDist <= anchorDist;
-        const minDist = useCenter ? centerDist : anchorDist;
-        if (minDist > radiusLimit) return;
-
-        shortlist.push({
-          bindingId: id,
-          screenX: useCenter ? centerX : anchorX,
-          screenY: useCenter ? centerY : anchorY,
-          distPx: minDist,
-          targetWorld: (useCenter ? this.tmpCenter : this.tmpAnchor).clone(),
-          ndcX: useCenter ? this.tmpProjectedCenter.x : this.tmpProjectedAnchor.x,
-          ndcY: useCenter ? this.tmpProjectedCenter.y : this.tmpProjectedAnchor.y,
-        });
-      };
-
-      for (const rig of this.boundRigs.values()) {
-        if (
-          mode === 'compact_lights_only' &&
-          (!rig.binding.entity.startsWith('light.') || rig.worldMaxExtent >= COMPACT_LIGHT_MAX_EXTENT_M)
-        ) {
-          continue;
-        }
-        considerRig(rig.binding.id, rig, bindingRadiusPx);
+    const considerAssist = (
+      id: string,
+      rig: Pick<BoundNodeRig, 'root' | 'parentWall' | 'localCenter' | 'localAnchor'>,
+    ): void => {
+      this.tmpCenter.copy(rig.localCenter);
+      rig.root.localToWorld(this.tmpCenter);
+      if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
+        return;
       }
-
-      if (mode === 'all' && exhibitRadiusPx > 0) {
-        for (const rig of this.exhibitRigs.values()) {
-          considerRig(rig.exhibit.id, rig, exhibitRadiusPx);
-        }
-      }
-
-      if (shortlist.length === 0) return null;
-      shortlist.sort((a, b) => a.distPx - b.distPx);
-
-      const candidates: MagneticPickCandidate[] = [];
-      let bestUnoccludedDist = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < shortlist.length; i++) {
-        const item = shortlist[i];
-        if (bestUnoccludedDist < Number.POSITIVE_INFINITY && item.distPx - bestUnoccludedDist > 0.5) {
-          break;
-        }
-        this.tmpLosNdc.set(item.ndcX, item.ndcY);
-        this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
-        const losHits = this.raycaster.intersectObjects(this.pickableMeshes, false);
-        const targetDistance = this.raycaster.ray.origin.distanceTo(item.targetWorld);
-        const occluded = isTargetOccludedByHits(
-          losHits,
-          this.meshToBindingId,
-          item.bindingId,
-          targetDistance,
-        );
-        if (!occluded && item.distPx < bestUnoccludedDist) {
-          bestUnoccludedDist = item.distPx;
-        }
-        candidates.push({
-          bindingId: item.bindingId,
-          screenX: item.screenX,
-          screenY: item.screenY,
-          cameraDistance: targetDistance,
-          occluded,
-        });
-      }
-
-      return resolveMagneticBinding(pointerX, pointerY, candidates, bindingRadiusPx);
+      this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
+      if (this.tmpProjectedCenter.z < -1 || this.tmpProjectedCenter.z > 1) return;
+      const sx = (this.tmpProjectedCenter.x * 0.5 + 0.5) * rect.width;
+      const sy = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
+      const distPx = Math.hypot(sx - pointerX, sy - pointerY);
+      if (distPx > bestDistPx) return;
+      const targetRayDepth =
+        (this.tmpCenter.x - pickRayOriginX) * pickRayDirX +
+        (this.tmpCenter.y - pickRayOriginY) * pickRayDirY +
+        (this.tmpCenter.z - pickRayOriginZ) * pickRayDirZ;
+      if (targetRayDepth > firstSolidHitDist + 0.15) return;
+      if (this.isRigOccludedFromCamera(id, rig)) return;
+      bestDistPx = distPx;
+      bestId = id;
     };
 
-    const isTouch = pointerType === 'touch';
-
-    if (exactMatch) {
-      const exactBinding = this.boundRigs.get(exactMatch);
-      if (exactBinding) {
-        // When a large supporting IoT rig (e.g. dual-monitor PC desk) is hit right beneath a
-        // slender mounted light (e.g. monitor light bar), prefer the compact unoccluded light.
-        if (exactBinding.worldMaxExtent >= COMPACT_LIGHT_MAX_EXTENT_M) {
-          const compactLight = findBestMagneticTarget(
-            'compact_lights_only',
-            isTouch ? COMPACT_LIGHT_OVERRIDE_RADIUS_TOUCH_PX : COMPACT_LIGHT_OVERRIDE_RADIUS_FINE_PX,
-          );
-          if (compactLight) return compactLight;
-        }
-        return exactMatch;
-      }
-
-      // When a large background Exhibit (e.g. desk, fridge, bed) is hit directly behind a slender
-      // IoT device (table lamp, screen bar, wall sconce), prefer the nearby unoccluded IoT Binding.
-      if (this.exhibitRigs.has(exactMatch)) {
-        const nearbyBinding = findBestMagneticTarget(
-          'bindings_only',
-          isTouch ? EXHIBIT_OVERRIDE_RADIUS_TOUCH_PX : EXHIBIT_OVERRIDE_RADIUS_FINE_PX,
-        );
-        if (nearbyBinding) return nearbyBinding;
-      }
-      return exactMatch;
+    for (const rig of this.boundRigs.values()) {
+      considerAssist(rig.binding.id, rig);
     }
-
-    const maxRadiusPx = isTouch ? MAGNETIC_PICK_RADIUS_TOUCH_PX : MAGNETIC_PICK_RADIUS_FINE_PX;
-    return findBestMagneticTarget('all', maxRadiusPx, Math.max(20, maxRadiusPx - 6));
+    for (const rig of this.exhibitRigs.values()) {
+      considerAssist(rig.exhibit.id, rig);
+    }
+    return bestId;
   }
 
   private setRigVisualFeedback(targetId: string, mode: 'none' | 'hover' | 'press'): void {
+    // 3D corner-bracket wireframe (`hoverFrame`) provides clean spatial hover feedback without
+    // washing out white/pastel PBR furniture surfaces; only apply subtle emissive feedback on press.
     const bindingRig = this.boundRigs.get(targetId);
     if (bindingRig) {
       for (const mesh of bindingRig.meshes) {
@@ -3938,10 +3747,7 @@ export class HakoniwaSceneEngine {
           ) {
             if (mode === 'press') {
               mat.emissive.copy(PRESS_EMISSIVE);
-              mat.emissiveIntensity = 0.56;
-            } else if (mode === 'hover') {
-              mat.emissive.copy(HOVER_EMISSIVE);
-              mat.emissiveIntensity = 0.38;
+              mat.emissiveIntensity = 0.24;
             } else {
               mat.emissive.setHex(0x000000);
               mat.emissiveIntensity = 0;
@@ -3960,10 +3766,7 @@ export class HakoniwaSceneEngine {
           if (mat instanceof THREE.MeshStandardMaterial && !exhibitRig.emissiveMaterials.has(mat)) {
             if (mode === 'press') {
               mat.emissive.copy(PRESS_EMISSIVE);
-              mat.emissiveIntensity = 0.48;
-            } else if (mode === 'hover') {
-              mat.emissive.copy(HOVER_EMISSIVE);
-              mat.emissiveIntensity = 0.3;
+              mat.emissiveIntensity = 0.2;
             } else {
               mat.emissive.setHex(0x000000);
               mat.emissiveIntensity = 0;
@@ -3994,6 +3797,7 @@ export class HakoniwaSceneEngine {
     rig.root.updateMatrixWorld(true);
     this.tmpFrameBox.makeEmpty();
     for (const mesh of rig.meshes) {
+      if (mesh.userData?.hakoniwaInternal || CONTACT_AO_MESH_RE.test(mesh.name)) continue;
       this.tmpFrameBox.expandByObject(mesh);
     }
     if (this.tmpFrameBox.isEmpty()) {
@@ -4006,8 +3810,7 @@ export class HakoniwaSceneEngine {
   private updateSelectionFrames(): void {
     this.positionSelectionFrame(this.inspectedFrame, this.inspectedTargetId, false);
     const hoverOrPressId = this.pressedTargetId ?? this.hoveredBindingId;
-    const showHoverFrame =
-      hoverOrPressId !== null && hoverOrPressId !== this.inspectedTargetId;
+    const showHoverFrame = hoverOrPressId !== null && hoverOrPressId !== this.inspectedTargetId;
     this.positionSelectionFrame(
       this.hoverFrame,
       showHoverFrame ? hoverOrPressId : null,
@@ -4179,44 +3982,21 @@ export class HakoniwaSceneEngine {
         if (rig && (this.callbacks.onInspectBinding || this.callbacks.onLongPressBinding)) {
           consumePointerGestureLongPress(gesture);
           this.setPressedFeedback(null);
-          this.tapDisambiguator.reset();
           this.invokeInspectBinding(immediateTarget, rig.lastState);
         } else if (this.exhibitRigs.has(immediateTarget)) {
           consumePointerGestureLongPress(gesture);
           this.setPressedFeedback(null);
-          this.tapDisambiguator.reset();
         }
       }, LONG_PRESS_MS);
     }
   };
 
   /**
-   * Routes a pointer tap from an overlaid DOM marker through the exact same double-tap /
-   * single-tap disambiguation state machine as a direct 3D canvas tap.
+   * Routes a pointer tap from an overlaid DOM marker straight into the 0ms single-tap handler.
    */
-  handlePointerTapOnTarget(targetId: string, clientX: number, clientY: number): void {
+  handlePointerTapOnTarget(targetId: string, _clientX?: number, _clientY?: number): void {
     if (this.disposed) return;
-    this.processPointerTap(targetId, clientX, clientY);
-  }
-
-  private processPointerTap(targetId: string | null, clientX: number, clientY: number): void {
-    const nowTap: TapRecord = {
-      x: clientX,
-      y: clientY,
-      timeMs: performance.now(),
-      targetId,
-    };
-
-    const isFocusedMarisaStreak =
-      targetId !== null &&
-      this.focusedTargetId === targetId &&
-      this.exhibitRigs.get(targetId)?.exhibit.interaction === 'marisa';
-
-    const bindingRig = targetId ? this.boundRigs.get(targetId) ?? null : null;
-    this.tapDisambiguator.handleTap(nowTap, {
-      shouldDelaySingleTap: shouldDelaySingleTapForDisambiguation(bindingRig?.binding ?? null, this.readOnly),
-      bypassDoubleTap: isFocusedMarisaStreak,
-    });
+    this.executeSingleTapTarget(targetId);
   }
 
   private onPointerUp = (ev: PointerEvent): void => {
@@ -4236,7 +4016,7 @@ export class HakoniwaSceneEngine {
     const result = finishPointerGesture(gesture, ev.clientX, ev.clientY, upTarget);
     if (!result.isTap) return;
 
-    this.processPointerTap(result.targetId, ev.clientX, ev.clientY);
+    this.executeSingleTapTarget(result.targetId);
   };
 
   private onPointerCancel = (ev: PointerEvent): void => {
@@ -4280,14 +4060,12 @@ export class HakoniwaSceneEngine {
     this.suppressNextContextMenu = false;
     this.rightDownPos = null;
     if (dragged) return;
-    if (!this.callbacks.onInspectBinding && !this.callbacks.onLongPressBinding) return;
     const hitTargetId = this.pickBindingAtClientPos(ev.clientX, ev.clientY, 'mouse');
     if (!hitTargetId) return;
     const rig = this.boundRigs.get(hitTargetId);
-    if (!rig) return;
+    if (!rig || (!this.callbacks.onInspectBinding && !this.callbacks.onLongPressBinding)) return;
     this.setPressedFeedback(null);
     this.applyHoverHighlight(null);
-    this.tapDisambiguator.reset();
     this.invokeInspectBinding(hitTargetId, rig.lastState);
   };
 
@@ -4303,7 +4081,8 @@ export class HakoniwaSceneEngine {
     this.activeEmbeddedActions.clear();
     this.prevInteractionsActive = false;
     this.markersDirty = true;
-    this.tapDisambiguator.reset();
+    this.perspControls.setBoundary();
+    this.orthoControls.setBoundary();
     this.activePointerGesture = null;
     this.pressedTargetId = null;
     this.inspectedTargetId = null;
@@ -4317,8 +4096,6 @@ export class HakoniwaSceneEngine {
     this.focusedDaylightScaleCurrent = 1;
     this.focusedDaylightScaleTarget = 1;
     this.activeRoomId = null;
-    this.preFocusRoomId = null;
-    this.focusedTargetId = null;
     this.boundRigs.clear();
     this.exhibitRigs.clear();
     this.billboardSprites = [];
@@ -4363,7 +4140,6 @@ export class HakoniwaSceneEngine {
     this.disposed = true;
     this.pauseRenderLoop();
     this.clearLongPress();
-    this.tapDisambiguator.reset();
     this.activePointerGesture = null;
     if (this.dprRestoreTimer !== null) {
       window.clearTimeout(this.dprRestoreTimer);

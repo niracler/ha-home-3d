@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import {
+  computeCameraTargetBoundary,
   computeOrbitCameraBasis,
-  computeRevealOverlayOffsetDelta,
   computeSafeAreaFitParams,
   computeSafeAreaFocalOffset,
   projectBoxOntoCameraBasis,
@@ -11,13 +11,18 @@ import {
 } from '../src/scene/framing.ts';
 import {
   canShowHoverTag,
+  formatGestureHintText,
+  formatHoverCue,
   resolveCanvasTapOutcome,
   resolveEscapeKeyOutcome,
 } from '../src/ui/foreground-state.ts';
+import { doesRealStateMatchOptimistic } from '../src/state/entity-state.ts';
 import {
   hasHaCustomElement,
   renderControlIcon,
   renderSliderField,
+  resolveFanPercentageSliderCommand,
+  resolveLightBrightnessSliderCommand,
 } from '../src/ui/inspector.ts';
 
 function computeCameraControlsDistanceToFitBox(
@@ -123,17 +128,20 @@ test('safe-area framing shifts a tall floor lamp cleanly left of a 336px Inspect
   }
 });
 
-test('computeRevealOverlayOffsetDelta nudges targets covered by desktop right card or mobile bottom sheet and leaves clear targets untouched', () => {
-  const desktopInsets: SafeAreaInsets = { top: 72, right: 372, bottom: 72, left: 20 };
-  const rightCovered = computeRevealOverlayOffsetDelta(580, 320, desktopInsets, 900, 700, 4.0);
-  assert.ok(rightCovered && rightCovered.x > 0 && rightCovered.y === 0);
+test('computeCameraTargetBoundary encloses diorama footprint and y=0 for bounded 3D/2D panning', () => {
+  const box = new THREE.Box3(new THREE.Vector3(-3, 0.02, -2.5), new THREE.Vector3(3, 2.6, 2.5));
+  const boundary = computeCameraTargetBoundary(box, 0.2);
+  assert.equal(boundary.min.x, -3.2);
+  assert.equal(boundary.max.x, 3.2);
+  assert.equal(boundary.min.y, 0);
+  assert.equal(boundary.max.y, 2.6);
+  assert.equal(boundary.min.z, -2.7);
+  assert.equal(boundary.max.z, 2.7);
 
-  const mobileInsets: SafeAreaInsets = { top: 72, right: 12, bottom: 320, left: 12 };
-  const bottomCovered = computeRevealOverlayOffsetDelta(195, 580, mobileInsets, 390, 780, 5.0);
-  assert.ok(bottomCovered && bottomCovered.y > 0 && bottomCovered.x === 0);
-
-  const alreadyClear = computeRevealOverlayOffsetDelta(220, 260, desktopInsets, 900, 700, 4.0);
-  assert.equal(alreadyClear, null);
+  // Far-away target clamps cleanly inside the apartment bounds instead of drifting into empty air
+  const clamped = boundary.clampPoint(new THREE.Vector3(40, 0, -30), new THREE.Vector3());
+  assert.equal(clamped.x, 3.2);
+  assert.equal(clamped.z, -2.7);
 });
 
 test('view_menu foreground state blocks hover, swallows outside taps without toggling hardware, and unwinds on Esc', () => {
@@ -143,7 +151,7 @@ test('view_menu foreground state blocks hover, swallows outside taps without tog
   assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'exhibit', id: 'shark' }), { type: 'dismiss' });
   assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'empty' }), { type: 'dismiss' });
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: fg, hasHover: false, hasFocusedTarget: true }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: fg, hasHover: false }),
     'dismiss_foreground',
   );
 });
@@ -185,10 +193,94 @@ test('inspector controls feature-detect native HA custom elements and fall back 
 
     const haIcon = renderControlIcon('mdi:power', 'P');
     assert.ok(JSON.stringify(haIcon).includes('ha-icon'));
+
+    // Secondary color-temperature slider intentionally uses slim native range input for visual hierarchy
+    const kelvinSlider = renderSliderField({
+      label: '色温',
+      valueText: '2900 K',
+      ariaLabel: '色温',
+      ariaValueText: '2900 K',
+      value: 2900,
+      min: 2000,
+      max: 6500,
+      variant: 'kelvin',
+      onChange: () => {},
+    });
+    assert.equal(JSON.stringify(kelvinSlider).includes('ha-control-slider'), false);
   } finally {
     Object.defineProperty(globalThis, 'customElements', {
       configurable: true,
       value: prevRegistry,
     });
   }
+});
+
+test('formatGestureHintText adapts cleanly across desktop/touch, 3D/2D, and writable/read-only modes', () => {
+  assert.match(formatGestureHintText({ isTouch: false, readOnly: false, viewMode: '3d' }), /拖动旋转.*右键调节/);
+  assert.match(formatGestureHintText({ isTouch: true, readOnly: false, viewMode: '3d' }), /单指旋转.*长按调节/);
+  assert.match(formatGestureHintText({ isTouch: false, readOnly: true, viewMode: '3d' }), /拖动旋转.*点击互动/);
+  assert.equal(
+    formatGestureHintText({ isTouch: false, readOnly: true, viewMode: '3d' }).includes('开关'),
+    false,
+  );
+  assert.match(formatGestureHintText({ isTouch: false, readOnly: false, viewMode: '2d' }), /拖动平移/);
+
+  // Hover cue stays crisp (name + terse state only, zero instructional noise)
+  const lamp = { id: 'lamp', object: 'Lamp', entity: 'light.lamp', name: '台灯' };
+  const states = { 'light.lamp': { entity_id: 'light.lamp', state: 'on', attributes: { brightness: 200 } } };
+  const lampCue = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, true);
+  assert.equal(lampCue?.title, '台灯');
+  assert.equal(lampCue?.cue, '开启 · 78%');
+  assert.equal(lampCue?.cue.includes('右键'), false);
+
+  const shark = { id: 'shark', object: 'Shark', name: '大鲨鱼', interaction: 'shark_wiggle' as const };
+  const exhibitCue = formatHoverCue({ kind: 'exhibit', id: 'shark' }, { exhibit: shark }, states, false, undefined, true);
+  assert.equal(exhibitCue?.title, '大鲨鱼');
+  assert.equal(exhibitCue?.cue, '');
+});
+
+test('light brightness and fan speed sliders honor 0% as off without waking already-off devices', () => {
+  // Light: 0% turns active light off with shared brightness controlGroup; confirms from power state alone
+  const lightOff = resolveLightBrightnessSliderCommand('light.desk', true, 0);
+  assert.deepEqual(lightOff, {
+    domain: 'light',
+    service: 'turn_off',
+    payload: { entity_id: 'light.desk' },
+    optimisticPatch: { state: 'off' },
+    controlGroup: 'brightness',
+  });
+  assert.equal(resolveLightBrightnessSliderCommand('light.desk', false, 0), null);
+  const offSnapshot = { entity_id: 'light.desk', state: 'off', attributes: {} };
+  assert.equal(
+    doesRealStateMatchOptimistic({ entity_id: 'light.desk', state: 'off', attributes: { brightness: null } }, offSnapshot, {
+      exactState: true,
+    }),
+    true,
+  );
+  assert.equal(
+    doesRealStateMatchOptimistic({ entity_id: 'light.desk', state: 'off', attributes: { brightness: 128 } }, offSnapshot, {
+      exactState: true,
+    }),
+    true,
+  );
+
+  const lightOn = resolveLightBrightnessSliderCommand('light.desk', false, 45);
+  assert.equal(lightOn?.service, 'turn_on');
+  assert.equal(lightOn?.payload.brightness_pct, 45);
+  assert.equal(lightOn?.controlGroup, 'brightness');
+
+  // Fan: 0% sends percentage: 0 with off optimistic patch; already-off is a no-op
+  const fanOff = resolveFanPercentageSliderCommand('fan.living', true, 0);
+  assert.deepEqual(fanOff, {
+    domain: 'fan',
+    service: 'set_percentage',
+    payload: { entity_id: 'fan.living', percentage: 0 },
+    optimisticPatch: { state: 'off' },
+  });
+  assert.equal(resolveFanPercentageSliderCommand('fan.living', false, 0), null);
+
+  const fanOn = resolveFanPercentageSliderCommand('fan.living', false, 60);
+  assert.equal(fanOn?.service, 'set_percentage');
+  assert.equal(fanOn?.payload.percentage, 60);
+  assert.equal(fanOn?.optimisticPatch.state, 'on');
 });

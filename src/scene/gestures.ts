@@ -1,9 +1,3 @@
-import type { DeviceBindingConfig } from '../schema/diorama.ts';
-import { getEntityDomain } from '../state/entity-state.ts';
-
-export const SINGLE_TAP_DISAMBIGUATION_MS = 260;
-export const DOUBLE_TAP_MAX_INTERVAL_MS = 260;
-export const DOUBLE_TAP_MAX_DISTANCE_PX = 8;
 export const POINTER_DRAG_THRESHOLD_PX = 6;
 
 export interface PointerGestureState {
@@ -87,136 +81,11 @@ export function finishPointerGesture(
   return { isTap: true, targetId: upTargetId };
 }
 
-export interface TapDisambiguatorHooks {
-  onSingleTap: (targetId: string | null) => void;
-  onDoubleTap: (targetId: string | null) => void;
-  setTimer?: (fn: () => void, ms: number) => number;
-  clearTimer?: (id: number) => void;
-}
-
-/**
- * Strictly mutually-exclusive single-tap vs double-tap recognizer:
- * - At the 260ms boundary, whichever fires first clears `lastTapRecord` / pending timer so a
- *   single gesture pair can NEVER trigger both a hardware toggle and a camera focus zoom.
- */
-export class TapDisambiguator {
-  private lastTapRecord: TapRecord | null = null;
-  private pendingTimer: number | null = null;
-  private pendingTargetId: string | null = null;
-  private readonly onSingleTap: (targetId: string | null) => void;
-  private readonly onDoubleTap: (targetId: string | null) => void;
-  private readonly setTimerFn: (fn: () => void, ms: number) => number;
-  private readonly clearTimerFn: (id: number) => void;
-
-  constructor(hooks: TapDisambiguatorHooks) {
-    this.onSingleTap = hooks.onSingleTap;
-    this.onDoubleTap = hooks.onDoubleTap;
-    this.setTimerFn = hooks.setTimer ?? ((fn, ms) => window.setTimeout(fn, ms));
-    this.clearTimerFn = hooks.clearTimer ?? ((id) => window.clearTimeout(id));
-  }
-
-  reset(): void {
-    this.clearPending();
-    this.lastTapRecord = null;
-  }
-
-  clearPending(): void {
-    if (this.pendingTimer !== null) {
-      this.clearTimerFn(this.pendingTimer);
-      this.pendingTimer = null;
-    }
-    this.pendingTargetId = null;
-  }
-
-  private flushPending(): void {
-    if (this.pendingTimer === null) return;
-    const queuedId = this.pendingTargetId;
-    this.clearPending();
-    this.lastTapRecord = null;
-    this.onSingleTap(queuedId);
-  }
-
-  handleTap(
-    tap: TapRecord,
-    options: { shouldDelaySingleTap: boolean; bypassDoubleTap?: boolean },
-  ): void {
-    if (!options.bypassDoubleTap && isDoubleTapMatch(this.lastTapRecord, tap)) {
-      this.clearPending();
-      this.lastTapRecord = null;
-      this.onDoubleTap(tap.targetId);
-      return;
-    }
-
-    this.flushPending();
-    this.lastTapRecord = tap;
-
-    if (options.shouldDelaySingleTap) {
-      this.pendingTargetId = tap.targetId;
-      this.pendingTimer = this.setTimerFn(() => {
-        const queuedId = this.pendingTargetId;
-        this.pendingTimer = null;
-        this.pendingTargetId = null;
-        // Clear lastTapRecord the instant single-tap commits so a boundary second tap can never
-        // ALSO fire double-tap after hardware was already toggled.
-        this.lastTapRecord = null;
-        this.onSingleTap(queuedId);
-      }, SINGLE_TAP_DISAMBIGUATION_MS);
-    } else {
-      this.onSingleTap(tap.targetId);
-    }
-  }
-}
-
-export interface TapRecord {
-  x: number;
-  y: number;
-  timeMs: number;
-  targetId: string | null;
-}
-
 export interface ScreenMarkerPoint {
   id: string;
   x: number;
   y: number;
   visible: boolean;
-}
-
-const READ_ONLY_DOMAINS = new Set(['sensor', 'binary_sensor']);
-
-/**
- * Determines whether a single tap should wait for the 260ms double-tap disambiguation
- * window before executing. Direct-power IoT bindings wait so normal-speed double-tap camera focus
- * never toggles hardware twice by mistake; read-only cards, Exhibits, and `animate` / read-only
- * bindings respond immediately with 0ms latency.
- */
-export function shouldDelaySingleTapForDisambiguation(
-  binding: DeviceBindingConfig | null,
-  readOnly: boolean,
-): boolean {
-  if (readOnly || !binding) return false;
-  if (binding.tap_action === 'call-service') {
-    return true;
-  }
-  if (binding.tap_action === 'animate' || binding.tap_action === 'more-info') {
-    return false;
-  }
-  const domain = getEntityDomain(binding.entity);
-  if (READ_ONLY_DOMAINS.has(domain)) {
-    return false;
-  }
-  return true;
-}
-
-/**
- * Checks whether a new tap qualifies as a double-tap against the previous tap record.
- */
-export function isDoubleTapMatch(prev: TapRecord | null, next: TapRecord): boolean {
-  if (!prev) return false;
-  if (prev.targetId !== next.targetId) return false;
-  const elapsed = next.timeMs - prev.timeMs;
-  if (elapsed < 0 || elapsed > DOUBLE_TAP_MAX_INTERVAL_MS) return false;
-  const dist = Math.hypot(next.x - prev.x, next.y - prev.y);
-  return dist <= DOUBLE_TAP_MAX_DISTANCE_PX;
 }
 
 /**
