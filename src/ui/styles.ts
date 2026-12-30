@@ -1347,6 +1347,7 @@ export const hakoniwaCardStyles = css`
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      min-inline-size: max(40px, var(--_target-size));
       min-block-size: max(34px, var(--_target-size));
       padding: 0 11px;
       border-radius: 999px;
@@ -1391,8 +1392,8 @@ export const hakoniwaCardStyles = css`
       transition: opacity 0.16s ease;
     }
 
-    .climate-stepper-hero[data-muted='true'] {
-      opacity: 0.65;
+    .climate-stepper-hero[data-muted='true'] .climate-target-value {
+      color: var(--_ink-muted);
     }
 
     .climate-stepper-center {
@@ -2359,7 +2360,7 @@ export const hakoniwaCardStyles = css`
       }
 
       .dock-tab {
-        min-inline-size: 40px;
+        min-inline-size: max(40px, var(--_target-size));
         padding: 0 7px;
         font-size: 12px;
       }

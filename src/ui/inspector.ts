@@ -899,65 +899,73 @@ function renderCoverControls(
   state: Extract<BindingState, { kind: 'cover' }>,
   cb: InspectorCallbacks,
 ): TemplateResult {
+  const formatted = formatBindingStatus(state);
   return html`
     <div class="inspector-controls">
-      ${renderPillRail('窗帘控制', [
-        {
-          label: '打开',
-          active: state.coverState === 'open' || state.coverState === 'opening',
-          onClick: () =>
-            cb.onInvokeService(
-              binding.entity,
-              'cover',
-              'open_cover',
-              { entity_id: binding.entity },
-              `${binding.name} · 正在打开`,
-              { state: 'opening' },
-            ),
-        },
-        {
-          label: '停止',
-          onClick: () =>
-            cb.onInvokeService(binding.entity, 'cover', 'stop_cover', { entity_id: binding.entity }, `${binding.name} · 已停止`),
-        },
-        {
-          label: '关闭',
-          active: state.coverState === 'closed' || state.coverState === 'closing',
-          onClick: () =>
-            cb.onInvokeService(
-              binding.entity,
-              'cover',
-              'close_cover',
-              { entity_id: binding.entity },
-              `${binding.name} · 正在关闭`,
-              { state: 'closing' },
-            ),
-        },
-      ])}
-      ${state.position !== null
-        ? renderSliderField({
-            label: '开合度',
-            valueText: `${state.position}%`,
-            ariaLabel: `${binding.name}开合度`,
-            ariaValueText: `开合度 ${state.position}%`,
-            value: state.position,
-            min: 0,
-            max: 100,
-            step: 1,
-            unit: '%',
-            onChange: (nextPos, commit) => {
-              const rounded = Math.round(nextPos);
-              cb.onSliderInput(
+      <div class="insp-group insp-hero">
+        <div class="hero-status">
+          <span class="hero-readout" data-muted=${!formatted.active ? 'true' : 'false'}>
+            ${formatted.label}
+          </span>
+        </div>
+        ${renderPillRail('窗帘控制', [
+          {
+            label: '打开',
+            active: state.coverState === 'open' || state.coverState === 'opening',
+            onClick: () =>
+              cb.onInvokeService(
                 binding.entity,
                 'cover',
-                'set_cover_position',
-                { entity_id: binding.entity, position: rounded },
-                { state: rounded > 0 ? 'open' : 'closed', attributes: { current_position: rounded } },
-                commit,
-              );
-            },
-          })
-        : nothing}
+                'open_cover',
+                { entity_id: binding.entity },
+                `${binding.name} · 正在打开`,
+                { state: 'opening' },
+              ),
+          },
+          {
+            label: '停止',
+            onClick: () =>
+              cb.onInvokeService(binding.entity, 'cover', 'stop_cover', { entity_id: binding.entity }, `${binding.name} · 已停止`),
+          },
+          {
+            label: '关闭',
+            active: state.coverState === 'closed' || state.coverState === 'closing',
+            onClick: () =>
+              cb.onInvokeService(
+                binding.entity,
+                'cover',
+                'close_cover',
+                { entity_id: binding.entity },
+                `${binding.name} · 正在关闭`,
+                { state: 'closing' },
+              ),
+          },
+        ])}
+        ${state.position !== null
+          ? renderSliderField({
+              label: '开合度',
+              valueText: `${state.position}%`,
+              ariaLabel: `${binding.name}开合度`,
+              ariaValueText: `开合度 ${state.position}%`,
+              value: state.position,
+              min: 0,
+              max: 100,
+              step: 1,
+              unit: '%',
+              onChange: (nextPos, commit) => {
+                const rounded = Math.round(nextPos);
+                cb.onSliderInput(
+                  binding.entity,
+                  'cover',
+                  'set_cover_position',
+                  { entity_id: binding.entity, position: rounded },
+                  { state: rounded > 0 ? 'open' : 'closed', attributes: { current_position: rounded } },
+                  commit,
+                );
+              },
+            })
+          : nothing}
+      </div>
     </div>
   `;
 }
