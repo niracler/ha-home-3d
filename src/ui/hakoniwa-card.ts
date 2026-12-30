@@ -43,6 +43,7 @@ import {
   groupBindingsByRoom,
   groupExhibitsByCategory,
   isNightSurface,
+  resolveInitialNightSurface,
   summarizeLiveBindings,
 } from './format.ts';
 import {
@@ -78,6 +79,9 @@ export const HAKONIWA_CARD_TAG = 'hakoniwa-card';
 
 export interface HomeAssistantLike {
   states: EntityStateMap;
+  themes?: {
+    darkMode?: boolean;
+  };
   callService: (
     domain: string,
     service: string,
@@ -282,7 +286,7 @@ export class HakoniwaCardElement extends LitElement {
     this.showMarkers = false;
     this._viewMode = '3d';
     this._activeRoomId = null;
-    this._nightSurface = false;
+    this._nightSurface = this.resolvePendingNightSurface();
     this._foreground = { kind: 'none' };
     this._hoveredTarget = null;
     this._maPlaylists = [];
@@ -317,6 +321,22 @@ export class HakoniwaCardElement extends LitElement {
     };
   }
 
+  private resolvePendingNightSurface(): boolean {
+    const sunEntityId = this._config?.diorama.environment?.sun_entity;
+    const sunEntity = sunEntityId ? this._hass?.states?.[sunEntityId] : undefined;
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    return resolveInitialNightSurface({
+      themeMode: this._config?.theme_mode,
+      hassDarkMode: this._hass?.themes?.darkMode,
+      sunEntity,
+      northAngleDeg: this._config?.diorama.north_angle,
+      prefersDark,
+    });
+  }
+
   get hass(): HomeAssistantLike | undefined {
     return this._hass;
   }
@@ -324,10 +344,21 @@ export class HakoniwaCardElement extends LitElement {
   set hass(next: HomeAssistantLike | undefined) {
     const prev = this._hass;
     this._hass = next;
-    if (!this._config) return;
+    let initialSurfaceChanged = false;
+    if (!this.loadedModelUrl) {
+      const nextNight = this.resolvePendingNightSurface();
+      if (this._nightSurface !== nextNight) {
+        this._nightSurface = nextNight;
+        initialSurfaceChanged = true;
+      }
+    }
+    if (!this._config) {
+      if (initialSurfaceChanged) this.requestUpdate();
+      return;
+    }
 
     const reconciled = this.reconcileOptimisticOverrides(next?.states);
-    if (!reconciled && !this.hasWatchedStateChanged(prev?.states, next?.states)) {
+    if (!reconciled && !initialSurfaceChanged && !this.hasWatchedStateChanged(prev?.states, next?.states)) {
       return;
     }
 
@@ -352,6 +383,9 @@ export class HakoniwaCardElement extends LitElement {
         this.style.removeProperty('--_host-height');
       }
       this.rebuildWatchedEntities(parsed);
+      if (!this.loadedModelUrl) {
+        this._nightSurface = this.resolvePendingNightSurface();
+      }
 
       if (!this.engine) {
         this._viewMode = parsed.default_mode;
@@ -389,6 +423,7 @@ export class HakoniwaCardElement extends LitElement {
           ? err.message
           : String(err);
       this.disposeEngine();
+      this._nightSurface = this.resolvePendingNightSurface();
       this.requestUpdate();
     }
   }
@@ -947,6 +982,7 @@ export class HakoniwaCardElement extends LitElement {
           }
         },
         onLightingChange: (plan: SunLightingPlan) => {
+          if (!this.loadedModelUrl) return;
           const nextNight = isNightSurface(plan);
           if (this._nightSurface !== nextNight) {
             this._nightSurface = nextNight;
@@ -974,7 +1010,9 @@ export class HakoniwaCardElement extends LitElement {
     });
 
     this.engine.setShowMarkers(this.showMarkers);
-    this._nightSurface = isNightSurface(this.engine.getLightingPlan());
+    if (!this.loadedModelUrl) {
+      this._nightSurface = this.resolvePendingNightSurface();
+    }
     void this.loadConfiguredDiorama();
   }
 
@@ -992,6 +1030,7 @@ export class HakoniwaCardElement extends LitElement {
       if (gen !== this.cardLoadGeneration || this.engine !== targetEngine) return;
       this.loadedModelUrl = targetDiorama.model;
       this.loadedDioramaSignature = targetSignature;
+      this._nightSurface = isNightSurface(targetEngine.getLightingPlan());
       this._loading = false;
       this._loadError = null;
       this.dispatchEvent(

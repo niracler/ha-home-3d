@@ -17,6 +17,7 @@ import {
   groupBindingsByRoom,
   groupExhibitsByCategory,
   isNightSurface,
+  resolveInitialNightSurface,
   summarizeLiveBindings,
 } from '../src/ui/format.ts';
 
@@ -119,6 +120,21 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
     isNightSurface(computeSunLighting(undefined, 0, 'auto', { elevation: -2, azimuth: 270 })),
     true,
   );
+
+  assert.equal(resolveInitialNightSurface({ themeMode: 'day', hassDarkMode: true }), false);
+  assert.equal(resolveInitialNightSurface({ themeMode: 'night', hassDarkMode: false }), true);
+  assert.equal(resolveInitialNightSurface({ themeMode: 'auto', hassDarkMode: true }), true);
+  assert.equal(resolveInitialNightSurface({ themeMode: 'auto', hassDarkMode: false }), false);
+  assert.equal(
+    resolveInitialNightSurface({
+      themeMode: 'auto',
+      sunEntity: createSampleStudioStates('night')['sun.sun'],
+      prefersDark: false,
+    }),
+    true,
+  );
+  assert.equal(resolveInitialNightSurface({ themeMode: 'auto', prefersDark: true }), true);
+  assert.equal(resolveInitialNightSurface({ themeMode: 'auto', prefersDark: false }), false);
 
   const workstation = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'workstation')!;
   const dayStates = createSampleStudioStates('day');

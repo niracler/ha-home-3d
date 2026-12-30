@@ -7,9 +7,10 @@ import {
   type BindingAction,
   type BindingState,
   type EntityStateMap,
+  type EntityStateSnapshot,
   type TelemetryReading,
 } from '../state/entity-state.ts';
-import { parseRoomIlluminance, type SunLightingPlan } from '../scene/lighting.ts';
+import { computeSunLighting, parseRoomIlluminance, type SunLightingPlan } from '../scene/lighting.ts';
 
 export type IndicatorTone = 'active' | 'warm' | 'cool' | 'idle' | 'alert' | 'offline';
 
@@ -256,6 +257,31 @@ export function isNightSurface(plan: SunLightingPlan): boolean {
     plan.phase === 'twilight' ||
     (plan.phase === 'golden' && plan.elevationDeg < 8)
   );
+}
+
+export interface InitialSurfaceInput {
+  themeMode?: 'auto' | 'day' | 'night';
+  hassDarkMode?: boolean;
+  sunEntity?: EntityStateSnapshot;
+  northAngleDeg?: number;
+  prefersDark?: boolean;
+}
+
+/**
+ * Resolves the initial light/dark surface before the 3D diorama finishes loading:
+ * honors explicit `theme_mode`, then Home Assistant's `hass.themes.darkMode`,
+ * then `sun.sun` (for standalone embeds), and finally `prefers-color-scheme`.
+ */
+export function resolveInitialNightSurface(input: InitialSurfaceInput): boolean {
+  if (input.themeMode === 'night') return true;
+  if (input.themeMode === 'day') return false;
+  if (typeof input.hassDarkMode === 'boolean') return input.hassDarkMode;
+  if (input.sunEntity) {
+    return isNightSurface(
+      computeSunLighting(input.sunEntity, input.northAngleDeg ?? 0, 'auto'),
+    );
+  }
+  return Boolean(input.prefersDark);
 }
 
 export function formatTemperatureC(celsius: number, decimals = 1): string {
