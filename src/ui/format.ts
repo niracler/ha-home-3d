@@ -1,4 +1,4 @@
-import type { DeviceBindingConfig, EnvironmentConfig, RoomConfig } from '../schema/diorama.ts';
+import type { DeviceBindingConfig, EnvironmentConfig, ExhibitConfig, RoomConfig } from '../schema/diorama.ts';
 import {
   describeBindingState,
   isEntityAvailable,
@@ -40,6 +40,38 @@ export interface RoomBindingGroup {
   roomName: string;
   illuminanceLabel?: string | null;
   bindings: DeviceBindingConfig[];
+}
+
+export interface ExhibitCategoryItem {
+  exhibit: ExhibitConfig;
+  roomName: string | null;
+}
+
+export interface ExhibitCategoryGroup {
+  category: string;
+  items: ExhibitCategoryItem[];
+}
+
+export function groupExhibitsByCategory(
+  exhibits: readonly ExhibitConfig[],
+  rooms: readonly RoomConfig[],
+): ExhibitCategoryGroup[] {
+  if (exhibits.length === 0) return [];
+  const roomNameById = new Map(rooms.map((r) => [r.id, r.name]));
+  const byCategory = new Map<string, ExhibitCategoryItem[]>();
+  for (const exhibit of exhibits) {
+    const category = exhibit.category?.trim() || '空间展品';
+    let list = byCategory.get(category);
+    if (!list) {
+      list = [];
+      byCategory.set(category, list);
+    }
+    list.push({
+      exhibit,
+      roomName: exhibit.room ? roomNameById.get(exhibit.room) ?? null : null,
+    });
+  }
+  return Array.from(byCategory.entries(), ([category, items]) => ({ category, items }));
 }
 
 export function formatRoomIlluminance(
@@ -116,19 +148,66 @@ const HVAC_ZH: Record<string, string> = {
   off: '关闭',
 };
 
+const FAN_MODE_ZH: Record<string, string> = {
+  auto: '自动',
+  low: '低速',
+  medium: '中速',
+  mid: '中速',
+  high: '高速',
+  quiet: '静音',
+  silent: '静音',
+  sleep: '睡眠',
+  strong: '强力',
+  turbo: '强力',
+  breeze: '自然风',
+  natural: '自然风',
+  straight: '直吹风',
+  focus: '直吹',
+  diffuse: '柔风',
+  favorite: '最爱',
+  smart: '智能',
+  normal: '标准',
+};
+
 const HUMIDIFIER_MODE_ZH: Record<string, string> = {
   sleep: '睡眠',
   normal: '标准',
   auto: '自动',
+  smart: '智能',
   boost: '强力',
+  strong: '强力',
   comfort: '舒适',
   eco: '节能',
   away: '离家',
   home: '在家',
+  dry: '除湿',
+  dry_clothes: '干衣',
+  clothes_drying: '干衣',
+  constant: '恒湿',
+  target_humidity: '恒湿',
+  continuous: '持续',
+  silent: '静音',
+  quiet: '静音',
+};
+
+const ILLUMINANCE_RAW_ZH: Record<string, string> = {
+  strong: '光照强',
+  强: '光照强',
+  bright: '光照亮',
+  亮: '光照亮',
+  weak: '光照弱',
+  弱: '光照弱',
+  dim: '光照弱',
+  dark: '光照暗',
+  暗: '光照暗',
 };
 
 export function formatHvacModeLabel(mode: string): string {
   return HVAC_ZH[mode.trim().toLowerCase()] ?? mode;
+}
+
+export function formatFanModeLabel(mode: string): string {
+  return FAN_MODE_ZH[mode.trim().toLowerCase()] ?? mode;
 }
 
 export function formatHumidifierModeLabel(mode: string): string {
@@ -183,20 +262,52 @@ export function formatTemperatureC(celsius: number, decimals = 1): string {
   return `${celsius.toFixed(decimals)} °C`;
 }
 
+function formatNumericWithUnit(value: number, unit: string | null): string {
+  const rounded = Math.abs(value) >= 100
+    ? Math.round(value).toString()
+    : Number(value.toFixed(1)).toString();
+  if (!unit) return rounded;
+  return unit === '%' ? `${rounded}%` : `${rounded} ${unit}`;
+}
+
+function inferMetricPrefix(entityId: string, unit: string | null): string | null {
+  const id = entityId.toLowerCase();
+  if (/pm2[._]?5/.test(id)) return 'PM2.5';
+  if (unit === '%') {
+    if (/cpu|processor|load/.test(id)) return 'CPU';
+    if (/memory|ram/.test(id)) return '内存';
+    if (/humidity/.test(id)) return '湿度';
+    if (/battery/.test(id)) return '电量';
+  }
+  return null;
+}
+
+export function formatTelemetryReadingText(reading: TelemetryReading, includeLabel = false): string | null {
+  if (reading.availability !== 'available') return null;
+  if (reading.celsius !== null) {
+    const tempStr = includeLabel
+      ? formatTemperatureC(reading.celsius, 1)
+      : `${Math.round(reading.celsius)} °C`;
+    return includeLabel ? `温度 ${tempStr}` : tempStr;
+  }
+  if (reading.value !== null) {
+    const base = formatNumericWithUnit(reading.value, reading.unit);
+    const prefix = inferMetricPrefix(reading.entityId, reading.unit);
+    if (prefix) return `${prefix} ${base}`;
+    return base;
+  }
+  if (reading.raw) {
+    const normalized = reading.raw.trim().toLowerCase();
+    return ILLUMINANCE_RAW_ZH[normalized] ?? ILLUMINANCE_RAW_ZH[reading.raw.trim()] ?? reading.raw;
+  }
+  return null;
+}
+
 export function formatTelemetryLine(readings: readonly TelemetryReading[]): string | null {
   const parts: string[] = [];
   for (const reading of readings) {
-    if (reading.availability !== 'available') continue;
-    if (reading.celsius !== null) {
-      parts.push(`${Math.round(reading.celsius)} °C`);
-    } else if (reading.value !== null) {
-      const rounded = Math.abs(reading.value) >= 100
-        ? Math.round(reading.value).toString()
-        : Number(reading.value.toFixed(1)).toString();
-      parts.push(reading.unit ? `${rounded} ${reading.unit}` : rounded);
-    } else if (reading.raw) {
-      parts.push(reading.raw);
-    }
+    const text = formatTelemetryReadingText(reading, false);
+    if (text) parts.push(text);
   }
   return parts.length > 0 ? parts.join(' · ') : null;
 }
@@ -257,22 +368,24 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
         tone: 'active',
         active: true,
       };
-    case 'humidifier':
+    case 'humidifier': {
+      const verb = state.deviceClass === 'dehumidifier' ? '除湿' : '运行';
       if (!state.on) {
         return { label: '已关', detail: telemetry, tone: 'idle', active: false };
       }
       return {
-        label: state.targetHumidity !== null ? `运行 · ${state.targetHumidity}%` : '运行中',
+        label: state.targetHumidity !== null ? `${verb} · ${state.targetHumidity}%` : `${verb}中`,
         detail: state.currentHumidity !== null
           ? [`当前 ${state.currentHumidity}%`, telemetry].filter(Boolean).join(' · ')
           : telemetry,
         tone: 'cool',
         active: true,
       };
+    }
     case 'switch':
       return state.on
         ? { label: '已开启', detail: telemetry, tone: 'active', active: true }
-        : { label: '已关闭', detail: telemetry, tone: 'idle', active: false };
+        : { label: '已关', detail: telemetry, tone: 'idle', active: false };
     case 'binary_sensor': {
       const dc = state.deviceClass;
       if (dc === 'door' || dc === 'window' || dc === 'opening' || dc === 'garage_door') {
@@ -362,15 +475,21 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
         };
       }
       if (state.reading.value !== null) {
-        const val = Number(state.reading.value.toFixed(1)).toString();
+        const base = formatNumericWithUnit(state.reading.value, state.reading.unit);
+        const prefix = inferMetricPrefix(state.entityId, state.reading.unit);
         return {
-          label: state.reading.unit ? `${val} ${state.reading.unit}` : val,
+          label: prefix ? `${prefix} ${base}` : base,
           detail: telemetry,
           tone: 'active',
           active: false,
         };
       }
-      return { label: state.reading.raw || '在线', detail: telemetry, tone: 'idle', active: false };
+      if (state.reading.raw) {
+        const norm = state.reading.raw.trim().toLowerCase();
+        const mapped = ILLUMINANCE_RAW_ZH[norm] ?? ILLUMINANCE_RAW_ZH[state.reading.raw.trim()];
+        return { label: mapped ?? state.reading.raw, detail: telemetry, tone: 'idle', active: false };
+      }
+      return { label: '在线', detail: telemetry, tone: 'idle', active: false };
     case 'generic':
       return {
         label: state.rawState || '在线',

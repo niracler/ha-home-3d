@@ -171,7 +171,8 @@ test('P1 regression: mutually exclusive foreground overlay blocks click-through,
   // Bubble open: empty dismisses immediately on next frame
   assert.deepEqual(resolveCanvasTapOutcome(bubble, { kind: 'empty' }), { type: 'dismiss' });
 
-  // Esc layered unwind: confirm dialog -> foreground (including bubble!) -> hover -> close-up focus
+  // Esc layered unwind: confirm dialog -> foreground (including bubble!) -> close-up focus -> hover
+  // Hover must never trap Esc when a close-up focus target is active.
   assert.equal(
     resolveEscapeKeyOutcome({ hasConfirmDialog: true, foreground: inspector, hasHover: true, hasFocusedTarget: true }),
     'native_dialog',
@@ -182,11 +183,15 @@ test('P1 regression: mutually exclusive foreground overlay blocks click-through,
   );
   assert.equal(
     resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: true, hasFocusedTarget: true }),
-    'clear_hover',
+    'exit_focus',
   );
   assert.equal(
     resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: false, hasFocusedTarget: true }),
     'exit_focus',
+  );
+  assert.equal(
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: true, hasFocusedTarget: false }),
+    'clear_hover',
   );
 });
 
@@ -382,11 +387,11 @@ test('P1/P2 regression: hover cues stay concise (no duplicate story) and drawer 
   };
 
   const sharkCue = formatHoverCue({ kind: 'exhibit', id: 'shark' }, { exhibit: diorama.exhibits[0] }, states, false);
-  assert.deepEqual(sharkCue, { title: '宜家大鲨鱼', cue: '戳一下', tone: 'idle' });
+  assert.deepEqual(sharkCue, { title: '宜家大鲨鱼', cue: '', tone: 'idle' });
 
   const lampCue = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: diorama.bindings[0] }, states, false);
   assert.equal(lampCue?.title, '米家台灯');
-  assert.equal(lampCue?.cue, '已关 · 点击开启');
+  assert.equal(lampCue?.cue, '已关');
 
   const lampPendingCue = formatHoverCue(
     { kind: 'binding', id: 'lamp' },

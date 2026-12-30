@@ -7,10 +7,12 @@ import {
 } from '../state/entity-state.ts';
 import {
   formatBindingStatus,
+  formatFanModeLabel,
   formatHumidifierModeLabel,
   formatHvacModeLabel,
   formatPendingStatusLabel,
   formatRelativeChanged,
+  formatTelemetryReadingText,
 } from './format.ts';
 import { isRenderableArtworkUrl, type MusicAssistantPlaylist } from './music-assistant.ts';
 
@@ -148,23 +150,25 @@ export function renderPowerGlyph(): TemplateResult {
   );
 }
 
+/**
+ * Minimalist geometric 4-corner frame glyph echoing the 3D corner-bracket wireframe motif
+ * (replaces the clunky magnifying-glass icon across Inspector headers).
+ */
 export function renderFocusZoomGlyph(focused: boolean): TemplateResult {
-  return renderControlIcon(
-    focused ? 'mdi:magnify-minus-outline' : 'mdi:magnify-plus-outline',
-    html`
-      <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
-        <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5" />
-        <path
-          d=${focused ? 'M5.1 7h3.8M10.3 10.3l3.1 3.1' : 'M5.1 7h3.8M7 5.1v3.8M10.3 10.3l3.1 3.1'}
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-        />
-      </svg>
-    `,
-    'power-icon ha-ctrl-icon',
-  );
+  return html`
+    <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d=${focused
+          ? 'M6 2.5V5a1 1 0 0 1-1 1H2.5M10 2.5V5a1 1 0 0 0 1 1h2.5M2.5 10H5a1 1 0 0 1 1 1v2.5M13.5 10H11a1 1 0 0 0-1 1v2.5'
+          : 'M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10'}
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  `;
 }
 
 /**
@@ -365,6 +369,11 @@ function renderLightControls(
   const brightness = state.on ? (state.brightnessPercent ?? 100) : 0;
   const kelvin = state.colorTempKelvin ?? Math.round((state.minColorTempKelvin + state.maxColorTempKelvin) / 2);
   const heroReadout = state.on ? (state.supportsBrightness ? `${brightness}%` : '已开启') : '已关';
+  const kelvinText = state.on
+    ? `${kelvin} K`
+    : state.colorTempKelvin !== null
+      ? `上次 ${state.colorTempKelvin} K`
+      : '—';
 
   return html`
     <div class="inspector-controls">
@@ -383,23 +392,25 @@ function renderLightControls(
               valueText: state.on ? `${brightness}%` : '已关',
               ariaLabel: `${binding.name}亮度`,
               ariaValueText: `${brightness}%`,
-              value: Math.max(1, brightness),
-              min: 1,
+              value: brightness,
+              min: 0,
               max: 100,
               step: 1,
               unit: '%',
               variant: 'brightness',
               hideLabel: true,
               dimmed: !state.on,
-              onChange: (pct, commit) =>
+              onChange: (pct, commit) => {
+                const targetPct = Math.max(1, Math.round(pct));
                 cb.onSliderInput(
                   binding.entity,
                   'light',
                   'turn_on',
-                  { entity_id: binding.entity, brightness_pct: Math.round(pct) },
-                  { state: 'on', attributes: { brightness: Math.round((pct / 100) * 255) } },
+                  { entity_id: binding.entity, brightness_pct: targetPct },
+                  { state: 'on', attributes: { brightness: Math.round((targetPct / 100) * 255) } },
                   commit,
-                ),
+                );
+              },
             })
           : nothing}
       </div>
@@ -410,7 +421,7 @@ function renderLightControls(
               ${state.supportsColorTemp
                 ? renderSliderField({
                     label: '色温',
-                    valueText: state.on ? `${kelvin} K` : '关',
+                    valueText: kelvinText,
                     ariaLabel: `${binding.name}色温`,
                     ariaValueText: state.on ? `${kelvin} 开尔文` : '已关',
                     value: kelvin,
@@ -465,8 +476,9 @@ function renderClimateControls(
   const step = Math.max(0.5, state.tempStep || 1);
   const modes = state.hvacModes.filter((m) => m !== 'off');
   const currentTempText = state.currentTemperature
-    ? `室内 ${state.currentTemperature.value} ${state.currentTemperature.unit}`
+    ? `室温 ${state.currentTemperature.value} ${state.currentTemperature.unit}`
     : null;
+  const modeStatusText = state.on ? formatHvacModeLabel(state.hvacAction) : '已关';
 
   const adjustTemp = (delta: number) => {
     const next = Math.max(state.minTemp, Math.min(state.maxTemp, Math.round((targetVal + delta) * 10) / 10));
@@ -485,14 +497,19 @@ function renderClimateControls(
       <div class="insp-group insp-hero">
         ${renderHeroToggleRow({
           binding,
-          readout: state.on ? `${targetVal} ${tempUnit}` : '已关',
-          subText: currentTempText,
+          readout: modeStatusText,
+          subText: state.on && state.fanMode ? `风速 ${formatFanModeLabel(state.fanMode)}` : null,
           on: state.on,
           tone: state.hvacAction === 'heating' ? 'warm' : 'cool',
           pendingIntent,
           onToggle: () => cb.onTogglePower(binding),
         })}
-        <div class="temp-stepper" role="group" aria-label="目标温度">
+        <div
+          class="climate-stepper-hero"
+          data-muted=${state.on ? 'false' : 'true'}
+          role="group"
+          aria-label="目标温度"
+        >
           <button
             type="button"
             class="stepper-btn"
@@ -502,7 +519,10 @@ function renderClimateControls(
           >
             ${renderControlIcon('mdi:minus', '−')}
           </button>
-          <span class="stepper-value">目标温度</span>
+          <div class="climate-stepper-center">
+            <span class="climate-target-value">${targetVal} ${tempUnit}</span>
+            ${currentTempText ? html`<span class="climate-current-sub">${currentTempText}</span>` : nothing}
+          </div>
           <button
             type="button"
             class="stepper-btn"
@@ -538,7 +558,7 @@ function renderClimateControls(
               ${renderPillRail(
                 '风速档位',
                 state.fanModes.map((fanMode) => ({
-                  label: fanMode,
+                  label: formatFanModeLabel(fanMode),
                   active: state.fanMode === fanMode,
                   onClick: () =>
                     cb.onInvokeService(
@@ -546,7 +566,7 @@ function renderClimateControls(
                       'climate',
                       'set_fan_mode',
                       { entity_id: binding.entity, fan_mode: fanMode },
-                      `${binding.name} · 风速 ${fanMode}`,
+                      `${binding.name} · 风速 ${formatFanModeLabel(fanMode)}`,
                       { attributes: { fan_mode: fanMode } },
                     ),
                 })),
@@ -559,6 +579,18 @@ function renderClimateControls(
   `;
 }
 
+function renderTelemetryChips(state: BindingState): TemplateResult | typeof nothing {
+  const chips = state.telemetry
+    .map((reading) => formatTelemetryReadingText(reading, true))
+    .filter((text): text is string => Boolean(text));
+  if (chips.length === 0) return nothing;
+  return html`
+    <div class="insp-telemetry-row" aria-label="环境读数">
+      ${chips.map((text) => html`<span class="telemetry-chip">${text}</span>`)}
+    </div>
+  `;
+}
+
 function renderFanControls(
   binding: DeviceBindingConfig,
   state: Extract<BindingState, { kind: 'fan' }>,
@@ -567,7 +599,7 @@ function renderFanControls(
 ): TemplateResult {
   const pct = state.on ? (state.percentage ?? 50) : 0;
   const modeOptions: PillOption[] = state.presetModes.map((preset) => ({
-    label: preset,
+    label: formatFanModeLabel(preset),
     active: state.presetMode === preset,
     onClick: () =>
       cb.onInvokeService(
@@ -575,7 +607,7 @@ function renderFanControls(
         'fan',
         'set_preset_mode',
         { entity_id: binding.entity, preset_mode: preset },
-        `${binding.name} · ${preset}`,
+        `${binding.name} · ${formatFanModeLabel(preset)}`,
         { state: 'on', attributes: { preset_mode: preset } },
       ),
   }));
@@ -608,27 +640,30 @@ function renderFanControls(
           pendingIntent,
           onToggle: () => cb.onTogglePower(binding),
         })}
+        ${renderTelemetryChips(state)}
         ${renderSliderField({
           label: '风速',
           valueText: state.on ? `${pct}%` : '已关',
           ariaLabel: `${binding.name}风速`,
           ariaValueText: `${pct}%`,
-          value: Math.max(1, pct),
-          min: 1,
+          value: pct,
+          min: 0,
           max: 100,
           step: 1,
           unit: '%',
           hideLabel: true,
           dimmed: !state.on,
-          onChange: (nextPct, commit) =>
+          onChange: (nextPct, commit) => {
+            const targetPct = Math.max(1, Math.round(nextPct));
             cb.onSliderInput(
               binding.entity,
               'fan',
               'set_percentage',
-              { entity_id: binding.entity, percentage: Math.round(nextPct) },
-              { state: 'on', attributes: { percentage: Math.round(nextPct) } },
+              { entity_id: binding.entity, percentage: targetPct },
+              { state: 'on', attributes: { percentage: targetPct } },
               commit,
-            ),
+            );
+          },
         })}
       </div>
       ${modeOptions.length > 0
@@ -645,6 +680,13 @@ function renderHumidifierControls(
   cb: InspectorCallbacks,
 ): TemplateResult {
   const targetH = state.targetHumidity ?? Math.round((state.minHumidity + state.maxHumidity) / 2);
+  const subParts: string[] = [];
+  if (state.currentHumidity !== null) {
+    subParts.push(`当前 ${state.currentHumidity}%`);
+  }
+  if (!state.on) {
+    subParts.push(`目标 ${targetH}%`);
+  }
 
   return html`
     <div class="inspector-controls">
@@ -652,12 +694,13 @@ function renderHumidifierControls(
         ${renderHeroToggleRow({
           binding,
           readout: state.on ? `${targetH}%` : '已关',
-          subText: state.currentHumidity !== null ? `当前 ${state.currentHumidity}%` : null,
+          subText: subParts.length > 0 ? subParts.join(' · ') : null,
           on: state.on,
           tone: 'cool',
           pendingIntent,
           onToggle: () => cb.onTogglePower(binding),
         })}
+        ${renderTelemetryChips(state)}
         ${renderSliderField({
           label: '目标湿度',
           valueText: `${targetH}%`,
@@ -688,7 +731,7 @@ function renderHumidifierControls(
                 '运行模式',
                 state.availableModes.map((mode) => ({
                   label: formatHumidifierModeLabel(mode),
-                  active: state.mode === mode,
+                  active: state.on && state.mode === mode,
                   onClick: () =>
                     cb.onInvokeService(
                       binding.entity,
@@ -723,13 +766,20 @@ function renderSwitchControls(
       )
     : null;
 
+  const powerReading = state.telemetry.find(
+    (r) => r.availability === 'available' && r.value !== null && /^(?:w|kw)$/i.test(r.unit ?? ''),
+  );
+  const powerText = powerReading ? formatTelemetryReadingText(powerReading, false) : null;
+  const heroReadout = state.on ? (powerText ?? '已开启') : '已关';
+  const heroSub = state.on ? (powerText ? '已开启' : detailText ?? null) : powerText ?? detailText ?? null;
+
   return html`
     <div class="inspector-controls">
       <div class="insp-group insp-hero">
         ${renderHeroToggleRow({
           binding,
-          readout: state.on ? '已开启' : '已关',
-          subText: detailText ?? null,
+          readout: heroReadout,
+          subText: heroSub,
           on: state.on,
           tone: 'active',
           pendingIntent,
@@ -849,18 +899,36 @@ function renderVacuumControls(
   state: Extract<BindingState, { kind: 'vacuum' }>,
   cb: InspectorCallbacks,
 ): TemplateResult {
+  const formatted = formatBindingStatus(state);
   const actions = binding.quick_actions ?? [
     { label: '开始清扫', service: 'vacuum.start', entity_id: binding.entity },
     { label: '返回基站', service: 'vacuum.return_to_base', entity_id: binding.entity },
   ];
   return html`
     <div class="inspector-controls">
-      ${renderPillRail(
-        '清扫快捷指令',
-        actions.map((qa) => ({ label: qa.label, onClick: () => cb.onRunQuickAction(binding, qa) })),
-        undefined,
-        state.batteryPercent !== null ? html`<span class="telemetry-chip">电量 ${state.batteryPercent}%</span>` : nothing,
-      )}
+      <div class="insp-group insp-hero">
+        <div class="hero-status">
+          <span class="hero-readout" data-muted=${!formatted.active ? 'true' : 'false'}>
+            ${formatted.label}
+          </span>
+          ${state.batteryPercent !== null
+            ? html`<span class="hero-sub">电量 ${state.batteryPercent}%</span>`
+            : nothing}
+        </div>
+        <div class="vacuum-actions" role="group" aria-label="清扫快捷指令">
+          ${actions.map(
+            (qa, idx) => html`
+              <button
+                type="button"
+                class=${idx === 0 ? 'insp-btn-primary' : 'insp-pill'}
+                @click=${() => cb.onRunQuickAction(binding, qa)}
+              >
+                ${qa.label}
+              </button>
+            `,
+          )}
+        </div>
+      </div>
     </div>
   `;
 }
@@ -1008,13 +1076,14 @@ function renderMediaControls(
     `;
   }
 
+  const formattedMedia = formatBindingStatus(state);
   return html`
     <div class="inspector-controls">
       <div class="insp-group insp-hero">
         ${renderHeroToggleRow({
           binding,
-          readout: isPlaying ? '播放中' : state.on ? '待机' : '已关',
-          subText: state.source ?? null,
+          readout: formattedMedia.label,
+          subText: state.mediaTitle ?? state.source ?? null,
           on: state.on,
           tone: 'active',
           onToggle: () =>

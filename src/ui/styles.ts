@@ -38,19 +38,20 @@ export const hakoniwaCardStyles = css`
       cursor: pointer;
     }
 
-    button:focus-visible,
-    .stage:focus-visible,
-    .drawer:focus-visible {
+    button:focus-visible {
       outline: 2px solid var(--_focus);
       outline-offset: 2px;
     }
 
-    .stage:focus-visible {
+    .stage:focus-visible[data-kbd-focus='true'] {
+      outline: 2px solid color-mix(in oklab, var(--_ink) 36%, transparent);
       outline-offset: -3px;
     }
 
+    .stage:focus:not([data-kbd-focus='true']),
+    .drawer:focus,
     .drawer:focus-visible {
-      outline-offset: -2px;
+      outline: none;
     }
 
     .sr-only {
@@ -315,7 +316,7 @@ export const hakoniwaCardStyles = css`
       z-index: 7;
     }
 
-    .stage:focus-visible ~ .stage-kbd-hint {
+    .stage-kbd-hint[data-visible='true'] {
       opacity: 1;
     }
 
@@ -626,6 +627,34 @@ export const hakoniwaCardStyles = css`
       transition: opacity 0.14s ease;
     }
 
+    .view-menu-mode-row {
+      display: none;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--_hover-bg);
+    }
+
+    .view-menu-mode-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-block-size: max(32px, var(--_target-size));
+      padding: 0 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--_ink-muted);
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+
+    .view-menu-mode-btn[aria-pressed='true'] {
+      background: var(--_surface-solid);
+      color: var(--_ink);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    }
+
     .view-menu-actions {
       display: inline-flex;
       flex-wrap: wrap;
@@ -781,20 +810,20 @@ export const hakoniwaCardStyles = css`
 
     .speech-bubble-card {
       display: flex;
-      align-items: flex-start;
-      gap: 8px;
+      align-items: center;
+      gap: 10px;
       background: var(--_surface);
-      backdrop-filter: blur(14px) saturate(1.15);
-      -webkit-backdrop-filter: blur(14px) saturate(1.15);
+      backdrop-filter: blur(16px) saturate(1.18);
+      -webkit-backdrop-filter: blur(16px) saturate(1.18);
       border: 1px solid var(--_hairline-strong);
-      border-radius: 12px;
-      padding: 7px 8px 7px 12px;
+      border-radius: 14px;
+      padding: 8px 9px 8px 14px;
       box-shadow: var(--_shadow-dock);
       font-size: 12.5px;
       line-height: 1.45;
       color: var(--_ink);
       width: max-content;
-      max-width: min(300px, calc(100cqi - 24px));
+      max-width: min(304px, calc(100cqi - 24px));
       box-sizing: border-box;
       white-space: normal;
       overflow-wrap: anywhere;
@@ -802,25 +831,39 @@ export const hakoniwaCardStyles = css`
       position: relative;
     }
 
-    .speech-bubble-content {
-      min-width: 0;
-      flex: 1;
+    .speech-bubble-card[data-titled='true'] {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 5px;
+      padding: 10px 12px 11px 14px;
+    }
+
+    .speech-bubble-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
     }
 
     .speech-bubble-focus-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-inline-size: max(28px, var(--_target-size));
-      min-block-size: max(28px, var(--_target-size));
-      border-radius: 8px;
-      color: var(--_ink-subtle);
+      min-block-size: max(26px, var(--_target-size));
+      padding: 0 9px;
+      border-radius: 999px;
+      background: var(--_hover-bg);
+      color: var(--_ink-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
       flex: none;
       transition: background-color 0.14s ease, color 0.14s ease, scale 0.12s ease;
     }
 
     .speech-bubble-focus-btn:hover {
-      background: var(--_hover-bg);
+      background: var(--_active-bg);
       color: var(--_ink);
     }
 
@@ -830,44 +873,28 @@ export const hakoniwaCardStyles = css`
     }
 
     .speech-bubble-focus-btn:active {
-      scale: 0.95;
+      scale: 0.96;
     }
 
     .speech-bubble-title {
       font-size: 12.5px;
       font-weight: 600;
+      line-height: 1.3;
       color: var(--_ink);
-      margin-bottom: 3px;
+      min-width: 0;
     }
 
     .speech-bubble-body {
-      font-size: 12px;
+      font-size: 12.5px;
+      line-height: 1.45;
       color: var(--_ink-muted);
+      min-width: 0;
+      flex: 1;
     }
 
-    .speech-bubble-card:not(:has(.speech-bubble-title)) .speech-bubble-body {
+    .speech-bubble-card[data-titled='false'] .speech-bubble-body {
       font-weight: 500;
       color: var(--_ink);
-    }
-
-    .speech-bubble-arrow {
-      top: 100%;
-      width: 8px;
-      height: 8px;
-      background: var(--_surface-solid);
-      border-right: 1px solid var(--_hairline-strong);
-      border-bottom: 1px solid var(--_hairline-strong);
-      transform: translateY(-4px) rotate(45deg);
-    }
-
-    .speech-bubble[data-placement='bottom'] .speech-bubble-arrow {
-      top: auto;
-      bottom: 100%;
-      border-right: none;
-      border-bottom: none;
-      border-left: 1px solid var(--_hairline-strong);
-      border-top: 1px solid var(--_hairline-strong);
-      transform: translateY(4px) rotate(45deg);
     }
 
     /* CRAP-aligned non-blocking Inspector Sheet: strong 20px left/right axes, clear primary vs secondary hierarchy */
@@ -1196,7 +1223,15 @@ export const hakoniwaCardStyles = css`
     }
 
     .slider-field[data-dimmed='true'] {
-      opacity: 0.44;
+      opacity: 0.62;
+    }
+
+    .slider-field[data-dimmed='true'] input.hakoniwa-slider:not([data-variant='kelvin']) {
+      --_track-fill: color-mix(in oklab, var(--_ink-subtle) 42%, transparent);
+    }
+
+    .slider-field[data-dimmed='true'] ha-control-slider.hakoniwa-ha-slider {
+      --control-slider-color: var(--_ink-subtle);
     }
 
     .slider-label-row {
@@ -1412,22 +1447,95 @@ export const hakoniwaCardStyles = css`
       border-color: rgba(244, 241, 236, 0.36);
     }
 
-    .temp-stepper {
-      display: flex;
+    .climate-stepper-hero {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
       align-items: center;
-      justify-content: space-between;
+      gap: 8px;
       width: 100%;
-      gap: 4px;
-      padding: 3px 4px;
-      border-radius: 10px;
+      padding: 6px;
+      border-radius: 12px;
       border: 1px solid var(--_hairline);
       background: var(--_hover-bg);
+      transition: opacity 0.16s ease;
+    }
+
+    .climate-stepper-hero[data-muted='true'] {
+      opacity: 0.65;
+    }
+
+    .climate-stepper-center {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+      padding: 2px 0;
+    }
+
+    .climate-target-value {
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      font-family: var(--_mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--_ink);
+    }
+
+    .climate-current-sub {
+      margin-top: 2px;
+      font-size: 11.5px;
+      color: var(--_ink-subtle);
+      font-family: var(--_mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .insp-telemetry-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .vacuum-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .insp-btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-block-size: max(36px, var(--_target-size));
+      padding: 0 16px;
+      border-radius: 999px;
+      background: var(--_accent);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: opacity 0.14s ease, scale 0.12s ease;
+    }
+
+    .shell[data-surface='night'] .insp-btn-primary {
+      color: #161513;
+    }
+
+    .insp-btn-primary:hover {
+      opacity: 0.92;
+    }
+
+    .insp-btn-primary:active {
+      scale: 0.97;
     }
 
     .stepper-btn {
-      min-inline-size: max(36px, var(--_target-size));
-      min-block-size: max(34px, var(--_target-size));
-      border-radius: 8px;
+      min-inline-size: max(40px, var(--_target-size));
+      min-block-size: max(40px, var(--_target-size));
+      border-radius: 9px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -1444,16 +1552,6 @@ export const hakoniwaCardStyles = css`
     .stepper-btn:disabled {
       opacity: 0.35;
       cursor: not-allowed;
-    }
-
-    .stepper-value {
-      flex: 1;
-      text-align: center;
-      font-family: var(--_mono);
-      font-size: 12.5px;
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
-      color: var(--_ink-muted);
     }
 
     .swatch-row {
@@ -1778,21 +1876,21 @@ export const hakoniwaCardStyles = css`
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 13px 16px 11px;
-      border-bottom: 1px solid var(--_hairline);
+      padding: 14px 18px 10px;
     }
 
     .drawer-title {
       margin: 0;
-      font-size: 13.5px;
+      font-size: 14px;
       font-weight: 600;
       color: var(--_ink);
       text-wrap: balance;
     }
 
     .drawer-close {
-      min-inline-size: var(--_target-size);
-      min-block-size: var(--_target-size);
+      min-inline-size: max(32px, var(--_target-size));
+      min-block-size: max(32px, var(--_target-size));
+      margin-inline-end: -6px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -1807,17 +1905,61 @@ export const hakoniwaCardStyles = css`
       color: var(--_ink);
     }
 
+    .drawer-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--_hairline);
+      gap: 4px;
+    }
+
+    .drawer-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-block-size: max(36px, var(--_target-size));
+      padding: 0 8px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--_ink-subtle);
+      transition: color 0.15s ease;
+    }
+
+    .drawer-tab:hover {
+      color: var(--_ink);
+    }
+
+    .drawer-tab[aria-selected='true'] {
+      color: var(--_ink);
+    }
+
+    .drawer-tab[aria-selected='true']::after {
+      content: '';
+      position: absolute;
+      inset: auto 10px 0 10px;
+      border-block-end: 2px solid var(--_ink);
+    }
+
+    .drawer-tab-count {
+      font-size: 11px;
+      font-family: var(--_mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--_ink-subtle);
+    }
+
     .drawer-body {
       overflow-y: auto;
       overscroll-behavior: contain;
-      padding: 0 16px 12px;
+      padding: 0 18px 16px;
     }
 
     .drawer-env-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 12px;
-      padding: 13px 0;
+      padding: 14px 0 12px;
       border-bottom: 1px solid var(--_hairline);
     }
 
@@ -1848,7 +1990,7 @@ export const hakoniwaCardStyles = css`
     }
 
     .drawer-section-title {
-      margin: 12px 0 4px;
+      margin: 16px 0 6px;
       display: flex;
       align-items: baseline;
       justify-content: space-between;
@@ -1871,30 +2013,34 @@ export const hakoniwaCardStyles = css`
       list-style: none;
       margin: 0;
       padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
     }
 
     .device-row {
-      display: flex;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 40px;
       align-items: center;
       gap: 6px;
-      border-bottom: 1px solid var(--_hairline);
     }
 
-    .device-row:last-child {
-      border-bottom: 0;
+    .device-list[data-readonly='true'] .device-row {
+      grid-template-columns: minmax(0, 1fr);
     }
 
     .device-main-btn {
       flex: 1;
       min-width: 0;
-      min-block-size: 44px;
+      min-block-size: 42px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 8px 4px;
+      padding: 7px 6px 7px 4px;
+      margin-inline-start: -4px;
       text-align: left;
-      border-radius: 8px;
+      border-radius: 9px;
       transition: background-color 0.15s ease;
     }
 
@@ -1927,7 +2073,7 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-sub {
-      margin-top: 1px;
+      margin-top: 2px;
       font-size: 11px;
       color: var(--_ink-subtle);
       font-family: var(--_mono);
@@ -1943,6 +2089,7 @@ export const hakoniwaCardStyles = css`
       font-family: var(--_mono);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+      text-align: right;
       flex: none;
     }
 
@@ -1952,8 +2099,9 @@ export const hakoniwaCardStyles = css`
     }
 
     .device-power-btn {
-      min-inline-size: max(38px, var(--_target-size));
-      min-block-size: max(38px, var(--_target-size));
+      width: 36px;
+      height: 36px;
+      justify-self: center;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -1962,8 +2110,33 @@ export const hakoniwaCardStyles = css`
       background: transparent;
       color: var(--_ink-muted);
       flex: none;
-      margin-inline-start: 6px;
       transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+
+    @media (pointer: coarse) {
+      .device-row {
+        grid-template-columns: minmax(0, 1fr) 44px;
+      }
+
+      .device-power-btn {
+        width: 40px;
+        height: 40px;
+      }
+    }
+
+    .device-row-chevron {
+      justify-self: center;
+      font-size: 14px;
+      line-height: 1;
+      color: var(--_ink-subtle);
+      opacity: 0.45;
+      pointer-events: none;
+      transition: opacity 0.14s ease, color 0.14s ease;
+    }
+
+    .device-row:hover .device-row-chevron {
+      opacity: 0.9;
+      color: var(--_ink);
     }
 
     .device-power-btn:hover {
@@ -1993,33 +2166,38 @@ export const hakoniwaCardStyles = css`
       opacity: 0.72;
     }
 
-    .device-power-btn .power-icon,
-    .device-focus-btn .power-icon {
+    .device-power-btn .power-icon {
       width: 15px;
       height: 15px;
     }
 
-    .device-focus-btn {
-      min-inline-size: max(38px, var(--_target-size));
-      min-block-size: max(38px, var(--_target-size));
-      display: inline-flex;
+    .exhibit-row {
+      display: block;
+    }
+
+    .exhibit-row-btn {
+      width: calc(100% + 12px);
+      margin-inline: -6px;
+      min-block-size: 40px;
+      padding: 7px 6px;
+      display: flex;
       align-items: center;
-      justify-content: center;
-      border-radius: 999px;
-      color: var(--_ink-subtle);
-      flex: none;
-      margin-inline-start: 4px;
-      transition: background-color 0.14s ease, color 0.14s ease;
+      justify-content: space-between;
+      gap: 10px;
+      border-radius: 9px;
+      text-align: left;
+      transition: background-color 0.14s ease;
     }
 
-    .device-focus-btn:hover {
+    .exhibit-row-btn:hover {
       background: var(--_hover-bg);
-      color: var(--_ink);
     }
 
-    .device-focus-btn[data-active='true'] {
-      background: var(--_accent-soft);
-      color: var(--_accent);
+    .exhibit-row-room {
+      font-size: 11.5px;
+      color: var(--_ink-subtle);
+      white-space: nowrap;
+      flex: none;
     }
 
     .drawer-empty {
@@ -2227,16 +2405,26 @@ export const hakoniwaCardStyles = css`
 
       .control-dock {
         bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-        padding: 3px 10px;
+        padding: 3px 8px;
+      }
+
+      .dock-mode-group,
+      .dock-mode-divider {
+        display: none;
+      }
+
+      .view-menu-mode-row {
+        display: grid;
       }
 
       .dock-tab {
+        min-inline-size: 40px;
         padding: 0 7px;
         font-size: 12px;
       }
 
       .dock-divider {
-        margin: 0 7px;
+        margin: 0 6px;
       }
 
       .drawer {
@@ -2245,7 +2433,7 @@ export const hakoniwaCardStyles = css`
         right: 12px;
         bottom: calc(68px + env(safe-area-inset-bottom, 0px));
         width: auto;
-        max-height: 54%;
+        max-height: 58%;
         transform: translateY(8px) scale(0.99);
       }
 
@@ -2272,7 +2460,7 @@ export const hakoniwaCardStyles = css`
       }
 
       .speech-bubble-card {
-        max-width: min(232px, calc(100cqi - 28px));
+        max-width: min(248px, calc(100cqi - 24px));
       }
 
       .speech-bubble-body {
@@ -2288,7 +2476,7 @@ export const hakoniwaCardStyles = css`
         right: 12px;
         bottom: calc(12px + env(safe-area-inset-bottom, 0px));
         width: auto;
-        max-height: min(320px, 48%);
+        max-height: min(460px, 64%);
         transform: translateY(14px) scale(0.985);
       }
 
@@ -2333,10 +2521,15 @@ export const hakoniwaCardStyles = css`
       }
 
       .insp-pill[aria-pressed='true'],
+      .insp-btn-primary,
       .transport-primary {
         background: Highlight;
         color: HighlightText;
         border-color: Highlight;
+      }
+
+      .drawer-tab[aria-selected='true']::after {
+        border-block-end-color: Highlight;
       }
 
       .insp-switch-track {

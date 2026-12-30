@@ -77,7 +77,8 @@ export function resolveCanvasTapOutcome(
 }
 
 /**
- * Layered Esc unwind order: native modal dialog -> foreground overlay -> hover cue -> close-up focus.
+ * Layered Esc unwind order: native modal dialog -> foreground overlay -> close-up focus -> hover cue.
+ * Hover never traps Esc when the camera is zoomed into a close-up target.
  */
 export function resolveEscapeKeyOutcome(ctx: {
   hasConfirmDialog: boolean;
@@ -87,8 +88,8 @@ export function resolveEscapeKeyOutcome(ctx: {
 }): EscapeKeyOutcome {
   if (ctx.hasConfirmDialog) return 'native_dialog';
   if (ctx.foreground.kind !== 'none') return 'dismiss_foreground';
-  if (ctx.hasHover) return 'clear_hover';
   if (ctx.hasFocusedTarget) return 'exit_focus';
+  if (ctx.hasHover) return 'clear_hover';
   return 'noop';
 }
 
@@ -161,21 +162,21 @@ export function isDrawerControllablePowerBinding(
 }
 
 /**
- * Formats a concise single-line primary hover cue (name + current state + action hint) without
- * duplicating personal stories that belong in click bubbles or the Inspector Sheet.
+ * Formats a concise, scannable hover cue (name + terse state only) without cluttering hover tags
+ * with repeated interaction instructions or personal stories.
  */
 export function formatHoverCue(
   target: InteractiveTargetRef,
   item: { binding?: DeviceBindingConfig; exhibit?: ExhibitConfig },
   states: EntityStateMap,
-  readOnly: boolean,
+  _readOnly: boolean,
   pendingIntent?: PendingIntent,
-  showInspectHint = false,
+  _showInspectHint = false,
 ): { title: string; cue: string; tone: ReturnType<typeof formatBindingStatus>['tone'] } | null {
   if (target.kind === 'exhibit' && item.exhibit) {
     return {
       title: item.exhibit.name,
-      cue: showInspectHint ? '戳一下 · 右键拉近' : '戳一下',
+      cue: '',
       tone: 'idle',
     };
   }
@@ -189,44 +190,11 @@ export function formatHoverCue(
         pendingIntent === 'turn_on' ? '正在开启' : pendingIntent === 'turn_off' ? '正在关闭' : '同步中';
       return { title: binding.name, cue: pendingText, tone: formatted.tone };
     }
-    if (state.availability !== 'available') {
-      return { title: binding.name, cue: formatted.label, tone: formatted.tone };
-    }
-    if (readOnly) {
-      return { title: binding.name, cue: `${formatted.label} · 点击查看`, tone: formatted.tone };
-    }
-    const domain = getEntityDomain(binding.entity);
-    const inspectSuffix =
-      showInspectHint && domain !== 'sensor' && domain !== 'binary_sensor' ? ' · 右键调节' : '';
-    if (binding.tap_action === 'animate') {
-      return { title: binding.name, cue: `${formatted.label} · 点击互动${inspectSuffix}`, tone: formatted.tone };
-    }
-    if (binding.tap_action === 'more-info') {
-      return { title: binding.name, cue: `${formatted.label} · 点击查看`, tone: formatted.tone };
-    }
-    if (domain === 'sensor' || domain === 'binary_sensor') {
-      return { title: binding.name, cue: formatted.label, tone: formatted.tone };
-    }
-    if (binding.tap_action === 'call-service') {
-      return { title: binding.name, cue: `${formatted.label} · 点击执行`, tone: formatted.tone };
-    }
-    if (DIRECT_TOGGLE_DOMAINS.has(domain)) {
-      const isOn = 'on' in state ? state.on : false;
-      const actionCue =
-        domain === 'switch' && binding.confirm_control !== false
-          ? isOn
-            ? '点击确认关闭'
-            : '点击确认开启'
-          : isOn
-            ? '点击关闭'
-            : '点击开启';
-      return {
-        title: binding.name,
-        cue: `${formatted.label} · ${actionCue}${inspectSuffix}`,
-        tone: formatted.tone,
-      };
-    }
-    return { title: binding.name, cue: `${formatted.label}${inspectSuffix}`, tone: formatted.tone };
+    return {
+      title: binding.name,
+      cue: formatted.label,
+      tone: formatted.tone,
+    };
   }
 
   return null;

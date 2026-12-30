@@ -261,17 +261,16 @@ test('formatGestureHintText adapts cleanly across desktop/touch, 3D/2D, and writ
   );
   assert.match(formatGestureHintText({ isTouch: false, readOnly: false, viewMode: '2d' }), /拖动平移/);
 
-  // Hover cue appends right-click inspect/focus hint only before user has learned
+  // Hover cue stays crisp (name + terse state only, zero instructional noise)
   const lamp = { id: 'lamp', object: 'Lamp', entity: 'light.lamp', name: '台灯' };
   const states = { 'light.lamp': { entity_id: 'light.lamp', state: 'on', attributes: { brightness: 200 } } };
-  const withHint = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, true);
-  const learned = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, false);
-  assert.ok(withHint?.cue.includes('右键调节'));
-  assert.equal(learned?.cue.includes('右键调节'), false);
+  const lampCue = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, true);
+  assert.equal(lampCue?.title, '台灯');
+  assert.equal(lampCue?.cue, '开启 · 78%');
+  assert.equal(lampCue?.cue.includes('右键'), false);
 
   const shark = { id: 'shark', object: 'Shark', name: '大鲨鱼', interaction: 'shark_wiggle' as const };
-  const exhibitHint = formatHoverCue({ kind: 'exhibit', id: 'shark' }, { exhibit: shark }, states, false, undefined, true);
-  const exhibitLearned = formatHoverCue({ kind: 'exhibit', id: 'shark' }, { exhibit: shark }, states, false, undefined, false);
-  assert.equal(exhibitHint?.cue, '戳一下 · 右键拉近');
-  assert.equal(exhibitLearned?.cue, '戳一下');
+  const exhibitCue = formatHoverCue({ kind: 'exhibit', id: 'shark' }, { exhibit: shark }, states, false, undefined, true);
+  assert.equal(exhibitCue?.title, '大鲨鱼');
+  assert.equal(exhibitCue?.cue, '');
 });

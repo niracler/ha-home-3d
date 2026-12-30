@@ -41,6 +41,7 @@ import {
   formatPendingStatusLabel,
   formatUnconfirmedTimeoutMessage,
   groupBindingsByRoom,
+  groupExhibitsByCategory,
   isNightSurface,
   summarizeLiveBindings,
 } from './format.ts';
@@ -57,7 +58,6 @@ import {
 } from './foreground-state.ts';
 import {
   renderControlIcon,
-  renderFocusZoomGlyph,
   renderInspectorSheet,
   renderPowerGlyph,
   type InspectedTarget,
@@ -114,7 +114,6 @@ interface SliderThrottleEntry {
 
 const TOAST_DURATION_MS = 2400;
 const BUBBLE_DURATION_MS = 4500;
-const GESTURE_HINT_DURATION_MS = 9000;
 const SLIDER_THROTTLE_MS = 120;
 const OPTIMISTIC_TIMEOUT_MS = 6000;
 const MARKER_LONG_PRESS_MS = 420;
@@ -170,7 +169,8 @@ export class HakoniwaCardElement extends LitElement {
     _pendingConfirm: { state: true },
     _busyEntities: { state: true },
     _gestureHintLearned: { state: true },
-    _mobileHintOpen: { state: true },
+    _drawerTab: { state: true },
+    _stageKbdFocus: { state: true },
   };
 
   declare showMarkers: boolean;
@@ -192,7 +192,8 @@ export class HakoniwaCardElement extends LitElement {
   declare private _pendingConfirm: PendingConfirm | null;
   declare private _busyEntities: ReadonlySet<string>;
   declare private _gestureHintLearned: boolean;
-  declare private _mobileHintOpen: boolean;
+  declare private _drawerTab: 'devices' | 'exhibits';
+  declare private _stageKbdFocus: boolean;
 
   private get _drawerOpen(): boolean {
     return this._foreground.kind === 'drawer';
@@ -235,7 +236,6 @@ export class HakoniwaCardElement extends LitElement {
   private hoverPosSeq = 0;
   private bubblePosSeq = 0;
   private viewMenuPosSeq = 0;
-  private mobileHintTimer: number | null = null;
   private announceRaf: number | null = null;
   private markerLongPressTimer: number | null = null;
   private markerSuppressCleanupTimer: number | null = null;
@@ -246,6 +246,7 @@ export class HakoniwaCardElement extends LitElement {
   private hoveringTooltip = false;
   private inspectorReturnFocusEl: HTMLElement | null = null;
   private dialogPressedOutside = false;
+  private stagePointerDownAt = 0;
 
   private readonly serviceQueue = new EntityServiceQueue((busy) => {
     if (!this.isConnected) return;
@@ -291,7 +292,8 @@ export class HakoniwaCardElement extends LitElement {
     this._pendingConfirm = null;
     this._busyEntities = new Set();
     this._gestureHintLearned = readGestureHintLearned();
-    this._mobileHintOpen = false;
+    this._drawerTab = 'devices';
+    this._stageKbdFocus = false;
   }
 
   static getStubConfig(): Record<string, unknown> {
@@ -502,7 +504,6 @@ export class HakoniwaCardElement extends LitElement {
     if (open) {
       this.clearBubbleTimer();
       this.clearHover();
-      this._mobileHintOpen = false;
       this._foreground = { kind: 'view_menu' };
     } else if (this._foreground.kind === 'view_menu') {
       this._foreground = { kind: 'none' };
@@ -619,7 +620,6 @@ export class HakoniwaCardElement extends LitElement {
     if (open) {
       this.clearBubbleTimer();
       this.clearHover();
-      this._mobileHintOpen = false;
       this._foreground = { kind: 'drawer' };
     } else if (this._foreground.kind === 'drawer') {
       this._foreground = { kind: 'none' };
@@ -665,24 +665,26 @@ export class HakoniwaCardElement extends LitElement {
     if (target) {
       const sheetEl = this.renderRoot.querySelector<HTMLElement>('.inspector-sheet');
       const activeEl = this.shadowRoot?.activeElement;
-      if (
-        !prevTarget &&
-        activeEl instanceof HTMLElement &&
-        (!sheetEl || !sheetEl.contains(activeEl))
-      ) {
-        this.inspectorReturnFocusEl = activeEl;
-      } else if (!prevTarget) {
+      if (!prevTarget) {
         this.inspectorReturnFocusEl = options?.manageFocus
-          ? (this.renderRoot.querySelector<HTMLElement>(
+          ? this.renderRoot.querySelector<HTMLElement>(
               `.marker-dot-btn[data-binding-id="${target.id}"]`,
-            ) ?? this.renderRoot.querySelector<HTMLElement>('.stage'))
-          : null;
+            )
+          : activeEl instanceof HTMLElement &&
+              !activeEl.classList.contains('stage') &&
+              (!sheetEl || !sheetEl.contains(activeEl))
+            ? activeEl
+            : null;
+      }
+
+      // Synchronize close-up focus state so top-left title and camera never contradict the new Inspector target.
+      if (this._focusedTarget && this._focusedTarget.id !== target.id) {
+        this.engine?.exitFocus(true);
       }
 
       this.clearBubbleTimer();
       this._foreground = { kind: 'inspector', target };
       this.engine?.setInspectedTarget(target.id);
-      this._mobileHintOpen = false;
       this.clearHover();
       if (options?.fromUser) {
         this.markGestureHintLearned();
@@ -747,7 +749,7 @@ export class HakoniwaCardElement extends LitElement {
     this.inspectorReturnFocusEl = null;
     await this.updateComplete;
     if (!this.isConnected || this._inspectedTarget) return;
-    if (returnEl && returnEl.isConnected && !returnEl.closest('[inert]')) {
+    if (returnEl && returnEl.isConnected && !returnEl.closest('[inert]') && !returnEl.classList.contains('stage')) {
       returnEl.focus({ preventScroll: true });
       if (this.shadowRoot?.activeElement === returnEl) {
         return;
@@ -755,19 +757,12 @@ export class HakoniwaCardElement extends LitElement {
     }
     if (returnEl?.closest('#hakoniwa-status-drawer')) {
       this.renderRoot.querySelector<HTMLElement>('.live-trigger')?.focus({ preventScroll: true });
-      return;
     }
-    this.renderRoot.querySelector<HTMLElement>('.stage')?.focus({ preventScroll: true });
   }
 
   private markGestureHintLearned(): void {
     if (this._gestureHintLearned) return;
     this._gestureHintLearned = true;
-    this._mobileHintOpen = false;
-    if (this.mobileHintTimer !== null) {
-      window.clearTimeout(this.mobileHintTimer);
-      this.mobileHintTimer = null;
-    }
     writeGestureHintLearned();
   }
 
@@ -778,20 +773,6 @@ export class HakoniwaCardElement extends LitElement {
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(pointer: coarse)').matches)
     );
-  }
-
-  private maybeShowMobileHint(): void {
-    if (this._gestureHintLearned || this._inspectedTarget || this._drawerOpen || this._viewMenuOpen) {
-      return;
-    }
-    if (this.mobileHintTimer !== null) {
-      window.clearTimeout(this.mobileHintTimer);
-    }
-    this._mobileHintOpen = true;
-    this.mobileHintTimer = window.setTimeout(() => {
-      this.mobileHintTimer = null;
-      this._mobileHintOpen = false;
-    }, GESTURE_HINT_DURATION_MS);
   }
 
   /** Programmatic helper for dev preview & testing harnesses. */
@@ -947,9 +928,6 @@ export class HakoniwaCardElement extends LitElement {
         onInteractionChange: (interacting: boolean) => {
           const shell = this.renderRoot.querySelector<HTMLElement>('.shell');
           shell?.classList.toggle('is-interacting', interacting);
-          if (interacting && this._mobileHintOpen) {
-            this._mobileHintOpen = false;
-          }
         },
         onFrameRendered: (markers) => {
           this.latestMarkers.clear();
@@ -983,7 +961,6 @@ export class HakoniwaCardElement extends LitElement {
       this.loadedDioramaSignature = targetSignature;
       this._loading = false;
       this._loadError = null;
-      this.maybeShowMobileHint();
       this.dispatchEvent(
         new CustomEvent('hakoniwa-ready', {
           bubbles: true,
@@ -1019,10 +996,6 @@ export class HakoniwaCardElement extends LitElement {
     if (this.bubbleTimer !== null) {
       window.clearTimeout(this.bubbleTimer);
       this.bubbleTimer = null;
-    }
-    if (this.mobileHintTimer !== null) {
-      window.clearTimeout(this.mobileHintTimer);
-      this.mobileHintTimer = null;
     }
     if (this.announceRaf !== null) {
       window.cancelAnimationFrame(this.announceRaf);
@@ -1176,12 +1149,10 @@ export class HakoniwaCardElement extends LitElement {
       const anchor = bubbleId ? this.engine?.getTargetScreenAnchor(bubbleId) : null;
       if (stage && anchor && anchor.visible && stageWidth > 0 && stageHeight > 0) {
         const seq = ++this.bubblePosSeq;
-        const arrowEl = bubbleEl.querySelector<HTMLElement>('.floating-arrow');
         void positionFloatingElement(createPointVirtualElement(stage, anchor), bubbleEl, stage, {
           placement: 'top',
-          offsetPx: 16,
+          offsetPx: 14,
           padding: this.measureBaseSafeArea(),
-          arrowEl,
         }).then(() => {
           if (seq === this.bubblePosSeq && this._foreground.kind === 'bubble' && this._foreground.targetId === bubbleId) {
             bubbleEl.dataset.visible = 'true';
@@ -1195,9 +1166,11 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private toggleFocusTarget(targetId: string): void {
-    this._mobileHintOpen = false;
     if (this._focusedTarget?.id === targetId) {
       this.engine?.exitFocus(true);
+      if (this._foreground.kind === 'bubble' && this._foreground.targetId === targetId) {
+        this.dismissForeground({ restoreFocus: false });
+      }
     } else {
       if (this._foreground.kind === 'drawer' || this._foreground.kind === 'view_menu') {
         this.dismissForeground({ restoreFocus: false });
@@ -1582,7 +1555,6 @@ export class HakoniwaCardElement extends LitElement {
     binding: DeviceBindingConfig,
     options?: { alreadyAnimated?: boolean },
   ): void {
-    this._mobileHintOpen = false;
     const states = this.getEffectiveStates();
     const state = describeBindingState(binding, states);
 
@@ -1831,6 +1803,13 @@ export class HakoniwaCardElement extends LitElement {
       this.clearHover();
     } else if (outcome === 'exit_focus') {
       this.engine?.exitFocus(true);
+    }
+    if (outcome !== 'native_dialog') {
+      this._stageKbdFocus = false;
+      const active = this.shadowRoot?.activeElement;
+      if (active instanceof HTMLElement && active.classList.contains('stage')) {
+        active.blur();
+      }
     }
   };
 
@@ -2107,7 +2086,7 @@ export class HakoniwaCardElement extends LitElement {
                     ? html`<span class="status-dot" data-tone=${cue.tone} aria-hidden="true"></span>`
                     : nothing}
                   <span class="hover-tag-name">${cue.title}</span>
-                  <span class="hover-tag-state">${cue.cue}</span>
+                  ${cue.cue ? html`<span class="hover-tag-state">${cue.cue}</span>` : nothing}
                 </div>
               </div>
               <span class="floating-arrow hover-tag-arrow" aria-hidden="true"></span>
@@ -2121,6 +2100,24 @@ export class HakoniwaCardElement extends LitElement {
     const bubble = this._speechBubble;
     const isFocused = Boolean(bubble.open && this._focusedTarget?.id === bubble.targetId);
     const activeToken = this._foreground.kind === 'bubble' ? this._foreground.token : null;
+    const focusActionLabel = isFocused ? '退出' : '拉近';
+    const focusButton = html`
+      <button
+        type="button"
+        class="speech-bubble-focus-btn"
+        data-active=${isFocused ? 'true' : 'false'}
+        aria-pressed=${isFocused ? 'true' : 'false'}
+        aria-label=${isFocused ? '退出特写' : '拉近查看'}
+        @pointerdown=${(ev: PointerEvent) => ev.stopPropagation()}
+        @click=${(ev: MouseEvent) => {
+          ev.stopPropagation();
+          this.toggleFocusTarget(bubble.targetId);
+        }}
+      >
+        ${focusActionLabel}
+      </button>
+    `;
+
     return html`
       <div
         class="speech-bubble"
@@ -2132,6 +2129,7 @@ export class HakoniwaCardElement extends LitElement {
           ? html`
               <div
                 class="speech-bubble-card"
+                data-titled=${bubble.title ? 'true' : 'false'}
                 @pointerenter=${() => this.clearBubbleTimer()}
                 @pointerleave=${() => {
                   if (activeToken !== null) {
@@ -2139,29 +2137,19 @@ export class HakoniwaCardElement extends LitElement {
                   }
                 }}
               >
-                <div class="speech-bubble-content">
-                  ${bubble.title
-                    ? html`<div class="speech-bubble-title">${bubble.title}</div>`
-                    : nothing}
-                  <div class="speech-bubble-body">${bubble.text}</div>
-                </div>
-                <button
-                  type="button"
-                  class="speech-bubble-focus-btn"
-                  data-active=${isFocused ? 'true' : 'false'}
-                  aria-pressed=${isFocused ? 'true' : 'false'}
-                  aria-label=${isFocused ? '退出特写' : '拉近查看'}
-                  title=${isFocused ? '退出特写' : '拉近查看'}
-                  @pointerdown=${(ev: PointerEvent) => ev.stopPropagation()}
-                  @click=${(ev: MouseEvent) => {
-                    ev.stopPropagation();
-                    this.toggleFocusTarget(bubble.targetId);
-                  }}
-                >
-                  ${renderFocusZoomGlyph(isFocused)}
-                </button>
+                ${bubble.title
+                  ? html`
+                      <div class="speech-bubble-head">
+                        <div class="speech-bubble-title">${bubble.title}</div>
+                        ${focusButton}
+                      </div>
+                      <div class="speech-bubble-body">${bubble.text}</div>
+                    `
+                  : html`
+                      <div class="speech-bubble-body">${bubble.text}</div>
+                      ${focusButton}
+                    `}
               </div>
-              <span class="floating-arrow speech-bubble-arrow" aria-hidden="true"></span>
             `
           : nothing}
       </div>
@@ -2178,6 +2166,9 @@ export class HakoniwaCardElement extends LitElement {
       envSummary.presenceText || envSummary.temperatureText || envSummary.weatherLabel,
     );
     const bindingGroups = groupBindingsByRoom(config.diorama.rooms, config.diorama.bindings, states);
+    const exhibitGroups = groupExhibitsByCategory(config.diorama.exhibits, config.diorama.rooms);
+    const hasExhibits = exhibitGroups.length > 0;
+    const activeTab = hasExhibits ? this._drawerTab : 'devices';
 
     return html`
       <aside
@@ -2196,184 +2187,227 @@ export class HakoniwaCardElement extends LitElement {
             type="button"
             class="drawer-close"
             aria-label="关闭实时状态抽屉"
-            @click=${() => {
-              void this.toggleDrawer(false, true);
+            @click=${(ev: MouseEvent) => {
+              void this.toggleDrawer(false, ev.detail === 0);
             }}
           >
             ${renderControlIcon('mdi:close', html`<span aria-hidden="true">×</span>`)}
           </button>
         </div>
 
+        ${hasExhibits
+          ? html`
+              <div class="drawer-tabs" role="tablist" aria-label="抽屉内容分类">
+                <button
+                  type="button"
+                  id="hakoniwa-drawer-tab-devices"
+                  role="tab"
+                  class="drawer-tab"
+                  aria-selected=${activeTab === 'devices' ? 'true' : 'false'}
+                  @click=${() => {
+                    this._drawerTab = 'devices';
+                  }}
+                >
+                  <span>设备</span>
+                  <span class="drawer-tab-count">${config.diorama.bindings.length}</span>
+                </button>
+                <button
+                  type="button"
+                  id="hakoniwa-drawer-tab-exhibits"
+                  role="tab"
+                  class="drawer-tab"
+                  aria-selected=${activeTab === 'exhibits' ? 'true' : 'false'}
+                  @click=${() => {
+                    this._drawerTab = 'exhibits';
+                  }}
+                >
+                  <span>收藏</span>
+                  <span class="drawer-tab-count">${config.diorama.exhibits.length}</span>
+                </button>
+              </div>
+            `
+          : nothing}
+
         <div class="drawer-body">
-          ${hasEnv
-            ? html`
-                <div class="drawer-env-grid">
-                  <div>
-                    <div class="env-col-label">
-                      <span class="status-dot" data-tone="active" aria-hidden="true"></span>
-                      <span>住户</span>
+          <div
+            role="tabpanel"
+            aria-labelledby="hakoniwa-drawer-tab-devices"
+            ?hidden=${activeTab !== 'devices'}
+          >
+            ${hasEnv
+              ? html`
+                  <div class="drawer-env-grid">
+                    <div>
+                      <div class="env-col-label">
+                        <span class="status-dot" data-tone="active" aria-hidden="true"></span>
+                        <span>住户</span>
+                      </div>
+                      <div class="env-col-value">${envSummary.presenceText ?? '—'}</div>
+                      <div class="env-col-sub">${overview.summaryText}</div>
                     </div>
-                    <div class="env-col-value">${envSummary.presenceText ?? '—'}</div>
-                    <div class="env-col-sub">${overview.summaryText}</div>
+                    <div>
+                      <div class="env-col-label">
+                        <span class="status-dot" data-tone="idle" aria-hidden="true"></span>
+                        <span>室外</span>
+                      </div>
+                      <div class="env-col-value">${envSummary.temperatureText ?? '—'}</div>
+                      <div class="env-col-sub">
+                        ${[envSummary.humidityText, envSummary.weatherLabel].filter(Boolean).join(' · ') || '暂无天气数据'}
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <div class="env-col-label">
-                      <span class="status-dot" data-tone="idle" aria-hidden="true"></span>
-                      <span>室外</span>
-                    </div>
-                    <div class="env-col-value">${envSummary.temperatureText ?? '—'}</div>
-                    <div class="env-col-sub">
-                      ${[envSummary.humidityText, envSummary.weatherLabel].filter(Boolean).join(' · ') || '暂无天气数据'}
-                    </div>
-                  </div>
-                </div>
-              `
-            : nothing}
+                `
+              : nothing}
 
-          ${bindingGroups.length === 0
-            ? html`<div class="drawer-empty">尚未绑定 Home Assistant 设备</div>`
-            : bindingGroups.map(
-                (group) => html`
-                  <h4 class="drawer-section-title">
-                    <span>${group.roomName}</span>
-                    ${group.illuminanceLabel
-                      ? html`<span class="drawer-section-lux">${group.illuminanceLabel}</span>`
-                      : nothing}
-                  </h4>
-                  <ul class="device-list" role="list">
-                    ${group.bindings.map((binding) => {
-                      const state = describeBindingState(binding, states);
-                      const formatted = formatBindingStatus(state);
-                      const pendingIntent = this.optimisticOverrides.get(binding.entity)?.pendingIntent;
-                      const busy = this._busyEntities.has(binding.entity) || Boolean(pendingIntent);
-                      const showPowerBtn = isDrawerControllablePowerBinding(binding, state, config.read_only);
-                      const isOn = 'on' in state ? state.on : false;
-                      const powerTone: 'warm' | 'cool' | 'active' =
-                        formatted.tone === 'warm' || formatted.tone === 'cool' ? formatted.tone : 'active';
-                      return html`
-                        <li
-                          class="device-row"
-                          @pointerenter=${() => this.engine?.setHoveredBinding(binding.id)}
-                          @pointerleave=${() => this.engine?.setHoveredBinding(null)}
-                        >
-                          <button
-                            type="button"
-                            class="device-main-btn"
-                            data-busy=${busy ? 'true' : 'false'}
-                            aria-busy=${busy ? 'true' : 'false'}
-                            aria-label=${`查看 ${binding.name} 详情，${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}`}
-                            @focus=${(ev: FocusEvent) => {
-                              if (
-                                ev.currentTarget instanceof HTMLElement &&
-                                ev.currentTarget.matches(':focus-visible')
-                              ) {
-                                this.engine?.setHoveredBinding(binding.id);
-                              }
-                            }}
-                            @blur=${() => this.engine?.setHoveredBinding(null)}
-                            @click=${() =>
-                              this.inspectTarget(
-                                { kind: 'binding', id: binding.id },
-                                { manageFocus: true, fromUser: true },
-                              )}
+            ${bindingGroups.length === 0
+              ? html`<div class="drawer-empty">尚未绑定 Home Assistant 设备</div>`
+              : bindingGroups.map(
+                  (group) => html`
+                    <h4 class="drawer-section-title">
+                      <span>${group.roomName}</span>
+                      ${group.illuminanceLabel
+                        ? html`<span class="drawer-section-lux">${group.illuminanceLabel}</span>`
+                        : nothing}
+                    </h4>
+                    <ul
+                      class="device-list"
+                      data-readonly=${config.read_only ? 'true' : 'false'}
+                      role="list"
+                    >
+                      ${group.bindings.map((binding) => {
+                        const state = describeBindingState(binding, states);
+                        const formatted = formatBindingStatus(state);
+                        const pendingIntent = this.optimisticOverrides.get(binding.entity)?.pendingIntent;
+                        const busy = this._busyEntities.has(binding.entity) || Boolean(pendingIntent);
+                        const showPowerBtn = isDrawerControllablePowerBinding(binding, state, config.read_only);
+                        const isOn = 'on' in state ? state.on : false;
+                        const powerTone: 'warm' | 'cool' | 'active' =
+                          formatted.tone === 'warm' || formatted.tone === 'cool' ? formatted.tone : 'active';
+                        return html`
+                          <li
+                            class="device-row"
+                            @pointerenter=${() => this.engine?.setHoveredBinding(binding.id)}
+                            @pointerleave=${() => this.engine?.setHoveredBinding(null)}
                           >
-                            <span class="device-left">
-                              <span class="status-dot" data-tone=${formatted.tone} aria-hidden="true"></span>
-                              <span class="device-text">
-                                <span class="device-name">${binding.name}</span>
-                                ${formatted.detail
-                                  ? html`<div class="device-sub">${formatted.detail}</div>`
-                                  : nothing}
+                            <button
+                              type="button"
+                              class="device-main-btn"
+                              data-busy=${busy ? 'true' : 'false'}
+                              aria-busy=${busy ? 'true' : 'false'}
+                              aria-label=${`查看 ${binding.name} 详情，${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}`}
+                              @focus=${(ev: FocusEvent) => {
+                                if (
+                                  ev.currentTarget instanceof HTMLElement &&
+                                  ev.currentTarget.matches(':focus-visible')
+                                ) {
+                                  this.engine?.setHoveredBinding(binding.id);
+                                }
+                              }}
+                              @blur=${() => this.engine?.setHoveredBinding(null)}
+                              @click=${(ev: MouseEvent) =>
+                                this.inspectTarget(
+                                  { kind: 'binding', id: binding.id },
+                                  { manageFocus: ev.detail === 0, fromUser: true },
+                                )}
+                            >
+                              <span class="device-left">
+                                <span class="status-dot" data-tone=${formatted.tone} aria-hidden="true"></span>
+                                <span class="device-text">
+                                  <span class="device-name">${binding.name}</span>
+                                  ${formatted.detail
+                                    ? html`<div class="device-sub">${formatted.detail}</div>`
+                                    : nothing}
+                                </span>
                               </span>
-                            </span>
-                            <span class="device-state" data-active=${formatted.active ? 'true' : 'false'}>
-                              ${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}
-                            </span>
-                          </button>
-                          ${showPowerBtn
-                            ? html`
-                                <button
-                                  type="button"
-                                  class="device-power-btn"
-                                  data-tone=${powerTone}
-                                  data-pending=${pendingIntent ? 'true' : 'false'}
-                                  aria-pressed=${isOn ? 'true' : 'false'}
-                                  aria-label=${`${isOn ? '关闭' : '开启'} ${binding.name}`}
-                                  @click=${(ev: MouseEvent) => {
-                                    ev.stopPropagation();
-                                    const drawerBody = this.renderRoot.querySelector<HTMLElement>('.drawer-body');
-                                    const savedScrollTop = drawerBody?.scrollTop ?? 0;
-                                    this.handleInspectorTogglePower(binding);
-                                    void this.updateComplete.then(() => {
-                                      if (drawerBody && drawerBody.isConnected) {
-                                        drawerBody.scrollTop = savedScrollTop;
-                                      }
-                                    });
-                                  }}
-                                >
-                                  ${renderPowerGlyph()}
-                                </button>
-                              `
-                            : nothing}
-                        </li>
-                      `;
-                    })}
-                  </ul>
-                `,
-              )}
+                              <span class="device-state" data-active=${formatted.active ? 'true' : 'false'}>
+                                ${pendingIntent ? formatPendingStatusLabel(pendingIntent) : formatted.label}
+                              </span>
+                            </button>
+                            ${!config.read_only
+                              ? showPowerBtn
+                                ? html`
+                                    <button
+                                      type="button"
+                                      class="device-power-btn"
+                                      data-tone=${powerTone}
+                                      data-pending=${pendingIntent ? 'true' : 'false'}
+                                      aria-pressed=${isOn ? 'true' : 'false'}
+                                      aria-label=${`${isOn ? '关闭' : '开启'} ${binding.name}`}
+                                      @click=${(ev: MouseEvent) => {
+                                        ev.stopPropagation();
+                                        const drawerBody = this.renderRoot.querySelector<HTMLElement>('.drawer-body');
+                                        const savedScrollTop = drawerBody?.scrollTop ?? 0;
+                                        this.handleInspectorTogglePower(binding);
+                                        void this.updateComplete.then(() => {
+                                          if (drawerBody && drawerBody.isConnected) {
+                                            drawerBody.scrollTop = savedScrollTop;
+                                          }
+                                        });
+                                      }}
+                                    >
+                                      ${renderPowerGlyph()}
+                                    </button>
+                                  `
+                                : html`<span class="device-row-chevron" aria-hidden="true">›</span>`
+                              : nothing}
+                          </li>
+                        `;
+                      })}
+                    </ul>
+                  `,
+                )}
+          </div>
 
-          ${config.diorama.exhibits.length > 0
+          ${hasExhibits
             ? html`
-                <h4 class="drawer-section-title">空间展品</h4>
-                <ul class="device-list" role="list">
-                  ${config.diorama.exhibits.map(
-                    (exhibit) => html`
-                      <li
-                        class="device-row"
-                        @pointerenter=${() => this.engine?.setHoveredTarget(exhibit.id)}
-                        @pointerleave=${() => this.engine?.setHoveredTarget(null)}
-                      >
-                        <button
-                          type="button"
-                          class="device-main-btn"
-                          @focus=${(ev: FocusEvent) => {
-                            if (
-                              ev.currentTarget instanceof HTMLElement &&
-                              ev.currentTarget.matches(':focus-visible')
-                            ) {
-                              this.engine?.setHoveredTarget(exhibit.id);
-                            }
-                          }}
-                          @blur=${() => this.engine?.setHoveredTarget(null)}
-                          @click=${() => this.triggerExhibit(exhibit.id)}
-                        >
-                          <span class="device-left">
-                            <span class="status-dot" data-tone="idle" aria-hidden="true"></span>
-                            <span class="device-text">
-                              <span class="device-name">${exhibit.name}</span>
-                            </span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          class="device-focus-btn"
-                          data-active=${this._focusedTarget?.id === exhibit.id ? 'true' : 'false'}
-                          aria-pressed=${this._focusedTarget?.id === exhibit.id ? 'true' : 'false'}
-                          aria-label=${this._focusedTarget?.id === exhibit.id
-                            ? `退出 ${exhibit.name} 特写`
-                            : `拉近查看 ${exhibit.name}`}
-                          title=${this._focusedTarget?.id === exhibit.id ? '退出特写' : '拉近查看'}
-                          @click=${(ev: MouseEvent) => {
-                            ev.stopPropagation();
-                            this.toggleFocusTarget(exhibit.id);
-                          }}
-                        >
-                          ${renderFocusZoomGlyph(this._focusedTarget?.id === exhibit.id)}
-                        </button>
-                      </li>
+                <div
+                  role="tabpanel"
+                  aria-labelledby="hakoniwa-drawer-tab-exhibits"
+                  ?hidden=${activeTab !== 'exhibits'}
+                >
+                  ${exhibitGroups.map(
+                    (group) => html`
+                      <h4 class="drawer-section-title">
+                        <span>${group.category}</span>
+                      </h4>
+                      <ul class="device-list exhibit-list" role="list">
+                        ${group.items.map(
+                          ({ exhibit, roomName }) => html`
+                            <li
+                              class="exhibit-row"
+                              @pointerenter=${() => this.engine?.setHoveredTarget(exhibit.id)}
+                              @pointerleave=${() => this.engine?.setHoveredTarget(null)}
+                            >
+                              <button
+                                type="button"
+                                class="exhibit-row-btn"
+                                @focus=${(ev: FocusEvent) => {
+                                  if (
+                                    ev.currentTarget instanceof HTMLElement &&
+                                    ev.currentTarget.matches(':focus-visible')
+                                  ) {
+                                    this.engine?.setHoveredTarget(exhibit.id);
+                                  }
+                                }}
+                                @blur=${() => this.engine?.setHoveredTarget(null)}
+                                @click=${() => {
+                                  this.dismissForeground({ restoreFocus: false });
+                                  this.focusObject(exhibit.id, true);
+                                  this.triggerExhibit(exhibit.id);
+                                }}
+                              >
+                                <span class="device-name">${exhibit.name}</span>
+                                ${roomName
+                                  ? html`<span class="exhibit-row-room">${roomName}</span>`
+                                  : nothing}
+                              </button>
+                            </li>
+                          `,
+                        )}
+                      </ul>
                     `,
                   )}
-                </ul>
+                </div>
               `
             : nothing}
         </div>
@@ -2495,9 +2529,24 @@ export class HakoniwaCardElement extends LitElement {
             aria-roledescription="交互式景箱视图"
             aria-label=${config.title ?? 'Hakoniwa 3D/2D 景箱'}
             aria-describedby="hakoniwa-stage-help"
+            data-kbd-focus=${this._stageKbdFocus ? 'true' : 'false'}
+            @pointerdown=${() => {
+              this.stagePointerDownAt = performance.now();
+              this._stageKbdFocus = false;
+            }}
+            @focus=${(ev: FocusEvent) => {
+              const fromPointer = performance.now() - this.stagePointerDownAt < 400;
+              this._stageKbdFocus =
+                !fromPointer &&
+                ev.currentTarget instanceof HTMLElement &&
+                ev.currentTarget.matches(':focus-visible');
+            }}
+            @blur=${() => {
+              this._stageKbdFocus = false;
+            }}
             @keydown=${this.onStageKeyDown}
           ></div>
-          <div class="stage-kbd-hint" aria-hidden="true">
+          <div class="stage-kbd-hint" data-visible=${this._stageKbdFocus ? 'true' : 'false'} aria-hidden="true">
             ${this._viewMode === '2d'
               ? '方向键平移 · +/- 缩放 · 0 全景'
               : '方向键旋转 · +/- 缩放 · 0 全景'}
@@ -2539,8 +2588,8 @@ export class HakoniwaCardElement extends LitElement {
                 class="live-trigger"
                 aria-controls="hakoniwa-status-drawer"
                 aria-expanded=${this._drawerOpen ? 'true' : 'false'}
-                @click=${() => {
-                  void this.toggleDrawer(!this._drawerOpen, true);
+                @click=${(ev: MouseEvent) => {
+                  void this.toggleDrawer(!this._drawerOpen, ev.detail === 0);
                 }}
               >
                 <span class="live-dot" data-offline=${allOffline ? 'true' : 'false'} aria-hidden="true"></span>
@@ -2639,8 +2688,8 @@ export class HakoniwaCardElement extends LitElement {
                 `,
               )}
             </div>
-            <span class="dock-divider" aria-hidden="true"></span>
-            <div class="dock-group" role="group" aria-label="视图模式">
+            <span class="dock-divider dock-mode-divider" aria-hidden="true"></span>
+            <div class="dock-group dock-mode-group" role="group" aria-label="视图模式">
               <button
                 type="button"
                 class="dock-tab mode-tab"
@@ -2667,8 +2716,8 @@ export class HakoniwaCardElement extends LitElement {
               aria-label="视角控制"
               aria-controls="hakoniwa-view-menu"
               aria-expanded=${this._viewMenuOpen ? 'true' : 'false'}
-              @click=${() => {
-                void this.toggleViewMenu(!this._viewMenuOpen, true);
+              @click=${(ev: MouseEvent) => {
+                void this.toggleViewMenu(!this._viewMenuOpen, ev.detail === 0);
               }}
             >
               视角
@@ -2684,6 +2733,26 @@ export class HakoniwaCardElement extends LitElement {
                   aria-label="单指视角控制"
                   data-positioned="false"
                 >
+                  <div class="view-menu-mode-row" role="group" aria-label="视图模式">
+                    <button
+                      type="button"
+                      class="view-menu-mode-btn"
+                      data-mode="2d"
+                      aria-pressed=${this._viewMode === '2d' ? 'true' : 'false'}
+                      @click=${() => this.setViewMode('2d', true, true)}
+                    >
+                      2D 平面
+                    </button>
+                    <button
+                      type="button"
+                      class="view-menu-mode-btn"
+                      data-mode="3d"
+                      aria-pressed=${this._viewMode === '3d' ? 'true' : 'false'}
+                      @click=${() => this.setViewMode('3d', true, true)}
+                    >
+                      3D 立体
+                    </button>
+                  </div>
                   <div class="view-menu-actions">
                     <button
                       type="button"
@@ -2691,7 +2760,7 @@ export class HakoniwaCardElement extends LitElement {
                       aria-label="放大视角"
                       @click=${() => this.engine?.zoomView('in')}
                     >
-                      ${renderControlIcon('mdi:magnify-plus-outline', '+')}
+                      ${renderControlIcon('mdi:plus', '+')}
                       <span>放大</span>
                     </button>
                     <button
@@ -2700,7 +2769,7 @@ export class HakoniwaCardElement extends LitElement {
                       aria-label="缩小视角"
                       @click=${() => this.engine?.zoomView('out')}
                     >
-                      ${renderControlIcon('mdi:magnify-minus-outline', '−')}
+                      ${renderControlIcon('mdi:minus', '−')}
                       <span>缩小</span>
                     </button>
                     <button
@@ -2741,28 +2810,6 @@ export class HakoniwaCardElement extends LitElement {
                       viewMode: this._viewMode,
                     })}
                   </div>
-                </div>
-              `
-            : nothing}
-
-          ${this._mobileHintOpen && !this._inspectedTarget && !this._drawerOpen && !this._viewMenuOpen
-            ? html`
-                <div class="gesture-hint-pill" role="note">
-                  <span class="gesture-hint-text">
-                    ${formatGestureHintText({
-                      isTouch: this.isTouchInput(),
-                      readOnly: config.read_only,
-                      viewMode: this._viewMode,
-                    })}
-                  </span>
-                  <button
-                    type="button"
-                    class="gesture-hint-close"
-                    aria-label="关闭操作提示"
-                    @click=${() => this.markGestureHintLearned()}
-                  >
-                    ×
-                  </button>
                 </div>
               `
             : nothing}
