@@ -12,9 +12,12 @@ import {
   resolveClosestMarkerHit,
 } from '../src/scene/gestures.ts';
 import {
+  buildMediaPlayerPlayPayload,
   buildMusicAssistantPlayPayload,
   isRenderableArtworkUrl,
   parseMusicAssistantLibraryResponse,
+  resolveMediaPresetItems,
+  resolveTurntableItems,
 } from '../src/ui/music-assistant.ts';
 
 test('declutterMarkerPositions separates crowded mobile markers and resolveClosestMarkerHit picks nearest center', () => {
@@ -93,6 +96,88 @@ test('parseMusicAssistantLibraryResponse normalizes nested responses and builds 
       media_id: 'library://playlist/1',
       media_type: 'playlist',
       enqueue: 'replace',
+    },
+  );
+});
+
+test('resolveMediaPresetItems and resolveTurntableItems sanitize artwork, merge sources, and build standard play_media payloads', () => {
+  const presets = resolveMediaPresetItems(
+    [
+      {
+        id: 'album-1',
+        title: 'Blue Avenue',
+        artist: '花澤香菜',
+        artwork: 'https://cdn.example.com/blue-avenue.webp',
+        media_type: 'album',
+      },
+      {
+        id: 'lan-track',
+        title: 'Private LAN Art',
+        artwork: 'http://192.168.1.50:8095/cover.jpg',
+        media_type: 'music',
+      },
+    ],
+    'https:',
+  );
+
+  assert.deepEqual(presets, [
+    {
+      uri: 'album-1',
+      name: 'Blue Avenue',
+      imageUrl: 'https://cdn.example.com/blue-avenue.webp',
+      source: 'preset',
+      artist: '花澤香菜',
+      mediaType: 'album',
+    },
+    {
+      uri: 'lan-track',
+      name: 'Private LAN Art',
+      imageUrl: null,
+      source: 'preset',
+      mediaType: 'music',
+    },
+  ]);
+
+  const merged = resolveTurntableItems(
+    [
+      {
+        id: 'album-1',
+        title: 'Blue Avenue',
+        artist: '花澤香菜',
+        artwork: 'https://cdn.example.com/blue-avenue.webp',
+        media_type: 'album',
+      },
+    ],
+    [
+      { uri: 'album-1', name: 'Duplicate MA Entry', imageUrl: null },
+      { uri: 'library://playlist/2', name: 'Night Jazz', imageUrl: 'https://cdn.example.com/jazz.jpg' },
+    ],
+    'https:',
+  );
+
+  assert.deepEqual(merged, [
+    {
+      uri: 'album-1',
+      name: 'Blue Avenue',
+      imageUrl: 'https://cdn.example.com/blue-avenue.webp',
+      source: 'preset',
+      artist: '花澤香菜',
+      mediaType: 'album',
+    },
+    {
+      uri: 'library://playlist/2',
+      name: 'Night Jazz',
+      imageUrl: 'https://cdn.example.com/jazz.jpg',
+      source: 'music_assistant',
+    },
+  ]);
+
+  assert.deepEqual(
+    buildMediaPlayerPlayPayload('album-1', 'album', 'media_player.living_homepod'),
+    {
+      entity_id: 'media_player.living_homepod',
+      media_content_id: 'album-1',
+      media_content_type: 'album',
     },
   );
 });

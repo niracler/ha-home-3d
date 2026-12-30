@@ -451,3 +451,60 @@ test('describeBindingState resolves active Music Assistant player_entity and pre
     assert.equal(state.entityPicture, '/api/media_player_proxy/media_player.ma_living?token=abc');
   }
 });
+
+test('doesRealStateMatchOptimistic confirms media_player playback on playing or buffering without requiring album title to match track title', () => {
+  const optimistic = {
+    entity_id: 'media_player.living_homepod',
+    state: 'playing',
+    attributes: {
+      media_title: 'Blue Avenue',
+      media_artist: '花澤香菜',
+    },
+  };
+
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      {
+        entity_id: 'media_player.living_homepod',
+        state: 'playing',
+        attributes: {
+          media_title: 'ほほ笑みモード',
+          media_artist: '花澤香菜',
+        },
+      },
+      optimistic,
+      { exactState: true },
+    ),
+    true,
+  );
+
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      {
+        entity_id: 'media_player.living_homepod',
+        state: 'buffering',
+        attributes: {
+          media_title: 'ほほ笑みモード',
+        },
+      },
+      optimistic,
+      { exactState: true },
+    ),
+    true,
+  );
+
+  assert.equal(
+    doesRealStateMatchOptimistic(
+      {
+        entity_id: 'media_player.living_homepod',
+        state: 'paused',
+        attributes: {
+          media_title: 'ほほ笑みモード',
+        },
+      },
+      optimistic,
+      { exactState: true },
+    ),
+    false,
+  );
+});

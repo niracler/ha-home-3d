@@ -1,9 +1,18 @@
-import type { MusicAssistantConfig } from '../schema/diorama.ts';
+import type { MediaPresetConfig, MusicAssistantConfig } from '../schema/diorama.ts';
 
 export interface MusicAssistantPlaylist {
   uri: string;
   name: string;
   imageUrl: string | null;
+}
+
+export interface TurntableMediaItem {
+  uri: string;
+  name: string;
+  imageUrl: string | null;
+  source: 'music_assistant' | 'preset';
+  artist?: string;
+  mediaType?: string;
 }
 
 export interface WebSocketCapableHass {
@@ -155,5 +164,70 @@ export function buildMusicAssistantPlayPayload(
     media_id: playlistUri,
     media_type: 'playlist',
     enqueue: 'replace',
+  };
+}
+
+/**
+ * Normalizes static `media_presets` configured on a speaker binding into cover wall items,
+ * applying the same artwork URL safety checks as Music Assistant responses.
+ */
+export function resolveMediaPresetItems(
+  presets: readonly MediaPresetConfig[] | undefined,
+  pageProtocol?: string,
+): TurntableMediaItem[] {
+  if (!presets || presets.length === 0) return [];
+  const items: TurntableMediaItem[] = [];
+  const seenIds = new Set<string>();
+  for (const preset of presets) {
+    if (seenIds.has(preset.id)) continue;
+    seenIds.add(preset.id);
+    items.push({
+      uri: preset.id,
+      name: preset.title,
+      imageUrl: isRenderableArtworkUrl(preset.artwork, pageProtocol) ? preset.artwork!.trim() : null,
+      source: 'preset',
+      ...(preset.artist ? { artist: preset.artist } : {}),
+      mediaType: preset.media_type,
+    });
+  }
+  return items;
+}
+
+/**
+ * Merges static `media_presets` with dynamically fetched Music Assistant playlists,
+ * deduplicating by content URI while preserving static presets first.
+ */
+export function resolveTurntableItems(
+  presets: readonly MediaPresetConfig[] | undefined,
+  playlists: readonly MusicAssistantPlaylist[],
+  pageProtocol?: string,
+): TurntableMediaItem[] {
+  const resolved = resolveMediaPresetItems(presets, pageProtocol);
+  const seenUris = new Set(resolved.map((item) => item.uri));
+  for (const playlist of playlists) {
+    if (seenUris.has(playlist.uri)) continue;
+    seenUris.add(playlist.uri);
+    resolved.push({
+      uri: playlist.uri,
+      name: playlist.name,
+      imageUrl: playlist.imageUrl,
+      source: 'music_assistant',
+    });
+  }
+  return resolved;
+}
+
+/**
+ * Builds the standard Home Assistant `media_player.play_media` service payload.
+ */
+export function buildMediaPlayerPlayPayload(
+  mediaContentId: string,
+  mediaContentType: string,
+  playerEntityId: string,
+): Record<string, unknown> {
+  return {
+    entity_id: playerEntityId,
+    media_content_id: mediaContentId,
+    media_content_type: mediaContentType,
   };
 }

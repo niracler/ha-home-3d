@@ -14,7 +14,12 @@ import {
   formatRelativeChanged,
   formatTelemetryReadingText,
 } from './format.ts';
-import { isRenderableArtworkUrl, type MusicAssistantPlaylist } from './music-assistant.ts';
+import {
+  isRenderableArtworkUrl,
+  resolveTurntableItems,
+  type MusicAssistantPlaylist,
+  type TurntableMediaItem,
+} from './music-assistant.ts';
 
 export type InspectedTarget = { kind: 'binding'; id: string };
 
@@ -37,10 +42,14 @@ export interface InspectorCallbacks {
     service: string,
     payload: Record<string, unknown>,
     feedbackText: string,
-    optimisticPatch?: { state?: string; attributes?: Record<string, unknown> },
+    optimisticPatch?: {
+      state?: string;
+      attributes?: Record<string, unknown>;
+      reconcileAttributes?: boolean;
+    },
   ) => void;
   onRunQuickAction: (binding: DeviceBindingConfig, action: QuickActionConfig) => void;
-  onPlayPlaylist: (binding: DeviceBindingConfig, playlist: MusicAssistantPlaylist) => void;
+  onPlayPlaylist: (binding: DeviceBindingConfig, item: TurntableMediaItem) => void;
 }
 
 export interface InspectorRenderContext {
@@ -1020,9 +1029,22 @@ function renderMediaControls(
   const activeEntityId = state.entityId;
   const isPlaying = state.playbackState === 'playing' || state.playbackState === 'buffering';
 
-  if (binding.music_assistant) {
+  const hasTurntable = Boolean(
+    binding.music_assistant || (binding.media_presets && binding.media_presets.length > 0),
+  );
+
+  if (hasTurntable) {
     const volume = state.volumePercent ?? 45;
     const safeEntityPicture = isRenderableArtworkUrl(state.entityPicture) ? state.entityPicture : null;
+    const mediaItems = resolveTurntableItems(
+      binding.media_presets,
+      binding.music_assistant ? playlists : [],
+    );
+    const defaultArtist = binding.music_assistant ? 'Music Assistant' : binding.name;
+    const coverWallLabel =
+      binding.music_assistant && !binding.media_presets?.length
+        ? 'Music Assistant 歌单'
+        : `${binding.name} 专辑与歌单`;
 
     return html`
       <div class="inspector-controls turntable-panel">
@@ -1046,7 +1068,7 @@ function renderMediaControls(
 
           <div class="turntable-track">
             <div class="turntable-title">${state.mediaTitle ?? '待机 · 点下方封面播放'}</div>
-            <div class="turntable-artist">${state.mediaArtist ?? 'Music Assistant'}</div>
+            <div class="turntable-artist">${state.mediaArtist ?? defaultArtist}</div>
           </div>
 
           <div class="transport-group" role="group" aria-label="播放控制">
@@ -1109,44 +1131,44 @@ function renderMediaControls(
             ),
         })}
 
-        ${playlistsLoading
-          ? html`<div class="playlist-status">正在加载歌单…</div>`
-          : playlistsError
-            ? html`<div class="playlist-status">${playlistsError}</div>`
-            : playlists.length > 0
-              ? html`
-                  <div class="cover-wall" role="list" aria-label="Music Assistant 歌单">
-                    ${playlists.map((pl, idx) => {
-                      const [c1, c2] = PLAYLIST_PALETTES[idx % PLAYLIST_PALETTES.length]!;
-                      return html`
-                        <button
-                          type="button"
-                          class="cover-tile"
-                          role="listitem"
-                          title=${pl.name}
-                          @click=${() => cb.onPlayPlaylist(binding, pl)}
-                        >
-                          <span class="cover-art" style=${`--_cover-a: ${c1}; --_cover-b: ${c2}`}>
-                            ${pl.imageUrl
-                              ? html`
-                                  <img
-                                    src=${pl.imageUrl}
-                                    alt=""
-                                    loading="lazy"
-                                    @error=${(ev: Event) => {
-                                      (ev.currentTarget as HTMLImageElement).hidden = true;
-                                    }}
-                                  />
-                                `
-                              : nothing}
-                            <span class="cover-monogram" aria-hidden="true">${pl.name.slice(0, 2)}</span>
-                          </span>
-                          <span class="cover-name">${pl.name}</span>
-                        </button>
-                      `;
-                    })}
-                  </div>
-                `
+        ${mediaItems.length > 0
+          ? html`
+              <div class="cover-wall" role="list" aria-label=${coverWallLabel}>
+                ${mediaItems.map((pl, idx) => {
+                  const [c1, c2] = PLAYLIST_PALETTES[idx % PLAYLIST_PALETTES.length]!;
+                  return html`
+                    <button
+                      type="button"
+                      class="cover-tile"
+                      role="listitem"
+                      title=${pl.name}
+                      @click=${() => cb.onPlayPlaylist(binding, pl)}
+                    >
+                      <span class="cover-art" style=${`--_cover-a: ${c1}; --_cover-b: ${c2}`}>
+                        ${pl.imageUrl
+                          ? html`
+                              <img
+                                src=${pl.imageUrl}
+                                alt=""
+                                loading="lazy"
+                                @error=${(ev: Event) => {
+                                  (ev.currentTarget as HTMLImageElement).hidden = true;
+                                }}
+                              />
+                            `
+                          : nothing}
+                        <span class="cover-monogram" aria-hidden="true">${pl.name.slice(0, 2)}</span>
+                      </span>
+                      <span class="cover-name">${pl.name}</span>
+                    </button>
+                  `;
+                })}
+              </div>
+            `
+          : binding.music_assistant && playlistsLoading
+            ? html`<div class="playlist-status">正在加载歌单…</div>`
+            : binding.music_assistant && playlistsError
+              ? html`<div class="playlist-status">${playlistsError}</div>`
               : nothing}
       </div>
     `;
