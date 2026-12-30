@@ -469,6 +469,11 @@ export class HakoniwaCardElement extends LitElement {
   private dismissForeground(options?: { restoreFocus?: boolean }): void {
     const prev = this._foreground;
     if (prev.kind === 'none') return;
+    const focusWasInBubble = Boolean(
+      prev.kind === 'bubble' &&
+        this.shadowRoot?.activeElement instanceof HTMLElement &&
+        this.shadowRoot.activeElement.closest('.speech-bubble-card'),
+    );
     this.clearBubbleTimer();
     this._foreground = { kind: 'none' };
     this.engine?.setInspectedTarget(null);
@@ -479,6 +484,19 @@ export class HakoniwaCardElement extends LitElement {
         this.inspectorReturnFocusEl = null;
         this.inspectorReturnFromDrawer = false;
       }
+    } else if (prev.kind === 'bubble' && options?.restoreFocus && focusWasInBubble) {
+      const bubbleTargetId = prev.targetId;
+      void this.updateComplete.then(() => {
+        if (!this.isConnected || this._foreground.kind !== 'none') return;
+        const marker = this.renderRoot.querySelector<HTMLElement>(
+          `.marker-dot-btn[data-binding-id="${bubbleTargetId}"]:not([data-visible="false"]), .exhibit-marker-btn[data-exhibit-id="${bubbleTargetId}"]:not([data-visible="false"])`,
+        );
+        if (marker) {
+          marker.focus({ preventScroll: true });
+          if (this.shadowRoot?.activeElement === marker) return;
+        }
+        this.renderRoot.querySelector<HTMLElement>('.live-trigger')?.focus({ preventScroll: true });
+      });
     } else if (prev.kind === 'drawer' && options?.restoreFocus) {
       void this.updateComplete.then(() => {
         if (this.isConnected && this._foreground.kind === 'none') {
@@ -747,6 +765,23 @@ export class HakoniwaCardElement extends LitElement {
     }
     if (fromDrawer || returnEl?.closest('#hakoniwa-status-drawer')) {
       this.renderRoot.querySelector<HTMLElement>('.live-trigger')?.focus({ preventScroll: true });
+    }
+  }
+
+  private async focusExhibitAfterDrawer(exhibitId: string): Promise<void> {
+    await this.updateComplete;
+    if (!this.isConnected) return;
+    const candidates = [
+      this.renderRoot.querySelector<HTMLElement>('.speech-bubble-focus-btn'),
+      this.renderRoot.querySelector<HTMLElement>(
+        `.exhibit-marker-btn[data-exhibit-id="${exhibitId}"]:not([data-visible="false"])`,
+      ),
+      this.renderRoot.querySelector<HTMLElement>('.live-trigger'),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || !candidate.isConnected || candidate.closest('[inert]')) continue;
+      candidate.focus({ preventScroll: true });
+      if (this.shadowRoot?.activeElement === candidate) return;
     }
   }
 
@@ -2359,10 +2394,14 @@ export class HakoniwaCardElement extends LitElement {
                                   }
                                 }}
                                 @blur=${() => this.engine?.setHoveredTarget(null)}
-                                @click=${() => {
+                                @click=${(ev: MouseEvent) => {
+                                  const fromKeyboard = ev.detail === 0;
                                   this.dismissForeground({ restoreFocus: false });
                                   this.focusObject(exhibit.id, true);
                                   this.triggerExhibit(exhibit.id);
+                                  if (fromKeyboard) {
+                                    void this.focusExhibitAfterDrawer(exhibit.id);
+                                  }
                                 }}
                               >
                                 <span class="device-name">${exhibit.name}</span>

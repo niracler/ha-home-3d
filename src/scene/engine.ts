@@ -2518,14 +2518,12 @@ export class HakoniwaSceneEngine {
       ? rig.root.getWorldPosition(new THREE.Vector3())
       : box.getCenter(new THREE.Vector3());
 
-    this.hasCustom3DCamera = true;
-    this.hasCustom2DCamera = true;
-
     const insets = this.baseSafeAreaInsets;
     const w = Math.max(1, this.lastWidth);
     const h = Math.max(1, this.lastHeight);
 
     if (this.viewMode === '2d') {
+      this.hasCustom2DCamera = true;
       const aspect = this.getViewportAspect();
       const fullHalfHeight = computeOrthoHalfHeight(
         this.modelFootprint.width,
@@ -2552,6 +2550,7 @@ export class HakoniwaSceneEngine {
       void this.orthoControls.zoomTo(targetZoom, shouldAnimate);
       void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     } else {
+      this.hasCustom3DCamera = true;
       this.perspControls.getPosition(this.tmpCamPos, false);
       const targetRoomId = bindingRig ? bindingRig.binding.room : exhibitRig?.exhibit.room;
       const targetRoomRig = targetRoomId ? this.roomRigs.get(targetRoomId) ?? null : null;
