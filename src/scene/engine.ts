@@ -234,11 +234,13 @@ const PRESS_EMISSIVE = new THREE.Color(0x5b768f);
 const SCREEN_OFF_COLOR = new THREE.Color(0x1b1f25);
 const LONG_PRESS_MS = 420;
 const TOUCH_MARKER_FALLBACK_RADIUS_PX = 10;
+const EMPTY_SPACE_ASSIST_RADIUS_FINE_PX = 6;
+const EMPTY_SPACE_ASSIST_RADIUS_TOUCH_PX = 10;
 const OCCLUSION_EPSILON_M = 0.05;
 const DOOR_SMOOTH_TIME_SEC = 0.08;
 const DEFAULT_FOV_DEG = 24;
 const DEFAULT_AZIMUTH_DEG = 6;
-const DEFAULT_POLAR_DEG = 24;
+const DEFAULT_POLAR_DEG = 34;
 const DEFAULT_DISTANCE_SCALE = 0.94;
 const DEFAULT_ROOM_POLAR_DEG = 35;
 const DEFAULT_ROOM_DISTANCE_SCALE = 0.84;
@@ -2625,20 +2627,27 @@ export class HakoniwaSceneEngine {
         const cz = center.z + testDist * Math.sin(candPol) * Math.cos(candAz);
         const origin = new THREE.Vector3(cx, cy, cz);
         let visibleCount = 0;
-        for (const pt of samplePoints) {
-          const toPt = new THREE.Vector3().subVectors(pt, origin);
-          const distToPt = toPt.length();
-          if (distToPt < 0.08) {
-            visibleCount += 1;
-            continue;
+        try {
+          for (const pt of samplePoints) {
+            const toPt = new THREE.Vector3().subVectors(pt, origin);
+            const distToPt = toPt.length();
+            if (distToPt < 0.08) {
+              visibleCount += 1;
+              continue;
+            }
+            this.raycaster.set(origin, toPt.divideScalar(distToPt));
+            this.raycaster.near = 0.05;
+            this.raycaster.far = distToPt;
+            const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
+            if (!isTargetOccludedByHits(hits, this.meshToBindingId, targetId, distToPt)) {
+              visibleCount += 1;
+            }
           }
-          this.raycaster.set(origin, toPt.divideScalar(distToPt));
-          this.raycaster.near = 0.05;
-          this.raycaster.far = distToPt;
-          const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
-          if (!isTargetOccludedByHits(hits, this.meshToBindingId, targetId, distToPt)) {
-            visibleCount += 1;
-          }
+        } finally {
+          // CRITICAL: always restore full raycast range on the shared raycaster so close-up
+          // focus never truncates subsequent overview/room picking (`far` staying at ~2m).
+          this.raycaster.near = 0;
+          this.raycaster.far = Infinity;
         }
         return visibleCount;
       };
@@ -2756,6 +2765,8 @@ export class HakoniwaSceneEngine {
         return false;
       }
       this.tmpLosNdc.set(this.tmpProjectedCenter.x, this.tmpProjectedCenter.y);
+      this.raycaster.near = 0;
+      this.raycaster.far = Infinity;
       this.raycaster.setFromCamera(this.tmpLosNdc, this.activeCamera);
       const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
       const targetDistance = this.raycaster.ray.origin.distanceTo(this.tmpCenter);
@@ -2830,10 +2841,11 @@ export class HakoniwaSceneEngine {
     if (!delta) return;
 
     const currentOffset = this.activeControls.getFocalOffset(this.tmpTarget, true);
+    const maxShift = Math.max(1.2, this.dioramaRadius * 0.85);
     this.overlayOffsetApplied = true;
     void this.activeControls.setFocalOffset(
-      currentOffset.x + delta.x,
-      currentOffset.y + delta.y,
+      THREE.MathUtils.clamp(currentOffset.x + delta.x, -maxShift, maxShift),
+      THREE.MathUtils.clamp(currentOffset.y + delta.y, -maxShift, maxShift),
       currentOffset.z,
       shouldAnimate,
     );
@@ -3845,11 +3857,13 @@ export class HakoniwaSceneEngine {
     const pointerX = clientX - rect.left;
     const pointerY = clientY - rect.top;
 
-    // Always raycast visible 3D meshes FIRST so clicking or tapping any visible Exhibit or Device
-    // directly returns that exact hit — zero magnetic hijacking to neighboring IoT power switches.
+    // Always raycast visible 3D meshes FIRST with full near/far range so clicking or tapping any
+    // visible Exhibit or Device directly returns that exact hit — zero cross-object hijacking.
     this.pointerNdc.x = (pointerX / rect.width) * 2 - 1;
     this.pointerNdc.y = -(pointerY / rect.height) * 2 + 1;
 
+    this.raycaster.near = 0;
+    this.raycaster.far = Infinity;
     this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
     const hits = this.raycaster.intersectObjects(this.pickableMeshes, false);
     const exactMatch = resolvePickedBinding(hits, this.meshToBindingId);
@@ -3857,9 +3871,27 @@ export class HakoniwaSceneEngine {
       return exactMatch;
     }
 
-    // On touch / visible-marker mode only: when the ray missed interactive 3D meshes, allow a
-    // tight hit strictly on a visible unoccluded device dot core (10px) — never grabbing across
-    // empty space or walls onto neighboring power devices.
+    // Measure distance to the first solid non-clipped mesh hit at the pointer (e.g. an exterior
+    // wall) so empty-space forgiveness NEVER reaches through a closer solid wall to grab a target.
+    let firstSolidHitDist = Infinity;
+    for (const hit of hits) {
+      if (!isObjectVisibleInHierarchy(hit.object)) continue;
+      const mesh = hit.object as THREE.Mesh;
+      const mat = Array.isArray(mesh.material)
+        ? (mesh.material[hit.face?.materialIndex ?? 0] ?? mesh.material[0])
+        : mesh.material;
+      if (mat?.clippingPlanes && mat.clippingPlanes.length > 0) {
+        if (mat.clippingPlanes.some((plane) => plane.distanceToPoint(hit.point) < -0.005)) continue;
+      }
+      const isOpaque = !mat || !mat.transparent || mat.opacity >= 0.95;
+      if (isOpaque) {
+        firstSolidHitDist = hit.distance;
+        break;
+      }
+    }
+
+    // On touch / visible-marker mode: when the ray missed interactive 3D meshes, allow a tight hit
+    // strictly on a visible unoccluded device dot core (10px).
     const isTouch = pointerType === 'touch';
     if (
       (isTouch || this.isCoarsePointer || this.showMarkers) &&
@@ -3878,7 +3910,43 @@ export class HakoniwaSceneEngine {
       }
     }
 
-    return null;
+    // Tight empty-space forgiveness strictly for slender meshes (e.g. thin desk lamps / light bars)
+    // when the pointer barely missed into background space — never crossing a closer solid wall.
+    const assistRadiusPx = isTouch
+      ? EMPTY_SPACE_ASSIST_RADIUS_TOUCH_PX
+      : EMPTY_SPACE_ASSIST_RADIUS_FINE_PX;
+    let bestId: string | null = null;
+    let bestDistPx = assistRadiusPx;
+
+    const considerAssist = (
+      id: string,
+      rig: Pick<BoundNodeRig, 'root' | 'parentWall' | 'localCenter' | 'localAnchor'>,
+    ): void => {
+      this.tmpCenter.copy(rig.localCenter);
+      rig.root.localToWorld(this.tmpCenter);
+      if (rig.parentWall !== null && this.tmpCenter.y > rig.parentWall.clipPlane.constant + 0.01) {
+        return;
+      }
+      this.tmpProjectedCenter.copy(this.tmpCenter).project(this.activeCamera);
+      if (this.tmpProjectedCenter.z < -1 || this.tmpProjectedCenter.z > 1) return;
+      const sx = (this.tmpProjectedCenter.x * 0.5 + 0.5) * rect.width;
+      const sy = (-this.tmpProjectedCenter.y * 0.5 + 0.5) * rect.height;
+      const distPx = Math.hypot(sx - pointerX, sy - pointerY);
+      if (distPx > bestDistPx) return;
+      const targetCamDist = this.activeCamera.position.distanceTo(this.tmpCenter);
+      if (targetCamDist > firstSolidHitDist + 0.15) return;
+      if (this.isRigOccludedFromCamera(id, rig)) return;
+      bestDistPx = distPx;
+      bestId = id;
+    };
+
+    for (const rig of this.boundRigs.values()) {
+      considerAssist(rig.binding.id, rig);
+    }
+    for (const rig of this.exhibitRigs.values()) {
+      considerAssist(rig.exhibit.id, rig);
+    }
+    return bestId;
   }
 
   private setRigVisualFeedback(targetId: string, mode: 'none' | 'hover' | 'press'): void {

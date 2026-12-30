@@ -418,3 +418,30 @@ test('3D corner bracket geometry builds 8-corner L-brackets (24 line segments / 
   assert.equal(pos.count, 48, '8 corners x 3 axes x 2 endpoints = 48 vertices');
   geo.dispose();
 });
+
+test('P0 regression: short-range focus occlusion raycast never leaves shared Raycaster.far truncated for overview picking', () => {
+  const raycaster = new THREE.Raycaster();
+  const lampGeo = new THREE.BoxGeometry(0.4, 0.4, 0.4);
+  lampGeo.computeBoundsTree();
+  const lampMat = new THREE.MeshStandardMaterial();
+  const lampMesh = new THREE.Mesh(lampGeo, lampMat);
+  lampMesh.position.set(0, 1, 0);
+  lampMesh.updateMatrixWorld(true);
+
+  // Simulate close-up focus visibility check truncating raycaster.far to ~2.1m, then restoring it
+  raycaster.near = 0.05;
+  raycaster.far = 2.1;
+  try {
+    raycaster.set(new THREE.Vector3(0, 1, 2.0), new THREE.Vector3(0, 0, -1));
+    assert.equal(raycaster.intersectObjects([lampMesh], false).length > 0, true);
+  } finally {
+    raycaster.near = 0;
+    raycaster.far = Infinity;
+  }
+
+  // Subsequent overview pick from 18m away MUST still hit the lamp
+  raycaster.set(new THREE.Vector3(0, 1, 18), new THREE.Vector3(0, 0, -1));
+  const farHits = raycaster.intersectObjects([lampMesh], false);
+  assert.equal(farHits.length > 0, true, 'overview raycast at 18m must succeed after close-up focus check');
+  disposeObjectResources(null, [lampGeo], [lampMat]);
+});

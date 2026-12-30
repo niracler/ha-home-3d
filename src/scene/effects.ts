@@ -410,6 +410,8 @@ export function clampHorizontalEffectTravels(
       dir.y -= 0.45;
       dir.normalize();
     }
+    raycaster.near = 0;
+    raycaster.far = Infinity;
     raycaster.set(origin, dir);
     const hits = raycaster.intersectObjects(pickableMeshes as THREE.Mesh[], false);
     for (const hit of hits) {
