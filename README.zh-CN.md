@@ -12,7 +12,7 @@
 ## 快速开始
 
 ```bash
-# 本地启动公开示例景箱与模拟 Home Assistant 状态
+# 本地启动公开示例箱庭与模拟 Home Assistant 状态
 pnpm install
 pnpm dev
 
@@ -49,13 +49,13 @@ diorama:
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/preview-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/preview-light.webp">
-    <img src="./docs/preview-light.webp" alt="Hakoniwa 公开示例景箱预览：浅色主题展示日间动态剖切客厅、空调与空净气流特效及非遮挡控制条；深色主题展示夜间柔和室内光影、3D 选中角标框与灯光调色控制条" width="100%">
+    <img src="./docs/preview-light.webp" alt="Hakoniwa 公开示例箱庭预览：浅色主题展示日间动态剖切客厅、空调与空净气流特效及非遮挡控制条；深色主题展示夜间柔和室内光影、3D 选中角标框与灯光调色控制条" width="100%">
   </picture>
 </p>
 
 ## 核心能力
 
-Hakoniwa 用同一份 glTF 2.0 `.glb` 模型同时承载 **3D 透视景箱**（随视角动态剖切遮挡外墙）与 **2D 正交平面图**，由 Home Assistant 实时太阳与天气驱动光影，覆盖 **8 类智能设备域** 与可互动的非物联网 **空间展品（Exhibit）**。
+Hakoniwa 用同一份 glTF 2.0 `.glb` 模型同时承载 **3D 透视箱庭**（随视角动态剖切遮挡外墙）与 **2D 正交平面图**，由 Home Assistant 实时太阳与天气驱动光影，覆盖 **8 类智能设备域** 与可互动的非物联网 **空间展品（Exhibit）**。
 
 <details>
 <summary>查看设备域、三手势与 3D 反馈对照</summary>
@@ -87,7 +87,7 @@ Hakoniwa 用同一份 glTF 2.0 `.glb` 模型同时承载 **3D 透视景箱**（�
 <details>
 <summary>仓库会暴露我的真实户型、照片或私有 Home Assistant 域名吗？</summary>
 
-不会。**私人景箱（Personal Diorama）**的真实户型、坐标、个人照片与私有 HA 域名只存放在 `*.local.ts` 与 `public/local-assets/`，已由 `.gitignore` 忽略且被 `tsconfig.json` 排除。仓库中的所有公开提交、截图与测试均只使用内置的 **示例景箱（Sample Diorama）**（`public/sample/studio.glb` 与 `src/sample/studio.ts`）。
+不会。**自用箱庭（Personal Diorama）**的真实户型、坐标、个人照片与私有 HA 域名只存放在 `*.local.ts` 与 `public/local-assets/`，已由 `.gitignore` 忽略且被 `tsconfig.json` 排除。仓库中的所有公开提交、截图与测试均只使用内置的 **示例箱庭（Sample Diorama）**（`public/sample/studio.glb` 与 `src/sample/studio.ts`）。
 
 </details>
 
