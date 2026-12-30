@@ -68,6 +68,8 @@ export interface InspectorRenderContext {
 export interface PillOption {
   label: string;
   active?: boolean;
+  tone?: 'warm' | 'cool' | 'active';
+  icon?: TemplateResult | typeof nothing;
   onClick: () => void;
 }
 
@@ -140,6 +142,93 @@ export function renderControlIcon(
     return html`<ha-icon class=${className} .icon=${mdiIcon} aria-hidden="true"></ha-icon>`;
   }
   return html`${fallback}`;
+}
+
+/** Renders a crisp semantic domain glyph (native HA MDI icon inside HA, clean 16px SVG fallback standalone). */
+export function renderDomainGlyph(kind: BindingState['kind'], entityId = ''): TemplateResult {
+  const id = entityId.toLowerCase();
+  switch (kind) {
+    case 'light':
+      return renderControlIcon(
+        'mdi:lightbulb-outline',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 14.5h5M8.2 17h3.6M10 2.8a5 5 0 0 0-3.2 8.8c.6.5 1 1.2 1.1 2h4.2c.1-.8.5-1.5 1.1-2A5 5 0 0 0 10 2.8Z"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'climate':
+      return renderControlIcon(
+        'mdi:snowflake',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5v15M3.5 6.25l13 7.5M16.5 6.25l-13 7.5M8 4.2 10 6l2-1.8M8 15.8 10 14l2 1.8"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'fan':
+      return renderControlIcon(
+        /purifier|air/.test(id) ? 'mdi:air-purifier' : 'mdi:fan',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5h9.5a2 2 0 1 0-2-2M3 10.5h12.5a2 2 0 1 1-2 2M3 13.5h6.5a1.8 1.8 0 1 1-1.8 1.8"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'humidifier':
+      return renderControlIcon(
+        'mdi:water-percent',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3s5 5.6 5 9a5 5 0 1 1-10 0c0-3.4 5-9 5-9Z"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'media_player':
+      return renderControlIcon(
+        'mdi:music-note',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14.5V5.2l7-1.4v9.2"/><circle cx="6.2" cy="14.5" r="2"/><circle cx="13.2" cy="13" r="2"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'vacuum':
+      return renderControlIcon(
+        'mdi:robot-vacuum',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><circle cx="10" cy="8.5" r="1.4"/><path d="M7.5 13h5"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'cover':
+      return renderControlIcon(
+        'mdi:blinds-horizontal',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.5h13M4.5 8h11M4.5 11.5h11M4.5 15h11"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'binary_sensor':
+      return renderControlIcon(
+        'mdi:door-closed',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="10" height="14" rx="1.2"/><circle cx="12.5" cy="10" r="0.9" fill="currentColor" stroke="none"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    case 'switch':
+      return renderControlIcon(
+        'mdi:power-socket-eu',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.5v3M12 3.5v3M6.2 6.5h7.6v3.3a3.8 3.8 0 0 1-7.6 0V6.5ZM10 13.6v3"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+    default:
+      return renderControlIcon(
+        'mdi:gauge',
+        html`<svg class="domain-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 10l3-3"/></svg>`,
+        'domain-icon ha-ctrl-icon',
+      );
+  }
+}
+
+function renderHvacModeIcon(mode: string): TemplateResult | typeof nothing {
+  const m = mode.trim().toLowerCase();
+  if (m === 'auto' || m === 'heat_cool') {
+    return html`<svg class="mode-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 6.8A4.8 4.8 0 0 0 4.2 5M3.5 9.2a4.8 4.8 0 0 0 8.3 1.8M4 2.8V5h2.2M12 13.2V11H9.8"/></svg>`;
+  }
+  if (m === 'cool') {
+    return html`<svg class="mode-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2v12M2.8 5l10.4 6M13.2 5 2.8 11"/></svg>`;
+  }
+  if (m === 'heat') {
+    return html`<svg class="mode-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2.7"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/></svg>`;
+  }
+  if (m === 'dry') {
+    return html`<svg class="mode-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.4s4 4.3 4 7a4 4 0 1 1-8 0c0-2.7 4-7 4-7Z"/></svg>`;
+  }
+  if (m === 'fan_only') {
+    return html`<svg class="mode-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 6.2h7.2a1.6 1.6 0 1 0-1.6-1.6M2.5 9.2h9.8a1.6 1.6 0 1 1-1.6 1.6"/></svg>`;
+  }
+  return nothing;
 }
 
 export function renderPowerGlyph(): TemplateResult {
@@ -326,28 +415,26 @@ function renderPillRail(
 ): TemplateResult | typeof nothing {
   if (options.length === 0 && !leadingChip) return nothing;
   const scrollable = options.length > 5;
-  const tray = html`
-    <div class="seg-tray" data-scrollable=${scrollable ? 'true' : 'false'} role="group" aria-label=${ariaLabel}>
-      ${leadingChip ?? nothing}
-      ${options.map(
-        (opt) => html`
-          <button
-            type="button"
-            class="insp-pill"
-            aria-pressed=${opt.active === undefined ? nothing : opt.active ? 'true' : 'false'}
-            @click=${opt.onClick}
-          >
-            ${opt.label}
-          </button>
-        `,
-      )}
-    </div>
-  `;
-  if (!prefixLabel) return tray;
   return html`
-    <div class="rail-field">
-      <span class="rail-label" aria-hidden="true">${prefixLabel}</span>
-      ${tray}
+    <div class="spec-row">
+      ${prefixLabel ? html`<span class="rail-label" aria-hidden="true">${prefixLabel}</span>` : nothing}
+      <div class="seg-bar" data-scrollable=${scrollable ? 'true' : 'false'} role="group" aria-label=${ariaLabel}>
+        ${leadingChip ?? nothing}
+        ${options.map(
+          (opt) => html`
+            <button
+              type="button"
+              class="insp-pill"
+              data-tone=${opt.tone ?? 'active'}
+              aria-pressed=${opt.active === undefined ? nothing : opt.active ? 'true' : 'false'}
+              @click=${opt.onClick}
+            >
+              ${opt.icon ?? nothing}
+              <span>${opt.label}</span>
+            </button>
+          `,
+        )}
+      </div>
     </div>
   `;
 }
@@ -356,8 +443,9 @@ function renderRgbSwatches(
   ariaLabel: string,
   currentRgb: readonly [number, number, number] | null,
   onPick: (swatch: (typeof RGB_SWATCHES)[number]) => void,
+  prefixLabel?: string,
 ): TemplateResult {
-  return html`
+  const row = html`
     <div class="swatch-row" role="group" aria-label=${ariaLabel}>
       ${RGB_SWATCHES.map(
         (swatch) => html`
@@ -371,6 +459,13 @@ function renderRgbSwatches(
           ></button>
         `,
       )}
+    </div>
+  `;
+  if (!prefixLabel) return row;
+  return html`
+    <div class="swatch-inline">
+      <span class="rail-label" aria-hidden="true">${prefixLabel}</span>
+      ${row}
     </div>
   `;
 }
@@ -530,15 +625,19 @@ function renderLightControls(
                 : nothing}
 
               ${state.supportsRgb
-                ? renderRgbSwatches('氛围色预设', state.rgbColor, (swatch) =>
-                    cb.onInvokeService(
-                      binding.entity,
-                      'light',
-                      'turn_on',
-                      { entity_id: binding.entity, rgb_color: [...swatch.rgb] },
-                      `${binding.name} ${swatch.label}`,
-                      { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
-                    ),
+                ? renderRgbSwatches(
+                    '氛围色预设',
+                    state.rgbColor,
+                    (swatch) =>
+                      cb.onInvokeService(
+                        binding.entity,
+                        'light',
+                        'turn_on',
+                        { entity_id: binding.entity, rgb_color: [...swatch.rgb] },
+                        `${binding.name} ${swatch.label}`,
+                        { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
+                      ),
+                    '氛围',
                   )
                 : nothing}
             </div>
@@ -575,46 +674,60 @@ function renderClimateControls(
     );
   };
 
+  const displayTemp = pendingIntent
+    ? formatPendingStatusLabel(pendingIntent)
+    : `${targetVal} ${tempUnit}`;
+  const subParts = [
+    state.on ? modeStatusText : '已关',
+    currentTempText,
+  ].filter(Boolean);
+
   return html`
     <div class="inspector-controls">
       <div class="insp-group insp-hero">
-        ${renderHeroToggleRow({
-          binding,
-          readout: modeStatusText,
-          subText: state.on && state.fanMode ? `风速 ${formatFanModeLabel(state.fanMode)}` : null,
-          on: state.on,
-          tone: state.hvacAction === 'heating' ? 'warm' : 'cool',
-          pendingIntent,
-          onToggle: () => cb.onTogglePower(binding),
-        })}
         <div
-          class="climate-stepper-hero"
+          class="climate-hero-row"
           data-muted=${state.on ? 'false' : 'true'}
           role="group"
-          aria-label="目标温度"
+          aria-label="目标温度与开关"
         >
-          <button
-            type="button"
-            class="stepper-btn"
-            aria-label="降低温度"
-            ?disabled=${targetVal <= state.minTemp}
-            @click=${() => adjustTemp(-step)}
-          >
-            ${renderControlIcon('mdi:minus', '−')}
-          </button>
-          <div class="climate-stepper-center">
-            <span class="climate-target-value">${targetVal} ${tempUnit}</span>
-            ${currentTempText ? html`<span class="climate-current-sub">${currentTempText}</span>` : nothing}
+          <div class="climate-readout-block">
+            <span class="climate-target-value">${displayTemp}</span>
+            <span class="climate-current-sub">${subParts.join('  ')}</span>
           </div>
-          <button
-            type="button"
-            class="stepper-btn"
-            aria-label="升高温度"
-            ?disabled=${targetVal >= state.maxTemp}
-            @click=${() => adjustTemp(step)}
-          >
-            ${renderControlIcon('mdi:plus', '+')}
-          </button>
+          <div class="climate-hero-controls">
+            <button
+              type="button"
+              class="stepper-btn"
+              aria-label="降低温度"
+              ?disabled=${targetVal <= state.minTemp}
+              @click=${() => adjustTemp(-step)}
+            >
+              ${renderControlIcon('mdi:minus', '−')}
+            </button>
+            <button
+              type="button"
+              class="stepper-btn"
+              aria-label="升高温度"
+              ?disabled=${targetVal >= state.maxTemp}
+              @click=${() => adjustTemp(step)}
+            >
+              ${renderControlIcon('mdi:plus', '+')}
+            </button>
+            <button
+              type="button"
+              role="switch"
+              class="insp-switch"
+              data-tone=${state.hvacAction === 'heating' ? 'warm' : 'cool'}
+              aria-checked=${state.on ? 'true' : 'false'}
+              aria-label=${`电源，${binding.name}`}
+              @click=${() => cb.onTogglePower(binding)}
+            >
+              <span class="insp-switch-track" aria-hidden="true">
+                <span class="insp-switch-thumb"></span>
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -626,6 +739,13 @@ function renderClimateControls(
                 modes.map((mode) => ({
                   label: formatHvacModeLabel(mode),
                   active: state.on && state.hvacMode === mode,
+                  tone:
+                    mode === 'heat'
+                      ? 'warm'
+                      : mode === 'cool' || mode === 'dry'
+                        ? 'cool'
+                        : 'active',
+                  icon: renderHvacModeIcon(mode),
                   onClick: () =>
                     cb.onInvokeService(
                       binding.entity,
@@ -643,6 +763,7 @@ function renderClimateControls(
                 state.fanModes.map((fanMode) => ({
                   label: formatFanModeLabel(fanMode),
                   active: state.fanMode === fanMode,
+                  tone: state.hvacAction === 'heating' ? 'warm' : 'cool',
                   onClick: () =>
                     cb.onInvokeService(
                       binding.entity,
@@ -759,7 +880,7 @@ function renderFanControls(
         })}
       </div>
       ${modeOptions.length > 0
-        ? html`<div class="insp-group insp-secondary">${renderPillRail('送风模式', modeOptions)}</div>`
+        ? html`<div class="insp-group insp-secondary">${renderPillRail('送风模式', modeOptions, '模式')}</div>`
         : nothing}
     </div>
   `;
@@ -834,6 +955,7 @@ function renderHumidifierControls(
                       { state: 'on', attributes: { mode } },
                     ),
                 })),
+                '模式',
               )}
             </div>
           `
@@ -1064,21 +1186,24 @@ function renderMediaControls(
     return html`
       <div class="inspector-controls turntable-panel">
         <div class="turntable-bar">
-          <div class="vinyl-disc" data-playing=${isPlaying ? 'true' : 'false'} aria-hidden="true">
-            <span class="vinyl-label"></span>
-            ${safeEntityPicture
-              ? html`
-                  <img
-                    class="vinyl-art"
-                    src=${safeEntityPicture}
-                    alt=""
-                    @error=${(ev: Event) => {
-                      (ev.currentTarget as HTMLImageElement).hidden = true;
-                    }}
-                  />
-                `
-              : nothing}
-            <span class="vinyl-spindle"></span>
+          <div class="sleeve-unit" aria-hidden="true">
+            <div class="sleeve-vinyl" data-playing=${isPlaying ? 'true' : 'false'}>
+              <span class="sleeve-vinyl-label"></span>
+              <span class="sleeve-vinyl-spindle"></span>
+            </div>
+            <div class="sleeve-jacket">
+              ${safeEntityPicture
+                ? html`
+                    <img
+                      src=${safeEntityPicture}
+                      alt=""
+                      @error=${(ev: Event) => {
+                        (ev.currentTarget as HTMLImageElement).hidden = true;
+                      }}
+                    />
+                  `
+                : html`<span class="sleeve-jacket-glyph">♪</span>`}
+            </div>
           </div>
 
           <div class="turntable-track">
@@ -1350,7 +1475,12 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
       data-open="true"
     >
       <div class="inspector-header">
-        <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
+        <div class="inspector-title-wrap">
+          <span class="domain-badge" data-tone=${formatted.active ? formatted.tone : 'idle'} aria-hidden="true">
+            ${renderDomainGlyph(state.kind, binding.entity)}
+          </span>
+          <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
+        </div>
         <div class="inspector-header-actions">
           ${callbacks.onFocus
             ? html`
