@@ -35,7 +35,6 @@ export type EscapeKeyOutcome =
   | 'native_dialog'
   | 'dismiss_foreground'
   | 'clear_hover'
-  | 'exit_focus'
   | 'noop';
 
 export type PendingIntent = 'turn_on' | 'turn_off' | 'update';
@@ -77,18 +76,16 @@ export function resolveCanvasTapOutcome(
 }
 
 /**
- * Layered Esc unwind order: native modal dialog -> foreground overlay -> close-up focus -> hover cue.
- * Hover never traps Esc when the camera is zoomed into a close-up target.
+ * Layered Esc unwind order for UI overlays only (never hijacks camera position):
+ * native modal dialog -> foreground overlay -> hover cue.
  */
 export function resolveEscapeKeyOutcome(ctx: {
   hasConfirmDialog: boolean;
   foreground: ForegroundOverlay;
   hasHover: boolean;
-  hasFocusedTarget: boolean;
 }): EscapeKeyOutcome {
   if (ctx.hasConfirmDialog) return 'native_dialog';
   if (ctx.foreground.kind !== 'none') return 'dismiss_foreground';
-  if (ctx.hasFocusedTarget) return 'exit_focus';
   if (ctx.hasHover) return 'clear_hover';
   return 'noop';
 }

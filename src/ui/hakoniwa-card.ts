@@ -153,7 +153,6 @@ export class HakoniwaCardElement extends LitElement {
     showMarkers: { type: Boolean, attribute: 'show-markers' },
     _viewMode: { state: true },
     _activeRoomId: { state: true },
-    _focusedTarget: { state: true },
     _nightSurface: { state: true },
     _foreground: { state: true },
     _hoveredTarget: { state: true },
@@ -176,7 +175,6 @@ export class HakoniwaCardElement extends LitElement {
   declare showMarkers: boolean;
   declare private _viewMode: ViewportMode;
   declare private _activeRoomId: string | null;
-  declare private _focusedTarget: InteractiveTargetRef | null;
   declare private _nightSurface: boolean;
   declare private _foreground: ForegroundOverlay;
   declare private _hoveredTarget: InteractiveTargetRef | null;
@@ -276,7 +274,6 @@ export class HakoniwaCardElement extends LitElement {
     this.showMarkers = false;
     this._viewMode = '3d';
     this._activeRoomId = null;
-    this._focusedTarget = null;
     this._nightSurface = false;
     this._foreground = { kind: 'none' };
     this._hoveredTarget = null;
@@ -439,9 +436,6 @@ export class HakoniwaCardElement extends LitElement {
       this.engine?.setInspectedTarget(
         this._foreground.kind === 'inspector' ? this._foreground.target.id : null,
       );
-      if (this._foreground.kind !== 'inspector') {
-        this.engine?.setOverlaySafeArea(null, null, true);
-      }
       if (this._foreground.kind === 'view_menu') {
         void this.positionViewMenu();
       }
@@ -477,7 +471,6 @@ export class HakoniwaCardElement extends LitElement {
     this.clearBubbleTimer();
     this._foreground = { kind: 'none' };
     this.engine?.setInspectedTarget(null);
-    this.engine?.setOverlaySafeArea(null, null, true);
     if (prev.kind === 'inspector') {
       if (options?.restoreFocus) {
         void this.restoreInspectorFocus();
@@ -577,7 +570,6 @@ export class HakoniwaCardElement extends LitElement {
     this.dismissForeground({ restoreFocus: false });
     this.clearHover();
     this._activeRoomId = roomId;
-    this._focusedTarget = null;
     if (announce) {
       const room = roomId ? this._config?.diorama.rooms.find((r) => r.id === roomId) : null;
       this.announce(room ? `已切换到${room.name}` : '已切换到全景', false);
@@ -677,11 +669,6 @@ export class HakoniwaCardElement extends LitElement {
             : null;
       }
 
-      // Synchronize close-up focus state so top-left title and camera never contradict the new Inspector target.
-      if (this._focusedTarget && this._focusedTarget.id !== target.id) {
-        this.engine?.exitFocus(true);
-      }
-
       this.clearBubbleTimer();
       this._foreground = { kind: 'inspector', target };
       this.engine?.setInspectedTarget(target.id);
@@ -695,14 +682,15 @@ export class HakoniwaCardElement extends LitElement {
           void this.ensurePlaylistsLoaded(binding);
         }
       }
-      void this.afterInspectorOpened(target, Boolean(options?.manageFocus));
+      if (options?.manageFocus) {
+        void this.focusInspectorControl(target);
+      }
       return;
     }
 
     if (this._foreground.kind === 'inspector') {
       this._foreground = { kind: 'none' };
       this.engine?.setInspectedTarget(null);
-      this.engine?.setOverlaySafeArea(null, null, true);
     }
     if (prevTarget && options?.restoreFocus) {
       void this.restoreInspectorFocus();
@@ -711,31 +699,11 @@ export class HakoniwaCardElement extends LitElement {
     }
   }
 
-  private async afterInspectorOpened(target: InspectedTarget, manageFocus: boolean): Promise<void> {
+  private async focusInspectorControl(target: InspectedTarget): Promise<void> {
     await this.updateComplete;
     if (!this.isConnected || this._inspectedTarget?.id !== target.id) return;
-
-    const stage = this.renderRoot.querySelector<HTMLElement>('.stage');
     const sheet = this.renderRoot.querySelector<HTMLElement>('.inspector-sheet');
-    if (stage && sheet) {
-      const base = this.measureBaseSafeArea();
-      const stageRect = stage.getBoundingClientRect();
-      const sheetRect = sheet.getBoundingClientRect();
-      const overlayInsets: SafeAreaInsets =
-        stage.clientWidth <= 560
-          ? {
-              ...base,
-              bottom: Math.max(base.bottom, Math.round(stageRect.bottom - sheetRect.top + 14)),
-            }
-          : {
-              ...base,
-              right: Math.max(base.right, Math.round(stageRect.right - sheetRect.left + 16)),
-            };
-      this.engine?.setBaseSafeArea(base);
-      this.engine?.setOverlaySafeArea(overlayInsets, target.id, true);
-    }
-
-    if (manageFocus && sheet) {
+    if (sheet) {
       const firstControl =
         sheet.querySelector<HTMLElement>(
           '.inspector-controls button:not(:disabled), .inspector-controls input:not(:disabled), .inspector-controls ha-control-slider',
@@ -897,20 +865,10 @@ export class HakoniwaCardElement extends LitElement {
             this.inspectTarget({ kind: 'binding', id: binding.id }, { fromUser: true });
           }
         },
-        onInspectExhibit: (exhibitId) => {
-          this.toggleFocusTarget(exhibitId);
-        },
         onEmptyCanvasTap: () => {
           const outcome = resolveCanvasTapOutcome(this._foreground, { kind: 'empty' });
           if (outcome.type === 'dismiss') {
             this.dismissForeground({ restoreFocus: false });
-          }
-        },
-        onFocusTarget: (target) => {
-          this._focusedTarget = target;
-          if (target) {
-            this.markGestureHintLearned();
-            this.clearHover();
           }
         },
         onLightingChange: (plan: SunLightingPlan) => {
@@ -1165,18 +1123,11 @@ export class HakoniwaCardElement extends LitElement {
     }
   }
 
-  private toggleFocusTarget(targetId: string): void {
-    if (this._focusedTarget?.id === targetId) {
-      this.engine?.exitFocus(true);
-      if (this._foreground.kind === 'bubble' && this._foreground.targetId === targetId) {
-        this.dismissForeground({ restoreFocus: false });
-      }
-    } else {
-      if (this._foreground.kind === 'drawer' || this._foreground.kind === 'view_menu') {
-        this.dismissForeground({ restoreFocus: false });
-      }
-      this.focusObject(targetId, true);
+  private flyToTarget(targetId: string): void {
+    if (this._foreground.kind === 'drawer' || this._foreground.kind === 'view_menu') {
+      this.dismissForeground({ restoreFocus: false });
     }
+    this.focusObject(targetId, true);
   }
 
   private scheduleBubbleAutoDismiss(token: number): void {
@@ -1795,14 +1746,11 @@ export class HakoniwaCardElement extends LitElement {
       hasConfirmDialog: Boolean(this._pendingConfirm),
       foreground: this._foreground,
       hasHover: Boolean(this._hoveredTarget),
-      hasFocusedTarget: Boolean(this._focusedTarget),
     });
     if (outcome === 'dismiss_foreground') {
       this.dismissForeground({ restoreFocus: true });
     } else if (outcome === 'clear_hover') {
       this.clearHover();
-    } else if (outcome === 'exit_focus') {
-      this.engine?.exitFocus(true);
     }
     if (outcome !== 'native_dialog') {
       this._stageKbdFocus = false;
@@ -2098,23 +2046,19 @@ export class HakoniwaCardElement extends LitElement {
 
   private renderSpeechBubble() {
     const bubble = this._speechBubble;
-    const isFocused = Boolean(bubble.open && this._focusedTarget?.id === bubble.targetId);
     const activeToken = this._foreground.kind === 'bubble' ? this._foreground.token : null;
-    const focusActionLabel = isFocused ? '退出' : '拉近';
     const focusButton = html`
       <button
         type="button"
         class="speech-bubble-focus-btn"
-        data-active=${isFocused ? 'true' : 'false'}
-        aria-pressed=${isFocused ? 'true' : 'false'}
-        aria-label=${isFocused ? '退出特写' : '拉近查看'}
+        aria-label="拉近查看"
         @pointerdown=${(ev: PointerEvent) => ev.stopPropagation()}
         @click=${(ev: MouseEvent) => {
           ev.stopPropagation();
-          this.toggleFocusTarget(bubble.targetId);
+          this.flyToTarget(bubble.targetId);
         }}
       >
-        ${focusActionLabel}
+        拉近
       </button>
     `;
 
@@ -2489,19 +2433,7 @@ export class HakoniwaCardElement extends LitElement {
     const activeRoom = this._activeRoomId
       ? config.diorama.rooms.find((r) => r.id === this._activeRoomId) ?? null
       : null;
-    const focusedItem = this._focusedTarget
-      ? this._focusedTarget.kind === 'binding'
-        ? config.diorama.bindings.find((b) => b.id === this._focusedTarget?.id) ?? null
-        : config.diorama.exhibits.find((e) => e.id === this._focusedTarget?.id) ?? null
-      : null;
-    const focusedRoom = focusedItem?.room
-      ? config.diorama.rooms.find((r) => r.id === focusedItem.room) ?? null
-      : activeRoom;
-    const headerTitle = focusedItem
-      ? [focusedRoom?.name, focusedItem.name].filter(Boolean).join(' / ')
-      : activeRoom
-        ? activeRoom.name
-        : config.title;
+    const headerTitle = activeRoom ? activeRoom.name : config.title;
     const inspectedBinding =
       this._inspectedTarget?.kind === 'binding'
         ? (config.diorama.bindings.find((b) => b.id === this._inspectedTarget?.id) ?? null)
@@ -2565,20 +2497,8 @@ export class HakoniwaCardElement extends LitElement {
           <header class="hud-header">
             <div class="title-block">
               ${headerTitle ? html`<h2 class="title">${headerTitle}</h2>` : nothing}
-              ${!focusedItem && !activeRoom && config.subtitle
+              ${!activeRoom && config.subtitle
                 ? html`<p class="subtitle">${config.subtitle}</p>`
-                : nothing}
-              ${focusedItem
-                ? html`
-                    <button
-                      type="button"
-                      class="focus-back-btn"
-                      @click=${() => this.engine?.exitFocus(true)}
-                    >
-                      <span aria-hidden="true">←</span>
-                      <span>${activeRoom ? `返回${activeRoom.name}` : '返回全景'}</span>
-                    </button>
-                  `
                 : nothing}
             </div>
 
@@ -2669,7 +2589,7 @@ export class HakoniwaCardElement extends LitElement {
                 type="button"
                 class="dock-tab"
                 data-room-id="overview"
-                aria-pressed=${this._activeRoomId === null && !this._focusedTarget ? 'true' : 'false'}
+                aria-pressed=${this._activeRoomId === null ? 'true' : 'false'}
                 @click=${() => this.focusRoom(null, true, true)}
               >
                 全景
@@ -2680,7 +2600,7 @@ export class HakoniwaCardElement extends LitElement {
                     type="button"
                     class="dock-tab"
                     data-room-id=${room.id}
-                    aria-pressed=${this._activeRoomId === room.id && !this._focusedTarget ? 'true' : 'false'}
+                    aria-pressed=${this._activeRoomId === room.id ? 'true' : 'false'}
                     @click=${() => this.focusRoom(room.id, true, true)}
                   >
                     ${room.name}
@@ -2817,11 +2737,6 @@ export class HakoniwaCardElement extends LitElement {
           ${renderInspectorSheet({
             target: this._inspectedTarget,
             binding: inspectedBinding,
-            isFocused: Boolean(
-              inspectedBinding &&
-                this._focusedTarget?.kind === 'binding' &&
-                this._focusedTarget.id === inspectedBinding.id,
-            ),
             pendingIntent: inspectedPendingIntent,
             states,
             readOnly: config.read_only,
@@ -2830,13 +2745,7 @@ export class HakoniwaCardElement extends LitElement {
             playlistsError: this._maError,
             callbacks: {
               onClose: () => this.inspectTarget(null, { restoreFocus: true }),
-              onToggleFocus: (binding) => {
-                if (this._focusedTarget?.kind === 'binding' && this._focusedTarget.id === binding.id) {
-                  this.engine?.exitFocus(true);
-                } else {
-                  this.focusObject(binding.id, true);
-                }
-              },
+              onFocus: (binding) => this.flyToTarget(binding.id),
               onTogglePower: this.handleInspectorTogglePower,
               onSliderInput: this.handleInspectorSliderInput,
               onInvokeService: this.handleInspectorInvokeService,

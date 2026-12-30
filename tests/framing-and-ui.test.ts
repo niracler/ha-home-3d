@@ -4,10 +4,8 @@ import * as THREE from 'three';
 import {
   computeCameraTargetBoundary,
   computeOrbitCameraBasis,
-  computeRevealOverlayOffsetDelta,
   computeSafeAreaFitParams,
   computeSafeAreaFocalOffset,
-  computeSmartFocusAzimuth,
   projectBoxOntoCameraBasis,
   type SafeAreaInsets,
 } from '../src/scene/framing.ts';
@@ -127,19 +125,6 @@ test('safe-area framing shifts a tall floor lamp cleanly left of a 336px Inspect
   }
 });
 
-test('computeRevealOverlayOffsetDelta nudges targets covered by desktop right card or mobile bottom sheet and leaves clear targets untouched', () => {
-  const desktopInsets: SafeAreaInsets = { top: 72, right: 372, bottom: 72, left: 20 };
-  const rightCovered = computeRevealOverlayOffsetDelta(580, 320, desktopInsets, 900, 700, 4.0);
-  assert.ok(rightCovered && rightCovered.x > 0 && rightCovered.y === 0);
-
-  const mobileInsets: SafeAreaInsets = { top: 72, right: 12, bottom: 320, left: 12 };
-  const bottomCovered = computeRevealOverlayOffsetDelta(195, 580, mobileInsets, 390, 780, 5.0);
-  assert.ok(bottomCovered && bottomCovered.y > 0 && bottomCovered.x === 0);
-
-  const alreadyClear = computeRevealOverlayOffsetDelta(220, 260, desktopInsets, 900, 700, 4.0);
-  assert.equal(alreadyClear, null);
-});
-
 test('computeCameraTargetBoundary encloses diorama footprint and y=0 for bounded 3D/2D panning', () => {
   const box = new THREE.Box3(new THREE.Vector3(-3, 0.02, -2.5), new THREE.Vector3(3, 2.6, 2.5));
   const boundary = computeCameraTargetBoundary(box, 0.2);
@@ -156,30 +141,6 @@ test('computeCameraTargetBoundary encloses diorama footprint and y=0 for bounded
   assert.equal(clamped.z, -2.7);
 });
 
-test('computeSmartFocusAzimuth pivots inside the room when camera stands behind a nearby exterior wall', () => {
-  // Target sits against the south wall (z=+2.6, room interior at z=0), camera currently south (+Z)
-  const pivotedAz = computeSmartFocusAzimuth({
-    targetPos: { x: 0.4, z: 2.6 },
-    currentCamPos: { x: 0.4, z: 8.0 },
-    interiorAnchor: { x: 0.4, z: 0.0 },
-    fallbackAzimuthRad: 0,
-    nearbyWallOutwardNormals: [{ x: 0, z: 1 }],
-  });
-  // Camera must swing around to face from the room interior (-Z, azimuth ≈ ±PI) instead of south (0)
-  assert.ok(Math.abs(Math.cos(pivotedAz) + 1) < 1e-4, `expected interior -Z azimuth, got ${pivotedAz}`);
-
-  // When camera is already on the interior side (-Z) facing the target, preserve current azimuth
-  const keptAz = computeSmartFocusAzimuth({
-    targetPos: { x: 0.4, z: 2.6 },
-    currentCamPos: { x: -0.6, z: 0.2 },
-    interiorAnchor: { x: 0.4, z: 0.0 },
-    fallbackAzimuthRad: 0,
-    nearbyWallOutwardNormals: [{ x: 0, z: 1 }],
-  });
-  const expectedCurAz = Math.atan2(-1.0, -2.4);
-  assert.ok(Math.abs(keptAz - expectedCurAz) < 1e-4, 'already-interior camera side should be preserved');
-});
-
 test('view_menu foreground state blocks hover, swallows outside taps without toggling hardware, and unwinds on Esc', () => {
   const fg = { kind: 'view_menu' as const };
   assert.equal(canShowHoverTag(fg), false);
@@ -187,7 +148,7 @@ test('view_menu foreground state blocks hover, swallows outside taps without tog
   assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'exhibit', id: 'shark' }), { type: 'dismiss' });
   assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'empty' }), { type: 'dismiss' });
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: fg, hasHover: false, hasFocusedTarget: true }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: fg, hasHover: false }),
     'dismiss_foreground',
   );
 });

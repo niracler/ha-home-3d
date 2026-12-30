@@ -20,7 +20,7 @@ export type InspectedTarget = { kind: 'binding'; id: string };
 
 export interface InspectorCallbacks {
   onClose: () => void;
-  onToggleFocus?: (binding: DeviceBindingConfig) => void;
+  onFocus?: (binding: DeviceBindingConfig) => void;
   onTogglePower: (binding: DeviceBindingConfig) => void;
   onSliderInput: (
     entityId: string,
@@ -45,7 +45,6 @@ export interface InspectorCallbacks {
 export interface InspectorRenderContext {
   target: InspectedTarget | null;
   binding: DeviceBindingConfig | null;
-  isFocused?: boolean;
   pendingIntent?: 'turn_on' | 'turn_off' | 'update';
   states: EntityStateMap;
   readOnly: boolean;
@@ -152,15 +151,13 @@ export function renderPowerGlyph(): TemplateResult {
 
 /**
  * Minimalist geometric 4-corner frame glyph echoing the 3D corner-bracket wireframe motif
- * (replaces the clunky magnifying-glass icon across Inspector headers).
+ * (one-shot focus glide button in the Inspector header).
  */
-export function renderFocusZoomGlyph(focused: boolean): TemplateResult {
+export function renderFocusZoomGlyph(): TemplateResult {
   return html`
     <svg class="power-icon" viewBox="0 0 16 16" aria-hidden="true">
       <path
-        d=${focused
-          ? 'M6 2.5V5a1 1 0 0 1-1 1H2.5M10 2.5V5a1 1 0 0 0 1 1h2.5M2.5 10H5a1 1 0 0 1 1 1v2.5M13.5 10H11a1 1 0 0 0-1 1v2.5'
-          : 'M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10'}
+        d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10"
         fill="none"
         stroke="currentColor"
         stroke-width="1.5"
@@ -1143,7 +1140,6 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
   const {
     target,
     binding,
-    isFocused = false,
     pendingIntent,
     states,
     readOnly,
@@ -1240,18 +1236,16 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
       <div class="inspector-header">
         <h3 id="hakoniwa-inspector-title" class="inspector-title">${binding.name}</h3>
         <div class="inspector-header-actions">
-          ${callbacks.onToggleFocus
+          ${callbacks.onFocus
             ? html`
                 <button
                   type="button"
                   class="inspector-icon-btn"
-                  data-active=${isFocused ? 'true' : 'false'}
-                  aria-pressed=${isFocused ? 'true' : 'false'}
-                  aria-label=${isFocused ? `退出 ${binding.name} 特写` : `拉近查看 ${binding.name}`}
-                  title=${isFocused ? '退出特写' : '拉近查看'}
-                  @click=${() => callbacks.onToggleFocus?.(binding)}
+                  aria-label=${`拉近查看 ${binding.name}`}
+                  title="拉近查看"
+                  @click=${() => callbacks.onFocus?.(binding)}
                 >
-                  ${renderFocusZoomGlyph(isFocused)}
+                  ${renderFocusZoomGlyph()}
                 </button>
               `
             : nothing}

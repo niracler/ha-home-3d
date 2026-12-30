@@ -952,30 +952,6 @@ export const hakoniwaCardStyles = css`
       text-overflow: ellipsis;
     }
 
-    .focus-back-btn {
-      pointer-events: auto;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      margin-top: 6px;
-      padding: 4px 10px;
-      min-block-size: max(28px, var(--_target-size));
-      border-radius: 999px;
-      background: var(--_surface);
-      border: 1px solid var(--_hairline-strong);
-      box-shadow: var(--_shadow-dock);
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--_ink);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      transition: background-color 0.14s ease, border-color 0.14s ease;
-    }
-
-    .focus-back-btn:hover {
-      background: var(--_surface-solid);
-    }
-
     .inspector-header-actions {
       display: flex;
       align-items: center;

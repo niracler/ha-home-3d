@@ -171,27 +171,23 @@ test('P1 regression: mutually exclusive foreground overlay blocks click-through,
   // Bubble open: empty dismisses immediately on next frame
   assert.deepEqual(resolveCanvasTapOutcome(bubble, { kind: 'empty' }), { type: 'dismiss' });
 
-  // Esc layered unwind: confirm dialog -> foreground (including bubble!) -> close-up focus -> hover
-  // Hover must never trap Esc when a close-up focus target is active.
+  // Esc layered unwind: confirm dialog -> foreground (including bubble!) -> hover -> noop
+  // Pure overlay stack without sticky camera focus lock.
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: true, foreground: inspector, hasHover: true, hasFocusedTarget: true }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: true, foreground: inspector, hasHover: true }),
     'native_dialog',
   );
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: bubble, hasHover: false, hasFocusedTarget: true }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: bubble, hasHover: false }),
     'dismiss_foreground',
   );
   assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: true, hasFocusedTarget: true }),
-    'exit_focus',
-  );
-  assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: false, hasFocusedTarget: true }),
-    'exit_focus',
-  );
-  assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: true, hasFocusedTarget: false }),
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: true }),
     'clear_hover',
+  );
+  assert.equal(
+    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: none, hasHover: false }),
+    'noop',
   );
 });
 
