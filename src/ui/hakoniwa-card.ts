@@ -585,7 +585,7 @@ export class HakoniwaCardElement extends LitElement {
       if (announce && roomId) {
         const room = this._config?.diorama.rooms.find((r) => r.id === roomId);
         if (room) {
-          this.showToast(`${room.name} · 模型中未找到节点 ${room.object}`, undefined, true);
+          this.showToast(`${room.name}：模型中未找到节点 ${room.object}`, undefined, true);
         }
       }
       return;
@@ -1539,7 +1539,7 @@ export class HakoniwaCardElement extends LitElement {
         }
         if (this.isConnected && isLatest) {
           const msg = err instanceof Error ? err.message : '指令发送失败';
-          this.showToast(`${feedbackText} · ${msg}`, entityId, true);
+          this.showToast(`${feedbackText}：${msg}`, entityId, true);
         }
       });
   };
@@ -1549,7 +1549,7 @@ export class HakoniwaCardElement extends LitElement {
     const action = resolveQuickAction(binding, qa, states);
     if (action.kind === 'disabled') {
       const reasonText = action.reason === 'missing' ? '未找到实体' : '当前离线';
-      this.showToast(`${binding.name} · ${qa.label} · ${reasonText}`, qa.entity_id ?? binding.entity, true, binding.id);
+      this.showToast(`${binding.name} ${qa.label}：${reasonText}`, qa.entity_id ?? binding.entity, true, binding.id);
       return;
     }
     if (action.kind !== 'call-service') return;
@@ -1572,7 +1572,7 @@ export class HakoniwaCardElement extends LitElement {
         'media_player',
         'play_media',
         payload,
-        `开始播放 · ${item.name}`,
+        `开始播放 ${item.name}`,
         {
           state: 'playing',
           attributes: {
@@ -1593,7 +1593,7 @@ export class HakoniwaCardElement extends LitElement {
       'music_assistant',
       'play_media',
       payload,
-      `开始播放 · ${item.name}`,
+      `开始播放 ${item.name}`,
       {
         state: 'playing',
         attributes: {
@@ -1613,7 +1613,7 @@ export class HakoniwaCardElement extends LitElement {
     const action = resolveBindingAction(toggleBinding, states);
     if (action.kind === 'disabled') {
       const reasonText = action.reason === 'missing' ? '未找到实体' : '当前离线';
-      this.showToast(`${binding.name} · ${reasonText}`, binding.entity, true, binding.id);
+      this.showToast(`${binding.name}：${reasonText}`, binding.entity, true, binding.id);
       return;
     }
     if (action.kind !== 'call-service') {
@@ -1648,7 +1648,7 @@ export class HakoniwaCardElement extends LitElement {
 
     if (action.kind === 'disabled') {
       const reasonText = action.reason === 'missing' ? '未找到实体' : '当前离线';
-      this.showToast(`${binding.name} · ${reasonText}`, binding.entity, true, binding.id);
+      this.showToast(`${binding.name}：${reasonText}`, binding.entity, true, binding.id);
       return;
     }
 
@@ -1808,7 +1808,7 @@ export class HakoniwaCardElement extends LitElement {
       }
       if (this.isConnected && isLatestIntent) {
         const reason = err instanceof Error ? err.message : '指令发送失败';
-        this.showToast(`${binding.name} · ${reason}`, targetEntityId, true);
+        this.showToast(`${binding.name}：${reason}`, targetEntityId, true);
       }
     }
   }
@@ -2339,7 +2339,7 @@ export class HakoniwaCardElement extends LitElement {
                       </div>
                       <div class="env-col-value">${envSummary.temperatureText ?? '—'}</div>
                       <div class="env-col-sub">
-                        ${[envSummary.humidityText, envSummary.weatherLabel].filter(Boolean).join(' · ') || '暂无天气数据'}
+                        ${[envSummary.humidityText, envSummary.weatherLabel].filter(Boolean).join(' ') || '暂无天气数据'}
                       </div>
                     </div>
                   </div>
@@ -2627,8 +2627,8 @@ export class HakoniwaCardElement extends LitElement {
           ></div>
           <div class="stage-kbd-hint" data-visible=${this._stageKbdFocus ? 'true' : 'false'} aria-hidden="true">
             ${this._viewMode === '2d'
-              ? '方向键平移 · +/- 缩放 · 0 全景'
-              : '方向键旋转 · +/- 缩放 · 0 全景'}
+              ? '方向键平移，+/- 缩放，0 全景'
+              : '方向键旋转，+/- 缩放，0 全景'}
           </div>
           <span id="hakoniwa-stage-help" class="sr-only">
             使用方向键旋转或平移视角，按加号或减号缩放，按 0 回到全景。
@@ -2639,7 +2639,6 @@ export class HakoniwaCardElement extends LitElement {
           <span id="hakoniwa-exhibit-help" class="sr-only">
             按回车或空格触发空间展品互动并查看点评，按 f 聚焦特写。
           </span>
-          <div class="top-veil" aria-hidden="true"></div>
 
           <header class="hud-header">
             <div class="title-block">
@@ -2660,7 +2659,7 @@ export class HakoniwaCardElement extends LitElement {
                 }}
               >
                 <span class="live-dot" data-offline=${allOffline ? 'true' : 'false'} aria-hidden="true"></span>
-                <span>实时 · ${overview.summaryText}</span>
+                <span>${overview.summaryText === '实时' ? '实时' : `实时 ${overview.summaryText}`}</span>
                 <span class="live-chevron" aria-hidden="true">›</span>
               </button>
               ${envSummary.compactLine

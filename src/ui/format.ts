@@ -235,19 +235,19 @@ export function formatAnimateBubble(binding: DeviceBindingConfig, state: Binding
   const formatted = formatBindingStatus(state);
   if (state.kind === 'media_player') {
     if (state.mediaTitle) {
-      return `${binding.name} · ${state.mediaTitle}`;
+      return `${binding.name} ${state.mediaTitle}`;
     }
     if (state.source) {
-      return `${binding.name} · ${state.source}`;
+      return `${binding.name} ${state.source}`;
     }
   }
   if (state.kind === 'vacuum' && state.batteryPercent !== null) {
-    return `${binding.name} · ${formatted.label} · ${state.batteryPercent}%`;
+    return `${binding.name} ${formatted.label} ${state.batteryPercent}%`;
   }
   if (formatted.detail) {
-    return `${binding.name} · ${formatted.detail}`;
+    return `${binding.name} ${formatted.detail}`;
   }
-  return `${binding.name} · ${formatted.label}`;
+  return `${binding.name} ${formatted.label}`;
 }
 
 export function isNightSurface(plan: SunLightingPlan): boolean {
@@ -282,6 +282,31 @@ function inferMetricPrefix(entityId: string, unit: string | null): string | null
   return null;
 }
 
+export interface TelemetryReadingParts {
+  label: string;
+  value: string;
+}
+
+export function formatTelemetryReadingParts(reading: TelemetryReading): TelemetryReadingParts | null {
+  if (reading.availability !== 'available') return null;
+  if (reading.celsius !== null) {
+    return { label: '温度', value: formatTemperatureC(reading.celsius, 1) };
+  }
+  if (reading.value !== null) {
+    const base = formatNumericWithUnit(reading.value, reading.unit);
+    const prefix = inferMetricPrefix(reading.entityId, reading.unit);
+    if (prefix) return { label: prefix, value: base };
+    if (/^(?:w|kw)$/i.test(reading.unit ?? '')) return { label: '功耗', value: base };
+    return { label: '读数', value: base };
+  }
+  if (reading.raw) {
+    const normalized = reading.raw.trim().toLowerCase();
+    const mapped = ILLUMINANCE_RAW_ZH[normalized] ?? ILLUMINANCE_RAW_ZH[reading.raw.trim()] ?? reading.raw;
+    return { label: '状态', value: mapped };
+  }
+  return null;
+}
+
 export function formatTelemetryReadingText(reading: TelemetryReading, includeLabel = false): string | null {
   if (reading.availability !== 'available') return null;
   if (reading.celsius !== null) {
@@ -309,7 +334,7 @@ export function formatTelemetryLine(readings: readonly TelemetryReading[]): stri
     const text = formatTelemetryReadingText(reading, false);
     if (text) parts.push(text);
   }
-  return parts.length > 0 ? parts.join(' · ') : null;
+  return parts.length > 0 ? parts.join('  ') : null;
 }
 
 export function formatBindingStatus(state: BindingState): FormattedBindingStatus {
@@ -328,7 +353,7 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
         return { label: '已关', detail: telemetry, tone: 'idle', active: false };
       }
       return {
-        label: state.brightnessPercent !== null ? `开启 · ${state.brightnessPercent}%` : '开启',
+        label: state.brightnessPercent !== null ? `开启 ${state.brightnessPercent}%` : '开启',
         detail: telemetry,
         tone: 'warm',
         active: true,
@@ -338,7 +363,7 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
       const target = state.targetTemperature ? formatTemperatureC(state.targetTemperature.celsius, 0) : null;
       if (!state.on) {
         return {
-          label: current ? `已关 · ${current}` : '已关',
+          label: current ? `已关 ${current}` : '已关',
           detail: telemetry,
           tone: 'idle',
           active: false,
@@ -352,8 +377,8 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
             ? 'cool'
             : 'active';
       return {
-        label: target ? `${modeText} · ${target}` : modeText,
-        detail: [current ? `室温 ${current}` : null, telemetry].filter(Boolean).join(' · ') || null,
+        label: target ? `${modeText} ${target}` : modeText,
+        detail: [current ? `室温 ${current}` : null, telemetry].filter(Boolean).join('  ') || null,
         tone,
         active: true,
       };
@@ -363,7 +388,7 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
         return { label: '已关', detail: telemetry, tone: 'idle', active: false };
       }
       return {
-        label: state.percentage !== null ? `送风 · ${state.percentage}%` : '运行中',
+        label: state.percentage !== null ? `送风 ${state.percentage}%` : '运行中',
         detail: telemetry,
         tone: 'active',
         active: true,
@@ -374,9 +399,9 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
         return { label: '已关', detail: telemetry, tone: 'idle', active: false };
       }
       return {
-        label: state.targetHumidity !== null ? `${verb} · ${state.targetHumidity}%` : `${verb}中`,
+        label: state.targetHumidity !== null ? `${verb} ${state.targetHumidity}%` : `${verb}中`,
         detail: state.currentHumidity !== null
-          ? [`当前 ${state.currentHumidity}%`, telemetry].filter(Boolean).join(' · ')
+          ? [`当前 ${state.currentHumidity}%`, telemetry].filter(Boolean).join('  ')
           : telemetry,
         tone: 'cool',
         active: true,
@@ -441,7 +466,7 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
     case 'cover':
       if (state.coverState === 'open') {
         return {
-          label: state.position !== null ? `已开 · ${state.position}%` : '已打开',
+          label: state.position !== null ? `已开 ${state.position}%` : '已打开',
           detail: telemetry,
           tone: 'active',
           active: true,
@@ -455,7 +480,7 @@ export function formatBindingStatus(state: BindingState): FormattedBindingStatus
       }
       if (state.coverState === 'stopped') {
         return {
-          label: state.position !== null ? `已停 · ${state.position}%` : '已停止',
+          label: state.position !== null ? `已停 ${state.position}%` : '已停止',
           detail: telemetry,
           tone: 'idle',
           active: false,
@@ -545,7 +570,7 @@ export function formatEnvironmentSummary(
   }
 
   const weatherCompact = [weatherLabel, temperatureText].filter(Boolean).join(' ');
-  const compactLine = [weatherCompact, presenceText].filter(Boolean).join(' · ') || null;
+  const compactLine = [weatherCompact, presenceText].filter(Boolean).join('  ') || null;
 
   return {
     weatherLabel,
@@ -577,13 +602,13 @@ export function summarizeLiveBindings(
   if (bindings.length === 0) {
     summaryText = '实时';
   } else if (activeCount > 0 && offlineCount > 0) {
-    summaryText = `${activeCount} 项运行 · ${offlineCount} 离线`;
+    summaryText = `${activeCount} 项运行，${offlineCount} 离线`;
   } else if (activeCount > 0) {
     summaryText = `${activeCount} 项运行中`;
   } else if (offlineCount === bindings.length) {
     summaryText = '设备离线';
   } else if (offlineCount > 0) {
-    summaryText = `待机 · ${offlineCount} 离线`;
+    summaryText = `待机，${offlineCount} 离线`;
   } else {
     summaryText = '全部待机';
   }
@@ -604,12 +629,12 @@ export function formatActionFeedback(name: string, action: BindingAction): strin
     return name;
   }
   if (action.intent === 'turn_on') {
-    return `${name} · 正在开启…`;
+    return `${name} 正在开启…`;
   }
   if (action.intent === 'turn_off') {
-    return `${name} · 正在关闭…`;
+    return `${name} 正在关闭…`;
   }
-  return `${name} · 正在执行…`;
+  return `${name} 正在执行…`;
 }
 
 export function formatPendingStatusLabel(intent: 'turn_on' | 'turn_off' | 'update'): string {
@@ -620,7 +645,7 @@ export function formatPendingStatusLabel(intent: 'turn_on' | 'turn_off' | 'updat
 
 export function formatUnconfirmedTimeoutMessage(name: string, realState: BindingState): string {
   const realLabel = formatBindingStatus(realState).label;
-  return `${name} · 未确认，当前仍为${realLabel}`;
+  return `${name} 未确认，当前仍为${realLabel}`;
 }
 
 export function formatConfirmPrompt(

@@ -230,7 +230,7 @@ test('formatGestureHintText adapts cleanly across desktop/touch, 3D/2D, and writ
   const states = { 'light.lamp': { entity_id: 'light.lamp', state: 'on', attributes: { brightness: 200 } } };
   const lampCue = formatHoverCue({ kind: 'binding', id: 'lamp' }, { binding: lamp }, states, false, undefined, true);
   assert.equal(lampCue?.title, '台灯');
-  assert.equal(lampCue?.cue, '开启 · 78%');
+  assert.equal(lampCue?.cue, '开启 78%');
   assert.equal(lampCue?.cue.includes('右键'), false);
 
   const shark = { id: 'shark', object: 'Shark', name: '大鲨鱼', interaction: 'shark_wiggle' as const };

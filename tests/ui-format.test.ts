@@ -13,6 +13,7 @@ import {
   formatHumidifierModeLabel,
   formatHvacModeLabel,
   formatRelativeChanged,
+  formatTelemetryReadingParts,
   groupBindingsByRoom,
   groupExhibitsByCategory,
   isNightSurface,
@@ -24,7 +25,7 @@ test('formatBindingStatus renders concise Chinese labels and companion telemetry
 
   const floorLamp = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'floor_lamp')!;
   const lampFormatted = formatBindingStatus(describeBindingState(floorLamp, states));
-  assert.equal(lampFormatted.label, '开启 · 96%');
+  assert.equal(lampFormatted.label, '开启 96%');
   assert.equal(lampFormatted.tone, 'warm');
   assert.equal(lampFormatted.active, true);
 
@@ -36,7 +37,7 @@ test('formatBindingStatus renders concise Chinese labels and companion telemetry
 
   const ac = SAMPLE_STUDIO_DIORAMA.bindings.find((b) => b.id === 'ac')!;
   const acFormatted = formatBindingStatus(describeBindingState(ac, states));
-  assert.equal(acFormatted.label, '制冷 · 25 °C');
+  assert.equal(acFormatted.label, '制冷 25 °C');
   assert.equal(acFormatted.detail, '室温 26.2 °C');
   assert.equal(acFormatted.tone, 'cool');
 
@@ -69,7 +70,7 @@ test('formatEnvironmentSummary translates HA weather, normalizes temperature, an
   assert.equal(daySummary.temperatureText, '24.2 °C');
   assert.equal(daySummary.humidityText, '湿度 48%');
   assert.equal(daySummary.presenceText, '在家');
-  assert.equal(daySummary.compactLine, '晴 24.2 °C · 在家');
+  assert.equal(daySummary.compactLine, '晴 24.2 °C  在家');
 
   const customZoneSummary = formatEnvironmentSummary(
     { weather_entity: 'weather.home', person_entity: 'person.resident' },
@@ -104,7 +105,7 @@ test('summarizeLiveBindings counts active and offline devices accurately', () =>
     'light.sample_floor_lamp': { entity_id: 'light.sample_floor_lamp', state: 'unavailable', attributes: {} },
   });
   assert.equal(partialOffline.offlineCount, 1);
-  assert.equal(partialOffline.summaryText, '3 项运行 · 1 离线');
+  assert.equal(partialOffline.summaryText, '3 项运行，1 离线');
 });
 
 test('isNightSurface switches cleanly across solar phases and formatConfirmPrompt labels switches', () => {
@@ -125,7 +126,7 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
   assert.equal(animateAction.kind, 'animate');
   assert.equal(
     formatAnimateBubble(workstation, describeBindingState(workstation, dayStates)),
-    '电脑工位插座 · 128 W',
+    '电脑工位插座 128 W',
   );
 
   const toggleAction = resolveBindingAction({ ...workstation, tap_action: 'toggle' }, dayStates);
@@ -135,7 +136,16 @@ test('isNightSurface switches cleanly across solar phases and formatConfirmPromp
   const prompt = formatConfirmPrompt(workstation.name, toggleAction);
   assert.equal(prompt.heading, '关闭「电脑工位插座」？');
   assert.equal(prompt.confirmLabel, '确认关闭');
-  assert.equal(formatActionFeedback(workstation.name, toggleAction), '电脑工位插座 · 正在关闭…');
+  assert.equal(formatActionFeedback(workstation.name, toggleAction), '电脑工位插座 正在关闭…');
+
+  assert.deepEqual(
+    formatTelemetryReadingParts({ entityId: 'sensor.air_pm25', availability: 'available', value: 13, unit: 'µg/m³', celsius: null, raw: '13' }),
+    { label: 'PM2.5', value: '13 µg/m³' },
+  );
+  assert.deepEqual(
+    formatTelemetryReadingParts({ entityId: 'sensor.bedroom_temp', availability: 'available', value: 22.7, unit: '°C', celsius: 22.7, raw: '22.7' }),
+    { label: '温度', value: '22.7 °C' },
+  );
   assert.equal(formatHvacModeLabel('fan_only'), '送风');
   assert.equal(formatFanModeLabel('auto'), '自动');
   assert.equal(formatFanModeLabel('medium'), '中速');

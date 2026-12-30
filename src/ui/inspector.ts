@@ -12,6 +12,7 @@ import {
   formatHvacModeLabel,
   formatPendingStatusLabel,
   formatRelativeChanged,
+  formatTelemetryReadingParts,
   formatTelemetryReadingText,
 } from './format.ts';
 import {
@@ -324,9 +325,9 @@ function renderPillRail(
   leadingChip?: TemplateResult | typeof nothing,
 ): TemplateResult | typeof nothing {
   if (options.length === 0 && !leadingChip) return nothing;
-  return html`
-    <div class="pill-rail" role="group" aria-label=${ariaLabel}>
-      ${prefixLabel ? html`<span class="rail-label" aria-hidden="true">${prefixLabel}</span>` : nothing}
+  const scrollable = options.length > 5;
+  const tray = html`
+    <div class="seg-tray" data-scrollable=${scrollable ? 'true' : 'false'} role="group" aria-label=${ariaLabel}>
       ${leadingChip ?? nothing}
       ${options.map(
         (opt) => html`
@@ -340,6 +341,13 @@ function renderPillRail(
           </button>
         `,
       )}
+    </div>
+  `;
+  if (!prefixLabel) return tray;
+  return html`
+    <div class="rail-field">
+      <span class="rail-label" aria-hidden="true">${prefixLabel}</span>
+      ${tray}
     </div>
   `;
 }
@@ -528,7 +536,7 @@ function renderLightControls(
                       'light',
                       'turn_on',
                       { entity_id: binding.entity, rgb_color: [...swatch.rgb] },
-                      `${binding.name} · ${swatch.label}`,
+                      `${binding.name} ${swatch.label}`,
                       { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
                     ),
                   )
@@ -562,7 +570,7 @@ function renderClimateControls(
       'climate',
       'set_temperature',
       { entity_id: binding.entity, temperature: next },
-      `${binding.name} · 设定 ${next} ${tempUnit}`,
+      `${binding.name} 设定 ${next} ${tempUnit}`,
       { attributes: { temperature: next } },
     );
   };
@@ -624,7 +632,7 @@ function renderClimateControls(
                       'climate',
                       'set_hvac_mode',
                       { entity_id: binding.entity, hvac_mode: mode },
-                      `${binding.name} · ${formatHvacModeLabel(mode)}`,
+                      `${binding.name} ${formatHvacModeLabel(mode)}`,
                       { state: mode },
                     ),
                 })),
@@ -641,7 +649,7 @@ function renderClimateControls(
                       'climate',
                       'set_fan_mode',
                       { entity_id: binding.entity, fan_mode: fanMode },
-                      `${binding.name} · 风速 ${formatFanModeLabel(fanMode)}`,
+                      `${binding.name} 风速 ${formatFanModeLabel(fanMode)}`,
                       { attributes: { fan_mode: fanMode } },
                     ),
                 })),
@@ -655,13 +663,20 @@ function renderClimateControls(
 }
 
 function renderTelemetryChips(state: BindingState): TemplateResult | typeof nothing {
-  const chips = state.telemetry
-    .map((reading) => formatTelemetryReadingText(reading, true))
-    .filter((text): text is string => Boolean(text));
-  if (chips.length === 0) return nothing;
+  const cells = state.telemetry
+    .map((reading) => formatTelemetryReadingParts(reading))
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  if (cells.length === 0) return nothing;
   return html`
-    <div class="insp-telemetry-row" aria-label="环境读数">
-      ${chips.map((text) => html`<span class="telemetry-chip">${text}</span>`)}
+    <div class="telemetry-strip" aria-label="环境读数">
+      ${cells.map(
+        (cell) => html`
+          <div class="telemetry-cell">
+            <span class="telemetry-cell-label">${cell.label}</span>
+            <span class="telemetry-cell-value">${cell.value}</span>
+          </div>
+        `,
+      )}
     </div>
   `;
 }
@@ -682,7 +697,7 @@ function renderFanControls(
         'fan',
         'set_preset_mode',
         { entity_id: binding.entity, preset_mode: preset },
-        `${binding.name} · ${formatFanModeLabel(preset)}`,
+        `${binding.name} ${formatFanModeLabel(preset)}`,
         { state: 'on', attributes: { preset_mode: preset } },
       ),
   }));
@@ -697,7 +712,7 @@ function renderFanControls(
           'fan',
           'oscillate',
           { entity_id: binding.entity, oscillating: nextOsc },
-          `${binding.name} · ${nextOsc ? '开启摇头' : '关闭摇头'}`,
+          `${binding.name} ${nextOsc ? '开启摇头' : '关闭摇头'}`,
           { attributes: { oscillating: nextOsc } },
         );
       },
@@ -771,7 +786,7 @@ function renderHumidifierControls(
         ${renderHeroToggleRow({
           binding,
           readout: state.on ? `${targetH}%` : '已关',
-          subText: subParts.length > 0 ? subParts.join(' · ') : null,
+          subText: subParts.length > 0 ? subParts.join('  ') : null,
           on: state.on,
           tone: 'cool',
           pendingIntent,
@@ -815,7 +830,7 @@ function renderHumidifierControls(
                       'humidifier',
                       'set_mode',
                       { entity_id: binding.entity, mode },
-                      `${binding.name} · ${formatHumidifierModeLabel(mode)}`,
+                      `${binding.name} ${formatHumidifierModeLabel(mode)}`,
                       { state: 'on', attributes: { mode } },
                     ),
                 })),
@@ -869,7 +884,7 @@ function renderSwitchControls(
               <div class="inspector-row">
                 <button
                   type="button"
-                  class="insp-pill"
+                  class="insp-action-btn"
                   aria-pressed=${companionState.on ? 'true' : 'false'}
                   @click=${() =>
                     cb.onInvokeService(
@@ -877,11 +892,11 @@ function renderSwitchControls(
                       'light',
                       companionState.on ? 'turn_off' : 'turn_on',
                       { entity_id: companionEntityId },
-                      `${binding.name}氛围灯 · ${companionState.on ? '已关' : '已开'}`,
+                      `${binding.name}氛围灯 ${companionState.on ? '已关' : '已开'}`,
                       { state: companionState.on ? 'off' : 'on' },
                     )}
                 >
-                  氛围灯 · ${companionState.on ? '开' : '关'}
+                  氛围灯 ${companionState.on ? '开' : '关'}
                 </button>
               </div>
               ${companionState.supportsRgb
@@ -891,7 +906,7 @@ function renderSwitchControls(
                       'light',
                       'turn_on',
                       { entity_id: companionEntityId, rgb_color: [...swatch.rgb] },
-                      `${binding.name}氛围灯 · ${swatch.label}`,
+                      `${binding.name}氛围灯 ${swatch.label}`,
                       { state: 'on', attributes: { rgb_color: [...swatch.rgb] } },
                     ),
                   )
@@ -927,14 +942,14 @@ function renderCoverControls(
                 'cover',
                 'open_cover',
                 { entity_id: binding.entity },
-                `${binding.name} · 正在打开`,
+                `${binding.name} 正在打开`,
                 { state: 'opening' },
               ),
           },
           {
             label: '停止',
             onClick: () =>
-              cb.onInvokeService(binding.entity, 'cover', 'stop_cover', { entity_id: binding.entity }, `${binding.name} · 已停止`),
+              cb.onInvokeService(binding.entity, 'cover', 'stop_cover', { entity_id: binding.entity }, `${binding.name} 已停止`),
           },
           {
             label: '关闭',
@@ -945,7 +960,7 @@ function renderCoverControls(
                 'cover',
                 'close_cover',
                 { entity_id: binding.entity },
-                `${binding.name} · 正在关闭`,
+                `${binding.name} 正在关闭`,
                 { state: 'closing' },
               ),
           },
@@ -1005,7 +1020,7 @@ function renderVacuumControls(
             (qa, idx) => html`
               <button
                 type="button"
-                class=${idx === 0 ? 'insp-btn-primary' : 'insp-pill'}
+                class=${idx === 0 ? 'insp-btn-primary' : 'insp-action-btn'}
                 @click=${() => cb.onRunQuickAction(binding, qa)}
               >
                 ${qa.label}
@@ -1067,7 +1082,7 @@ function renderMediaControls(
           </div>
 
           <div class="turntable-track">
-            <div class="turntable-title">${state.mediaTitle ?? '待机 · 点下方封面播放'}</div>
+            <div class="turntable-title">${state.mediaTitle ?? '待机，点下方封面播放'}</div>
             <div class="turntable-artist">${state.mediaArtist ?? defaultArtist}</div>
           </div>
 
@@ -1077,7 +1092,7 @@ function renderMediaControls(
               class="transport-btn"
               aria-label="上一首"
               @click=${() =>
-                cb.onInvokeService(activeEntityId, 'media_player', 'media_previous_track', { entity_id: activeEntityId }, `${binding.name} · 上一首`)}
+                cb.onInvokeService(activeEntityId, 'media_player', 'media_previous_track', { entity_id: activeEntityId }, `${binding.name} 上一首`)}
             >
               ${renderControlIcon('mdi:skip-previous', '⏮')}
             </button>
@@ -1091,7 +1106,7 @@ function renderMediaControls(
                   'media_player',
                   'media_play_pause',
                   { entity_id: activeEntityId },
-                  `${binding.name} · ${isPlaying ? '已暂停' : '开始播放'}`,
+                  `${binding.name} ${isPlaying ? '已暂停' : '开始播放'}`,
                   { state: isPlaying ? 'paused' : 'playing' },
                 )}
             >
@@ -1102,7 +1117,7 @@ function renderMediaControls(
               class="transport-btn"
               aria-label="下一首"
               @click=${() =>
-                cb.onInvokeService(activeEntityId, 'media_player', 'media_next_track', { entity_id: activeEntityId }, `${binding.name} · 下一首`)}
+                cb.onInvokeService(activeEntityId, 'media_player', 'media_next_track', { entity_id: activeEntityId }, `${binding.name} 下一首`)}
             >
               ${renderControlIcon('mdi:skip-next', '⏭')}
             </button>
@@ -1190,7 +1205,7 @@ function renderMediaControls(
               'media_player',
               state.on ? 'turn_off' : 'turn_on',
               { entity_id: binding.entity },
-              `${binding.name} · ${state.on ? '已休眠' : '已唤醒'}`,
+              `${binding.name} ${state.on ? '已休眠' : '已唤醒'}`,
               { state: state.on ? 'standby' : 'idle' },
             ),
         })}
@@ -1199,14 +1214,14 @@ function renderMediaControls(
         <div class="inspector-row">
           <button
             type="button"
-            class="insp-pill"
+            class="insp-action-btn"
             @click=${() =>
               cb.onInvokeService(
                 binding.entity,
                 'media_player',
                 'media_play_pause',
                 { entity_id: binding.entity },
-                `${binding.name} · ${isPlaying ? '暂停' : '播放'}`,
+                `${binding.name} ${isPlaying ? '暂停' : '播放'}`,
                 { state: isPlaying ? 'paused' : 'playing' },
               )}
           >
@@ -1224,7 +1239,7 @@ function renderMediaControls(
               'media_player',
               'select_source',
               { entity_id: binding.entity, source: src },
-              `${binding.name} · 切换至 ${src}`,
+              `${binding.name} 切换至 ${src}`,
               { state: 'idle', attributes: { source: src } },
             ),
         })),
@@ -1301,7 +1316,7 @@ export function renderInspectorSheet(ctx: InspectorRenderContext): TemplateResul
             <div class="hero-status">
               <span class="hero-readout">${formatted.label}</span>
               ${formatted.detail || relativeChanged
-                ? html`<span class="hero-sub">${[formatted.detail, relativeChanged].filter(Boolean).join(' · ')}</span>`
+                ? html`<span class="hero-sub">${[formatted.detail, relativeChanged].filter(Boolean).join('  ')}</span>`
                 : nothing}
             </div>
           </div>
