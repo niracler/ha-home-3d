@@ -66,9 +66,8 @@ import {
   type InspectedTarget,
 } from './inspector.ts';
 import {
-  buildMediaPlayerPlayPayload,
-  buildMusicAssistantPlayPayload,
   fetchMusicAssistantPlaylists,
+  resolveTurntablePlayRequest,
   type MusicAssistantPlaylist,
   type TurntableMediaItem,
 } from './music-assistant.ts';
@@ -1604,44 +1603,18 @@ export class HakoniwaCardElement extends LitElement {
   };
 
   private handlePlayPlaylist = (binding: DeviceBindingConfig, item: TurntableMediaItem): void => {
-    if (item.source === 'preset') {
-      const payload = buildMediaPlayerPlayPayload(
-        item.uri,
-        item.mediaType ?? 'music',
-        binding.entity,
-      );
-      this.handleInspectorInvokeService(
-        binding.entity,
-        'media_player',
-        'play_media',
-        payload,
-        `开始播放 ${item.name}`,
-        {
-          state: 'playing',
-          attributes: {
-            media_title: item.name,
-            ...(item.artist ? { media_artist: item.artist } : {}),
-            ...(item.imageUrl ? { entity_picture: item.imageUrl } : {}),
-          },
-          reconcileAttributes: false,
-        },
-      );
-      return;
-    }
-
-    const playerEntity = binding.music_assistant?.player_entity ?? binding.entity;
-    const payload = buildMusicAssistantPlayPayload(item.uri, playerEntity);
+    const req = resolveTurntablePlayRequest(binding, item);
     this.handleInspectorInvokeService(
-      playerEntity,
-      'music_assistant',
-      'play_media',
-      payload,
+      req.entityId,
+      req.domain,
+      req.service,
+      req.payload,
       `开始播放 ${item.name}`,
       {
         state: 'playing',
         attributes: {
           media_title: item.name,
-          media_artist: 'Music Assistant',
+          ...(req.artist ? { media_artist: req.artist } : {}),
           ...(item.imageUrl ? { entity_picture: item.imageUrl } : {}),
         },
         reconcileAttributes: false,

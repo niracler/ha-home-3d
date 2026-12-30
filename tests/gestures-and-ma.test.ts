@@ -18,6 +18,7 @@ import {
   parseMusicAssistantLibraryResponse,
   resolveMediaPresetItems,
   resolveTurntableItems,
+  resolveTurntablePlayRequest,
 } from '../src/ui/music-assistant.ts';
 
 test('declutterMarkerPositions separates crowded mobile markers and resolveClosestMarkerHit picks nearest center', () => {
@@ -178,6 +179,56 @@ test('resolveMediaPresetItems and resolveTurntableItems sanitize artwork, merge 
       entity_id: 'media_player.living_homepod',
       media_content_id: 'album-1',
       media_content_type: 'album',
+    },
+  );
+
+  // Static preset on a binding WITHOUT music_assistant dispatches standard media_player.play_media
+  assert.deepEqual(
+    resolveTurntablePlayRequest({ entity: 'media_player.living_homepod' }, merged[0]!),
+    {
+      entityId: 'media_player.living_homepod',
+      domain: 'media_player',
+      service: 'play_media',
+      payload: {
+        entity_id: 'media_player.living_homepod',
+        media_content_id: 'album-1',
+        media_content_type: 'album',
+      },
+      artist: '花澤香菜',
+    },
+  );
+
+  // Static preset on a binding WITH music_assistant routes through music_assistant.play_media on player_entity
+  assert.deepEqual(
+    resolveTurntablePlayRequest(
+      {
+        entity: 'media_player.naiyazi',
+        music_assistant: {
+          config_entry_id: '01JSEG2ECS2AKG837T1KZB7G6W',
+          player_entity: 'media_player.ke_ting_3',
+          limit: 18,
+        },
+      },
+      {
+        uri: 'spotify--MWe6zgNJ://track/493bj9QGvnC3bxgOD4saqH',
+        name: 'Every Day Is Night',
+        artist: 'Garoad',
+        imageUrl: 'https://i.scdn.co/image/ab67616d0000b2736cd79b8435a3a8e65a6e9485',
+        source: 'preset',
+        mediaType: 'track',
+      },
+    ),
+    {
+      entityId: 'media_player.ke_ting_3',
+      domain: 'music_assistant',
+      service: 'play_media',
+      payload: {
+        entity_id: 'media_player.ke_ting_3',
+        media_id: 'spotify--MWe6zgNJ://track/493bj9QGvnC3bxgOD4saqH',
+        media_type: 'track',
+        enqueue: 'replace',
+      },
+      artist: 'Garoad',
     },
   );
 });
