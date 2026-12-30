@@ -16,6 +16,7 @@ import {
   resolveCanvasTapOutcome,
   resolveEscapeKeyOutcome,
 } from '../src/ui/foreground-state.ts';
+import { doesRealStateMatchOptimistic } from '../src/state/entity-state.ts';
 import {
   hasHaCustomElement,
   renderControlIcon,
@@ -239,16 +240,29 @@ test('formatGestureHintText adapts cleanly across desktop/touch, 3D/2D, and writ
 });
 
 test('light brightness and fan speed sliders honor 0% as off without waking already-off devices', () => {
-  // Light: 0% turns active light off with shared brightness controlGroup; already-off is a no-op
+  // Light: 0% turns active light off with shared brightness controlGroup; confirms from power state alone
   const lightOff = resolveLightBrightnessSliderCommand('light.desk', true, 0);
   assert.deepEqual(lightOff, {
     domain: 'light',
     service: 'turn_off',
     payload: { entity_id: 'light.desk' },
-    optimisticPatch: { state: 'off', attributes: { brightness: 0 } },
+    optimisticPatch: { state: 'off' },
     controlGroup: 'brightness',
   });
   assert.equal(resolveLightBrightnessSliderCommand('light.desk', false, 0), null);
+  const offSnapshot = { entity_id: 'light.desk', state: 'off', attributes: {} };
+  assert.equal(
+    doesRealStateMatchOptimistic({ entity_id: 'light.desk', state: 'off', attributes: { brightness: null } }, offSnapshot, {
+      exactState: true,
+    }),
+    true,
+  );
+  assert.equal(
+    doesRealStateMatchOptimistic({ entity_id: 'light.desk', state: 'off', attributes: { brightness: 128 } }, offSnapshot, {
+      exactState: true,
+    }),
+    true,
+  );
 
   const lightOn = resolveLightBrightnessSliderCommand('light.desk', false, 45);
   assert.equal(lightOn?.service, 'turn_on');
@@ -261,7 +275,7 @@ test('light brightness and fan speed sliders honor 0% as off without waking alre
     domain: 'fan',
     service: 'set_percentage',
     payload: { entity_id: 'fan.living', percentage: 0 },
-    optimisticPatch: { state: 'off', attributes: { percentage: 0 } },
+    optimisticPatch: { state: 'off' },
   });
   assert.equal(resolveFanPercentageSliderCommand('fan.living', false, 0), null);
 

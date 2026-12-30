@@ -242,6 +242,8 @@ export class HakoniwaCardElement extends LitElement {
   private markerTapCanceled = false;
   private suppressNextMarkerClick = false;
   private hoveringTooltip = false;
+  private bubblePointerHovered = false;
+  private bubbleFocusWithin = false;
   private inspectorReturnFocusEl: HTMLElement | null = null;
   private inspectorReturnFromDrawer = false;
   private dialogPressedOutside = false;
@@ -469,11 +471,10 @@ export class HakoniwaCardElement extends LitElement {
   private dismissForeground(options?: { restoreFocus?: boolean }): void {
     const prev = this._foreground;
     if (prev.kind === 'none') return;
-    const focusWasInBubble = Boolean(
-      prev.kind === 'bubble' &&
-        this.shadowRoot?.activeElement instanceof HTMLElement &&
-        this.shadowRoot.activeElement.closest('.speech-bubble-card'),
-    );
+    const focusWasInBubble =
+      prev.kind === 'bubble' && (this.bubbleFocusWithin || this.isFocusInsideSpeechBubble());
+    this.bubblePointerHovered = false;
+    this.bubbleFocusWithin = false;
     this.clearBubbleTimer();
     this._foreground = { kind: 'none' };
     this.engine?.setInspectedTarget(null);
@@ -781,7 +782,13 @@ export class HakoniwaCardElement extends LitElement {
     for (const candidate of candidates) {
       if (!candidate || !candidate.isConnected || candidate.closest('[inert]')) continue;
       candidate.focus({ preventScroll: true });
-      if (this.shadowRoot?.activeElement === candidate) return;
+      if (this.shadowRoot?.activeElement === candidate) {
+        if (candidate.closest('.speech-bubble-card')) {
+          this.bubbleFocusWithin = true;
+          this.clearBubbleTimer();
+        }
+        return;
+      }
     }
   }
 
@@ -1187,17 +1194,25 @@ export class HakoniwaCardElement extends LitElement {
     this.focusObject(targetId, true);
   }
 
+  private isFocusInsideSpeechBubble(): boolean {
+    const active = this.shadowRoot?.activeElement;
+    return active instanceof HTMLElement && Boolean(active.closest('.speech-bubble-card'));
+  }
+
   private scheduleBubbleAutoDismiss(token: number): void {
     this.clearBubbleTimer();
+    if (this.bubblePointerHovered || this.bubbleFocusWithin) return;
     this.bubbleTimer = window.setTimeout(() => {
       this.bubbleTimer = null;
-      if (this._foreground.kind === 'bubble' && this._foreground.token === token) {
-        this._foreground = { kind: 'none' };
-      }
+      if (this._foreground.kind !== 'bubble' || this._foreground.token !== token) return;
+      if (this.bubblePointerHovered || this.bubbleFocusWithin || this.isFocusInsideSpeechBubble()) return;
+      this.dismissForeground({ restoreFocus: true });
     }, BUBBLE_DURATION_MS);
   }
 
   private showSpeechBubble(targetId: string, text: string, title?: string): void {
+    this.bubblePointerHovered = false;
+    this.bubbleFocusWithin = false;
     this.clearBubbleTimer();
     this.clearHover();
     const token = ++this.bubbleSeq;
@@ -1282,11 +1297,10 @@ export class HakoniwaCardElement extends LitElement {
     };
 
     // Track concrete patched attributes so unrelated hass updates do not clear the optimistic
-    // slider state prematurely. Omit `rgb_color: null` when switching to Kelvin because HA lights
-    // synthesize an rgb_color equivalent alongside color_temp_kelvin.
-    const mergedPatched: Record<string, unknown> = {
-      ...(prevEntry?.patchedAttributes ?? {}),
-    };
+    // slider state prematurely. When turning off, drop inherited attribute expectations (HA
+    // lights/fans often report `brightness: null` or retain previous brightness while off).
+    const mergedPatched: Record<string, unknown> =
+      patch.state === 'off' ? {} : { ...(prevEntry?.patchedAttributes ?? {}) };
     if (patch.attributes) {
       for (const [k, v] of Object.entries(patch.attributes)) {
         if (k === 'rgb_color' && v === null) {
@@ -2134,8 +2148,26 @@ export class HakoniwaCardElement extends LitElement {
               <div
                 class="speech-bubble-card"
                 data-titled=${bubble.title ? 'true' : 'false'}
-                @pointerenter=${() => this.clearBubbleTimer()}
+                @pointerenter=${() => {
+                  this.bubblePointerHovered = true;
+                  this.clearBubbleTimer();
+                }}
                 @pointerleave=${() => {
+                  this.bubblePointerHovered = false;
+                  if (activeToken !== null) {
+                    this.scheduleBubbleAutoDismiss(activeToken);
+                  }
+                }}
+                @focusin=${() => {
+                  this.bubbleFocusWithin = true;
+                  this.clearBubbleTimer();
+                }}
+                @focusout=${(ev: FocusEvent) => {
+                  const next = ev.relatedTarget;
+                  if (next instanceof Node && (ev.currentTarget as HTMLElement).contains(next)) {
+                    return;
+                  }
+                  this.bubbleFocusWithin = false;
                   if (activeToken !== null) {
                     this.scheduleBubbleAutoDismiss(activeToken);
                   }

@@ -383,7 +383,7 @@ export function resolveLightBrightnessSliderCommand(
       domain: 'light',
       service: 'turn_off',
       payload: { entity_id: entityId },
-      optimisticPatch: { state: 'off', attributes: { brightness: 0 } },
+      optimisticPatch: { state: 'off' },
       controlGroup: 'brightness',
     };
   }
@@ -413,7 +413,7 @@ export function resolveFanPercentageSliderCommand(
       domain: 'fan',
       service: 'set_percentage',
       payload: { entity_id: entityId, percentage: 0 },
-      optimisticPatch: { state: 'off', attributes: { percentage: 0 } },
+      optimisticPatch: { state: 'off' },
     };
   }
   return {
