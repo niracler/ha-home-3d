@@ -1008,12 +1008,15 @@ export function doesRealStateMatchOptimistic(
   const realLower = String(real.state ?? '').trim().toLowerCase();
   const optLower = String(optimistic.state ?? '').trim().toLowerCase();
 
+  const domain = getEntityDomain(optimistic.entity_id);
   const stateMatched =
-    getEntityDomain(optimistic.entity_id) === 'climate' && !options?.exactState
+    domain === 'climate' && !options?.exactState
       ? optLower === 'off'
         ? realLower === 'off'
         : realLower !== 'off'
-      : realLower === optLower;
+      : domain === 'media_player' && optLower === 'playing'
+        ? realLower === 'playing' || realLower === 'buffering'
+        : realLower === optLower;
 
   if (!stateMatched) return false;
 

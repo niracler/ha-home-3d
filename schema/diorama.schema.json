@@ -318,6 +318,49 @@
             "additionalProperties": false,
             "title": "MusicAssistantConfig",
             "description": "Optional Music Assistant library integration for a speaker binding."
+          },
+          "media_presets": {
+            "description": "Optional static playable presets displayed on the turntable cover wall and dispatched via standard media_player.play_media.",
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Media content identifier passed as media_content_id to media_player.play_media."
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Display title shown in the turntable cover wall."
+                },
+                "artist": {
+                  "description": "Optional artist or subtitle associated with this media preset.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "artwork": {
+                  "description": "Optional public HTTPS or relative cover artwork URL.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "media_type": {
+                  "default": "music",
+                  "description": "Home Assistant media_content_type passed to media_player.play_media (e.g. \"music\", \"playlist\", \"album\").",
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "id",
+                "title"
+              ],
+              "additionalProperties": false,
+              "title": "MediaPresetConfig",
+              "description": "Static playable media preset shown on a speaker turntable cover wall."
+            }
           }
         },
         "required": [

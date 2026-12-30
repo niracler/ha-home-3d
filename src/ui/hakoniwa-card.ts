@@ -63,9 +63,11 @@ import {
   type InspectedTarget,
 } from './inspector.ts';
 import {
+  buildMediaPlayerPlayPayload,
   buildMusicAssistantPlayPayload,
   fetchMusicAssistantPlaylists,
   type MusicAssistantPlaylist,
+  type TurntableMediaItem,
 } from './music-assistant.ts';
 import { EntityServiceQueue } from './service-queue.ts';
 import { hakoniwaCardStyles } from './styles.ts';
@@ -270,6 +272,7 @@ export class HakoniwaCardElement extends LitElement {
   private readonly sliderThrottles = new Map<string, SliderThrottleEntry>();
   private readonly playlistCache = new Map<string, MusicAssistantPlaylist[]>();
   private playlistFetchSeq = 0;
+  private _maPlaylistsBindingId: string | null = null;
   private optimisticSeq = 0;
 
   constructor() {
@@ -712,6 +715,12 @@ export class HakoniwaCardElement extends LitElement {
         const binding = this._config?.diorama.bindings.find((b) => b.id === target.id);
         if (binding?.music_assistant && !this._config?.read_only) {
           void this.ensurePlaylistsLoaded(binding);
+        } else {
+          this.playlistFetchSeq += 1;
+          this._maPlaylistsBindingId = null;
+          this._maPlaylists = [];
+          this._maLoading = false;
+          this._maError = null;
         }
       }
       if (options?.manageFocus) {
@@ -1242,6 +1251,7 @@ export class HakoniwaCardElement extends LitElement {
     // Always advance sequence before checking cache so any in-flight fetch for a different
     // binding is invalidated immediately and can never overwrite this binding's playlist state.
     const seq = ++this.playlistFetchSeq;
+    this._maPlaylistsBindingId = binding.id;
     const cached = this.playlistCache.get(binding.id);
     if (cached) {
       this._maPlaylists = cached;
@@ -1250,6 +1260,7 @@ export class HakoniwaCardElement extends LitElement {
       return;
     }
 
+    this._maPlaylists = [];
     this._maLoading = true;
     this._maError = null;
     try {
@@ -1263,6 +1274,7 @@ export class HakoniwaCardElement extends LitElement {
         return;
       }
       this.playlistCache.set(binding.id, playlists);
+      this._maPlaylistsBindingId = binding.id;
       this._maPlaylists = playlists;
       this._maLoading = false;
       this._maError = playlists.length === 0 ? '暂未获取到 Music Assistant 歌单' : null;
@@ -1275,6 +1287,7 @@ export class HakoniwaCardElement extends LitElement {
       ) {
         return;
       }
+      this._maPlaylists = [];
       this._maLoading = false;
       this._maError = '歌单加载失败，请稍后重试';
     }
@@ -1282,7 +1295,11 @@ export class HakoniwaCardElement extends LitElement {
 
   private applyOptimisticPatch(
     entityId: string,
-    patch: { state?: string; attributes?: Record<string, unknown> },
+    patch: {
+      state?: string;
+      attributes?: Record<string, unknown>;
+      reconcileAttributes?: boolean;
+    },
   ): number {
     const prevEntry = this.optimisticOverrides.get(entityId);
     const prev = this.getEffectiveStates()[entityId];
@@ -1297,11 +1314,15 @@ export class HakoniwaCardElement extends LitElement {
     };
 
     // Track concrete patched attributes so unrelated hass updates do not clear the optimistic
-    // slider state prematurely. When turning off, drop inherited attribute expectations (HA
-    // lights/fans often report `brightness: null` or retain previous brightness while off).
+    // slider state prematurely. When turning off, or when previewing metadata whose real values
+    // come from the player (such as `play_media` resolving an album/playlist into a track title),
+    // skip attribute matching and reconcile on playback state alone.
+    const shouldReconcileAttributes = patch.reconcileAttributes !== false;
     const mergedPatched: Record<string, unknown> =
-      patch.state === 'off' ? {} : { ...(prevEntry?.patchedAttributes ?? {}) };
-    if (patch.attributes) {
+      patch.state === 'off' || !shouldReconcileAttributes
+        ? {}
+        : { ...(prevEntry?.patchedAttributes ?? {}) };
+    if (shouldReconcileAttributes && patch.attributes) {
       for (const [k, v] of Object.entries(patch.attributes)) {
         if (k === 'rgb_color' && v === null) {
           delete mergedPatched.rgb_color;
@@ -1463,7 +1484,11 @@ export class HakoniwaCardElement extends LitElement {
     service: string,
     payload: Record<string, unknown>,
     feedbackText: string,
-    optimisticPatch?: { state?: string; attributes?: Record<string, unknown> },
+    optimisticPatch?: {
+      state?: string;
+      attributes?: Record<string, unknown>;
+      reconcileAttributes?: boolean;
+    },
   ): void => {
     if (!this._hass) {
       this.showToast('未连接到 Home Assistant', entityId, true);
@@ -1535,22 +1560,48 @@ export class HakoniwaCardElement extends LitElement {
     void this.executeServiceAction(binding, action);
   };
 
-  private handlePlayPlaylist = (binding: DeviceBindingConfig, playlist: MusicAssistantPlaylist): void => {
+  private handlePlayPlaylist = (binding: DeviceBindingConfig, item: TurntableMediaItem): void => {
+    if (item.source === 'preset') {
+      const payload = buildMediaPlayerPlayPayload(
+        item.uri,
+        item.mediaType ?? 'music',
+        binding.entity,
+      );
+      this.handleInspectorInvokeService(
+        binding.entity,
+        'media_player',
+        'play_media',
+        payload,
+        `开始播放 · ${item.name}`,
+        {
+          state: 'playing',
+          attributes: {
+            media_title: item.name,
+            ...(item.artist ? { media_artist: item.artist } : {}),
+            ...(item.imageUrl ? { entity_picture: item.imageUrl } : {}),
+          },
+          reconcileAttributes: false,
+        },
+      );
+      return;
+    }
+
     const playerEntity = binding.music_assistant?.player_entity ?? binding.entity;
-    const payload = buildMusicAssistantPlayPayload(playlist.uri, playerEntity);
+    const payload = buildMusicAssistantPlayPayload(item.uri, playerEntity);
     this.handleInspectorInvokeService(
       playerEntity,
       'music_assistant',
       'play_media',
       payload,
-      `开始播放 · ${playlist.name}`,
+      `开始播放 · ${item.name}`,
       {
         state: 'playing',
         attributes: {
-          media_title: playlist.name,
+          media_title: item.name,
           media_artist: 'Music Assistant',
-          ...(playlist.imageUrl ? { entity_picture: playlist.imageUrl } : {}),
+          ...(item.imageUrl ? { entity_picture: item.imageUrl } : {}),
         },
+        reconcileAttributes: false,
       },
     );
   };
@@ -2836,9 +2887,19 @@ export class HakoniwaCardElement extends LitElement {
             pendingIntent: inspectedPendingIntent,
             states,
             readOnly: config.read_only,
-            playlists: this._maPlaylists,
-            playlistsLoading: this._maLoading,
-            playlistsError: this._maError,
+            playlists:
+              inspectedBinding && this._maPlaylistsBindingId === inspectedBinding.id
+                ? this._maPlaylists
+                : [],
+            playlistsLoading: Boolean(
+              inspectedBinding &&
+                this._maPlaylistsBindingId === inspectedBinding.id &&
+                this._maLoading,
+            ),
+            playlistsError:
+              inspectedBinding && this._maPlaylistsBindingId === inspectedBinding.id
+                ? this._maError
+                : null,
             callbacks: {
               onClose: () => this.inspectTarget(null, { restoreFocus: true }),
               onFocus: (binding) => this.flyToTarget(binding.id),

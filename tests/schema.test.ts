@@ -247,6 +247,87 @@ test('parseCardConfig rejects unknown keys, invalid entity IDs, duplicate bindin
   );
 });
 
+test('parseDioramaConfig validates static media_presets and rejects duplicate preset IDs', () => {
+  const parsed = parseDioramaConfig({
+    model: '/local/home.glb',
+    bindings: [
+      {
+        id: 'speaker',
+        object: 'Speaker_Desk',
+        entity: 'media_player.desk_speaker',
+        name: 'Desk Speaker',
+        media_presets: [
+          {
+            id: 'album-alpha',
+            title: 'Alpha OST',
+            artist: 'Composer A',
+            artwork: 'https://cdn.example.com/alpha.webp',
+            media_type: 'album',
+          },
+          {
+            id: 'radio-chill',
+            title: 'Chill Radio',
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.deepEqual(parsed.bindings[0]?.media_presets, [
+    {
+      id: 'album-alpha',
+      title: 'Alpha OST',
+      artist: 'Composer A',
+      artwork: 'https://cdn.example.com/alpha.webp',
+      media_type: 'album',
+    },
+    {
+      id: 'radio-chill',
+      title: 'Chill Radio',
+      media_type: 'music',
+    },
+  ]);
+
+  expectZodIssue(
+    () =>
+      parseDioramaConfig({
+        model: '/local/home.glb',
+        bindings: [
+          {
+            id: 'speaker',
+            object: 'Speaker_Desk',
+            entity: 'media_player.desk_speaker',
+            name: 'Desk Speaker',
+            media_presets: [
+              { id: 'dup-id', title: 'First' },
+              { id: 'dup-id', title: 'Second' },
+            ],
+          },
+        ],
+      }),
+    ['bindings', 0, 'media_presets', 1, 'id'],
+    /Duplicate media preset id "dup-id"/,
+  );
+
+  expectZodIssue(
+    () =>
+      parseDioramaConfig({
+        model: '/local/home.glb',
+        bindings: [
+          {
+            id: 'speaker',
+            object: 'Speaker_Desk',
+            entity: 'media_player.desk_speaker',
+            name: 'Desk Speaker',
+            media_presets: [],
+          },
+        ],
+      }),
+    ['bindings', 0, 'media_presets'],
+    /Too small/,
+  );
+});
+
 test('committed JSON Schema files stay in sync with Zod schemas', () => {
   const dioramaFile = readFileSync(resolve('schema/diorama.schema.json'), 'utf8');
   const cardFile = readFileSync(resolve('schema/hakoniwa-card.schema.json'), 'utf8');

@@ -88,6 +88,31 @@ export const musicAssistantConfigSchema = z
     description: 'Optional Music Assistant library integration for a speaker binding.',
   });
 
+export const mediaPresetSchema = z
+  .object({
+    id: z.string().trim().min(1).meta({
+      description: 'Media content identifier passed as media_content_id to media_player.play_media.',
+    }),
+    title: z.string().trim().min(1).meta({
+      description: 'Display title shown in the turntable cover wall.',
+    }),
+    artist: z.string().trim().min(1).optional().meta({
+      description: 'Optional artist or subtitle associated with this media preset.',
+    }),
+    artwork: z.string().trim().min(1).optional().meta({
+      description: 'Optional public HTTPS or relative cover artwork URL.',
+    }),
+    media_type: z.string().trim().min(1).default('music').meta({
+      description:
+        'Home Assistant media_content_type passed to media_player.play_media (e.g. "music", "playlist", "album").',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'MediaPresetConfig',
+    description: 'Static playable media preset shown on a speaker turntable cover wall.',
+  });
+
 export const environmentSchema = z
   .object({
     sun_entity: entityIdSchema.optional().meta({
@@ -203,6 +228,10 @@ export const deviceBindingSchema = z
       description: 'Optional scripted quick actions shown inside this binding’s Inspector Sheet.',
     }),
     music_assistant: musicAssistantConfigSchema.optional(),
+    media_presets: z.array(mediaPresetSchema).min(1).optional().meta({
+      description:
+        'Optional static playable presets displayed on the turntable cover wall and dispatched via standard media_player.play_media.',
+    }),
   })
   .strict()
   .superRefine((binding, ctx) => {
@@ -226,6 +255,20 @@ export const deviceBindingSchema = z
         path: ['service_data'],
         message: '"service_data" is only allowed when tap_action is "call-service"',
       });
+    }
+    if (binding.media_presets) {
+      const seenPresetIds = new Set<string>();
+      for (let i = 0; i < binding.media_presets.length; i++) {
+        const presetId = binding.media_presets[i]!.id;
+        if (seenPresetIds.has(presetId)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['media_presets', i, 'id'],
+            message: `Duplicate media preset id "${presetId}"`,
+          });
+        }
+        seenPresetIds.add(presetId);
+      }
     }
   })
   .meta({
@@ -389,6 +432,8 @@ export type TapAction = z.infer<typeof tapActionSchema>;
 export type InteractionEffect = z.infer<typeof interactionEffectSchema>;
 export type QuickActionConfig = z.infer<typeof quickActionSchema>;
 export type MusicAssistantConfig = z.infer<typeof musicAssistantConfigSchema>;
+export type MediaPresetConfig = z.infer<typeof mediaPresetSchema>;
+export type MediaPresetConfigInput = z.input<typeof mediaPresetSchema>;
 export type EnvironmentConfig = z.infer<typeof environmentSchema>;
 export type RoomConfig = z.infer<typeof roomConfigSchema>;
 export type RoomConfigInput = z.input<typeof roomConfigSchema>;
