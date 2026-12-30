@@ -272,6 +272,7 @@ export class HakoniwaCardElement extends LitElement {
   private readonly sliderThrottles = new Map<string, SliderThrottleEntry>();
   private readonly playlistCache = new Map<string, MusicAssistantPlaylist[]>();
   private playlistFetchSeq = 0;
+  private _maPlaylistsBindingId: string | null = null;
   private optimisticSeq = 0;
 
   constructor() {
@@ -716,6 +717,7 @@ export class HakoniwaCardElement extends LitElement {
           void this.ensurePlaylistsLoaded(binding);
         } else {
           this.playlistFetchSeq += 1;
+          this._maPlaylistsBindingId = null;
           this._maPlaylists = [];
           this._maLoading = false;
           this._maError = null;
@@ -1249,6 +1251,7 @@ export class HakoniwaCardElement extends LitElement {
     // Always advance sequence before checking cache so any in-flight fetch for a different
     // binding is invalidated immediately and can never overwrite this binding's playlist state.
     const seq = ++this.playlistFetchSeq;
+    this._maPlaylistsBindingId = binding.id;
     const cached = this.playlistCache.get(binding.id);
     if (cached) {
       this._maPlaylists = cached;
@@ -1257,6 +1260,7 @@ export class HakoniwaCardElement extends LitElement {
       return;
     }
 
+    this._maPlaylists = [];
     this._maLoading = true;
     this._maError = null;
     try {
@@ -1270,6 +1274,7 @@ export class HakoniwaCardElement extends LitElement {
         return;
       }
       this.playlistCache.set(binding.id, playlists);
+      this._maPlaylistsBindingId = binding.id;
       this._maPlaylists = playlists;
       this._maLoading = false;
       this._maError = playlists.length === 0 ? '暂未获取到 Music Assistant 歌单' : null;
@@ -1282,6 +1287,7 @@ export class HakoniwaCardElement extends LitElement {
       ) {
         return;
       }
+      this._maPlaylists = [];
       this._maLoading = false;
       this._maError = '歌单加载失败，请稍后重试';
     }
@@ -2881,9 +2887,19 @@ export class HakoniwaCardElement extends LitElement {
             pendingIntent: inspectedPendingIntent,
             states,
             readOnly: config.read_only,
-            playlists: this._maPlaylists,
-            playlistsLoading: this._maLoading,
-            playlistsError: this._maError,
+            playlists:
+              inspectedBinding && this._maPlaylistsBindingId === inspectedBinding.id
+                ? this._maPlaylists
+                : [],
+            playlistsLoading: Boolean(
+              inspectedBinding &&
+                this._maPlaylistsBindingId === inspectedBinding.id &&
+                this._maLoading,
+            ),
+            playlistsError:
+              inspectedBinding && this._maPlaylistsBindingId === inspectedBinding.id
+                ? this._maError
+                : null,
             callbacks: {
               onClose: () => this.inspectTarget(null, { restoreFocus: true }),
               onFocus: (binding) => this.flyToTarget(binding.id),
