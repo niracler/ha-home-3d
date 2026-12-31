@@ -82,7 +82,42 @@
         font-family: ui-monospace, Menlo, monospace;
         font-size: 11.5px;
       }
-      body.clean-shot .dev-bar {
+      .dev-credit {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 16px;
+        padding: 4px 2px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #5e554a;
+      }
+      body.ha-dark .dev-credit {
+        color: #d2c9bb;
+      }
+      .dev-credit a {
+        color: #1f1b16;
+        font-weight: 500;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        text-decoration-color: rgba(31, 27, 22, 0.35);
+      }
+      .dev-credit a:hover,
+      .dev-credit a:focus-visible {
+        color: #c85a32;
+        text-decoration-color: currentColor;
+      }
+      body.ha-dark .dev-credit a {
+        color: #f3eee6;
+        text-decoration-color: rgba(243, 238, 230, 0.38);
+      }
+      body.ha-dark .dev-credit a:hover,
+      body.ha-dark .dev-credit a:focus-visible {
+        color: #fb8f68;
+      }
+      body.clean-shot .dev-bar,
+      body.clean-shot .dev-credit {
         display: none;
       }
       body.clean-shot .preview-shell {
@@ -110,6 +145,15 @@
         <span class="dev-log" id="dev-log">就绪</span>
       </div>
       <div id="card-mount"></div>
+      <footer class="dev-credit" aria-label="灵感与致谢">
+        <span>
+          灵感致谢
+          <a href="https://www.pseudoyu.com/house" target="_blank" rel="noopener noreferrer">pseudoyu.com/house ↗</a>
+          与
+          <a href="https://heyanpo.com" target="_blank" rel="noopener noreferrer">heyanpo ↗</a>
+        </span>
+        <a href="https://github.com/niracler/hakoniwa" target="_blank" rel="noopener noreferrer">github.com/niracler/hakoniwa ↗</a>
+      </footer>
     </main>
     <script type="module" src="/src/dev/preview.ts"></script>
   </body>

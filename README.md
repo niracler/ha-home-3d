@@ -53,6 +53,12 @@ Requires Node.js 22+ and `pnpm` for local builds. Everything runs client-side in
   </picture>
 </p>
 
+## Inspiration & Credits
+
+Hakoniwa was directly inspired by [**pseudoyu**](https://www.pseudoyu.com/)'s interactive 3D apartment page [**pseudoyu.com/house**](https://www.pseudoyu.com/house) — seeing a real living space turned into an explorable miniature right on a personal site sparked the idea to build an open, reusable Home Assistant card and blog embed around the same concept.
+
+Special thanks as well to [**heyanpo (へやんぽ)**](https://heyanpo.com), whose interactive 3D room design and warm matte craft inspired both `pseudoyu.com/house` and Hakoniwa's interface direction.
+
 ## Capabilities
 
 Hakoniwa renders a single glTF 2.0 `.glb` miniature in both **3D perspective** (with dynamic camera-facing cutaway walls) and **2D orthographic floorplan** views, driven by live Home Assistant sun/weather lighting, **8 smart-device domains**, and non-IoT **Exhibits** with personal notes and 3D easter eggs.

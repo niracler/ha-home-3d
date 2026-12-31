@@ -53,6 +53,12 @@ diorama:
   </picture>
 </p>
 
+## 灵感与致谢
+
+Hakoniwa 的核心创意直接来自好友 [**pseudoyu**](https://www.pseudoyu.com/) 的交互式 3D 小屋 [**pseudoyu.com/house**](https://www.pseudoyu.com/house) —— 看到他把自己的真实房间搬进个人网站、做成可以旋转漫游与互动的微缩空间，直接启发了本项目：把这一想法做成可复用、可联动真实 Home Assistant 的开源卡片与博客嵌入方案。
+
+同时一并致谢 [**heyanpo（へやんぽ）**](https://heyanpo.com)，其 3D 房间交互设计与温润哑光的界面质感不仅启发了 `pseudoyu.com/house`，也深深影响了 Hakoniwa 的视觉语言。
+
 ## 核心能力
 
 Hakoniwa 用同一份 glTF 2.0 `.glb` 模型同时承载 **3D 透视箱庭**（随视角动态剖切遮挡外墙）与 **2D 正交平面图**，由 Home Assistant 实时太阳与天气驱动光影，覆盖 **8 类智能设备域** 与可互动的非物联网 **空间展品（Exhibit）**。
