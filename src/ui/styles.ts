@@ -2350,10 +2350,27 @@ export const hakoniwaCardStyles = css`
       justify-content: center;
       padding: 24px;
       background: var(--_bg);
+      overflow: hidden;
       z-index: 10;
     }
 
+    .loading-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .loading-backdrop ::slotted(*) {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
     .state-card {
+      position: relative;
+      z-index: 1;
       max-width: 400px;
       width: 100%;
       background: var(--_surface);
@@ -2406,6 +2423,8 @@ export const hakoniwaCardStyles = css`
     }
 
     .loading-pill {
+      position: relative;
+      z-index: 1;
       display: inline-flex;
       align-items: center;
       gap: 10px;
@@ -2414,7 +2433,18 @@ export const hakoniwaCardStyles = css`
       background: var(--_surface);
       border: 1px solid var(--_line2);
       font-size: 14px;
+      font-variant-numeric: tabular-nums;
       color: var(--_ink-muted);
+      overflow: hidden;
+    }
+
+    .loading-progress-bar {
+      position: absolute;
+      inset-inline-start: 0;
+      inset-block-end: 0;
+      block-size: 2px;
+      background: var(--_accent);
+      transition: width 120ms linear;
     }
 
     .loading-dot {
@@ -2679,6 +2709,7 @@ export const hakoniwaCardStyles = css`
       .live-chevron,
       .marker-dot-btn,
       .marker-dot-core,
+      .loading-progress-bar,
       .stage-kbd-hint {
         transition-duration: 0.01ms !important;
       }
@@ -2702,7 +2733,8 @@ export const hakoniwaCardStyles = css`
 
       .dock-rooms .dock-tab[aria-pressed='true']::after,
       .dock-tab.mode-tab[aria-pressed='true']::after,
-      .drawer-tab[aria-selected='true']::after {
+      .drawer-tab[aria-selected='true']::after,
+      .loading-progress-bar {
         background: Highlight;
       }
 

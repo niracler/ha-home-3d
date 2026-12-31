@@ -12,6 +12,7 @@ import {
   formatFanModeLabel,
   formatHumidifierModeLabel,
   formatHvacModeLabel,
+  formatModelLoadProgress,
   formatRelativeChanged,
   formatTelemetryReadingParts,
   groupBindingsByRoom,
@@ -307,5 +308,61 @@ test('groupBindingsByRoom groups devices by configured room order and falls back
       ['sleep', '6 lx'],
       ['study', null],
     ],
+  );
+});
+
+test('formatModelLoadProgress formats computable percentages, chunked byte counts, and preparing phase cleanly', () => {
+  assert.deepEqual(formatModelLoadProgress(null), {
+    label: '正在加载箱庭模型…',
+    percent: null,
+  });
+  assert.deepEqual(
+    formatModelLoadProgress({ phase: 'downloading', loaded: 0, total: 0, lengthComputable: false }),
+    { label: '正在加载箱庭模型…', percent: null },
+  );
+  assert.deepEqual(
+    formatModelLoadProgress({
+      phase: 'downloading',
+      loaded: 420_000,
+      total: 1_000_000,
+      lengthComputable: true,
+    }),
+    { label: '正在加载箱庭模型 · 42%', percent: 42 },
+  );
+  assert.deepEqual(
+    formatModelLoadProgress({
+      phase: 'downloading',
+      loaded: 1_000_000,
+      total: 1_000_000,
+      lengthComputable: true,
+    }),
+    { label: '正在初始化场景…', percent: 100 },
+  );
+  assert.deepEqual(
+    formatModelLoadProgress({
+      phase: 'downloading',
+      loaded: 64 * 1024,
+      total: 0,
+      lengthComputable: false,
+    }),
+    { label: '正在加载箱庭模型 · 64 KB', percent: null },
+  );
+  assert.deepEqual(
+    formatModelLoadProgress({
+      phase: 'downloading',
+      loaded: 650 * 1024,
+      total: 0,
+      lengthComputable: false,
+    }),
+    { label: '正在加载箱庭模型 · 0.6 MB', percent: null },
+  );
+  assert.deepEqual(
+    formatModelLoadProgress({
+      phase: 'preparing',
+      loaded: 1_400_000,
+      total: 0,
+      lengthComputable: false,
+    }),
+    { label: '正在初始化场景…', percent: null },
   );
 });

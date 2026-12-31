@@ -38,6 +38,7 @@ import {
   formatBindingStatus,
   formatConfirmPrompt,
   formatEnvironmentSummary,
+  formatModelLoadProgress,
   formatPendingStatusLabel,
   formatUnconfirmedTimeoutMessage,
   groupBindingsByRoom,
@@ -45,6 +46,7 @@ import {
   isNightSurface,
   resolveInitialNightSurface,
   summarizeLiveBindings,
+  type FormattedLoadProgress,
 } from './format.ts';
 import {
   canShowHoverTag,
@@ -167,6 +169,7 @@ export class HakoniwaCardElement extends LitElement {
     _maLoading: { state: true },
     _maError: { state: true },
     _loading: { state: true },
+    _loadProgress: { state: true },
     _configError: { state: true },
     _loadError: { state: true },
     _toast: { state: true },
@@ -189,6 +192,7 @@ export class HakoniwaCardElement extends LitElement {
   declare private _maLoading: boolean;
   declare private _maError: string | null;
   declare private _loading: boolean;
+  declare private _loadProgress: FormattedLoadProgress | null;
   declare private _configError: string | null;
   declare private _loadError: string | null;
   declare private _toast: ToastState;
@@ -292,6 +296,7 @@ export class HakoniwaCardElement extends LitElement {
     this._maLoading = false;
     this._maError = null;
     this._loading = false;
+    this._loadProgress = null;
     this._configError = null;
     this._loadError = null;
     this._toast = { text: '', isError: false, open: false };
@@ -1023,14 +1028,25 @@ export class HakoniwaCardElement extends LitElement {
     const targetSignature = JSON.stringify(targetDiorama);
     this.requestedDioramaSignature = targetSignature;
     this._loading = true;
+    this._loadProgress = null;
     this._loadError = null;
     try {
-      await targetEngine.loadDiorama(targetDiorama, this.getEffectiveStates());
+      await targetEngine.loadDiorama(targetDiorama, this.getEffectiveStates(), (progress) => {
+        if (gen !== this.cardLoadGeneration || this.engine !== targetEngine) return;
+        const formatted = formatModelLoadProgress(progress);
+        if (
+          this._loadProgress?.label !== formatted.label ||
+          this._loadProgress?.percent !== formatted.percent
+        ) {
+          this._loadProgress = formatted;
+        }
+      });
       if (gen !== this.cardLoadGeneration || this.engine !== targetEngine) return;
       this.loadedModelUrl = targetDiorama.model;
       this.loadedDioramaSignature = targetSignature;
       this._nightSurface = isNightSurface(targetEngine.getLightingPlan());
       this._loading = false;
+      this._loadProgress = null;
       this._loadError = null;
       this.dispatchEvent(
         new CustomEvent('hakoniwa-ready', {
@@ -1042,6 +1058,7 @@ export class HakoniwaCardElement extends LitElement {
     } catch (err) {
       if (gen !== this.cardLoadGeneration || this.engine !== targetEngine) return;
       this._loading = false;
+      this._loadProgress = null;
       this._loadError = err instanceof Error ? err.message : String(err);
     }
   }
@@ -2571,6 +2588,9 @@ export class HakoniwaCardElement extends LitElement {
         <ha-card class="card-frame" part="card">
           <div class="shell" data-surface=${surface}>
             <div class="state-overlay">
+              <div class="loading-backdrop" aria-hidden="true">
+                <slot name="loading-backdrop"></slot>
+              </div>
               <div class="loading-pill" role="progressbar" aria-label="等待卡片配置">
                 <span class="loading-dot" aria-hidden="true"></span>
                 <span>等待卡片配置</span>
@@ -2966,14 +2986,35 @@ export class HakoniwaCardElement extends LitElement {
           ${this.renderConfirmDialog()}
 
           ${this._loading && !this.loadedModelUrl
-            ? html`
-                <div class="state-overlay">
-                  <div class="loading-pill" role="progressbar" aria-label="正在加载箱庭模型">
-                    <span class="loading-dot" aria-hidden="true"></span>
-                    <span>正在加载箱庭模型…</span>
+            ? (() => {
+                const progress = this._loadProgress ?? formatModelLoadProgress(null);
+                return html`
+                  <div class="state-overlay">
+                    <div class="loading-backdrop" aria-hidden="true">
+                      <slot name="loading-backdrop"></slot>
+                    </div>
+                    <div
+                      class="loading-pill"
+                      role="progressbar"
+                      aria-label="正在加载箱庭模型"
+                      aria-valuemin=${progress.percent !== null ? '0' : nothing}
+                      aria-valuemax=${progress.percent !== null ? '100' : nothing}
+                      aria-valuenow=${progress.percent !== null ? String(progress.percent) : nothing}
+                      aria-valuetext=${progress.label}
+                    >
+                      <span class="loading-dot" aria-hidden="true"></span>
+                      <span>${progress.label}</span>
+                      ${progress.percent !== null
+                        ? html`<span
+                            class="loading-progress-bar"
+                            aria-hidden="true"
+                            style="width:${progress.percent}%"
+                          ></span>`
+                        : nothing}
+                    </div>
                   </div>
-                </div>
-              `
+                `;
+              })()
             : nothing}
 
           ${this._loadError

@@ -93,6 +93,13 @@ export interface InteractiveTargetRef {
   id: string;
 }
 
+export interface DioramaLoadProgress {
+  phase: 'downloading' | 'preparing';
+  loaded: number;
+  total: number;
+  lengthComputable: boolean;
+}
+
 export interface SceneEngineCallbacks {
   onSelectBinding?: (bindingId: string, state: BindingState) => void;
   onSelectExhibit?: (exhibitId: string, result: TriggerInteractionResult) => void;
@@ -1214,15 +1221,42 @@ export class HakoniwaSceneEngine {
     this.loadSeq += 1;
   }
 
-  async loadDiorama(config: DioramaConfig, initialStates?: EntityStateMap): Promise<LoadedDioramaInfo> {
+  async loadDiorama(
+    config: DioramaConfig,
+    initialStates?: EntityStateMap,
+    onProgress?: (progress: DioramaLoadProgress) => void,
+  ): Promise<LoadedDioramaInfo> {
     const token = ++this.loadSeq;
     const startStateSeq = this.stateSeq;
+    let lastLoaded = 0;
+    let lastTotal = 0;
+    let lastComputable = false;
 
-    const gltf = await this.loader.loadAsync(config.model);
+    const gltf = await this.loader.loadAsync(config.model, (event) => {
+      if (this.disposed || token !== this.loadSeq) return;
+      const loaded = Number.isFinite(event.loaded) && event.loaded > 0 ? event.loaded : 0;
+      const total = Number.isFinite(event.total) && event.total > 0 ? event.total : 0;
+      const lengthComputable = Boolean(event.lengthComputable && total > 0);
+      lastLoaded = loaded;
+      lastTotal = total;
+      lastComputable = lengthComputable;
+      onProgress?.({
+        phase: lengthComputable && loaded >= total ? 'preparing' : 'downloading',
+        loaded,
+        total,
+        lengthComputable,
+      });
+    });
     if (this.disposed || token !== this.loadSeq) {
       disposeObjectResources(gltf.scene, [], [], this.envRenderTarget.texture);
       throw new Error('Diorama load superseded or engine disposed');
     }
+    onProgress?.({
+      phase: 'preparing',
+      loaded: lastLoaded,
+      total: lastTotal,
+      lengthComputable: lastComputable,
+    });
 
     this.clearLoadedModel();
     this.dioramaConfig = config;
