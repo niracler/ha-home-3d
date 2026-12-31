@@ -8,151 +8,440 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5d4e'/%3E%3Cpath d='M16 7 7 12.2v7.6L16 25l9-5.2v-7.6L16 7Zm0 2.4 6.6 3.8L16 17l-6.6-3.8L16 9.4Z' fill='%23fdfbf7'/%3E%3C/svg%3E"
     />
-    <title>Hakoniwa · Interactive 3D / 2D Diorama Demo</title>
+    <title>Hakoniwa 交互式 3D 箱庭演示</title>
     <style>
-      * {
+      :root {
+        color-scheme: light;
+        --stage-bg: #f7f4ee;
+        --stage-surface: #fdfbf7;
+        --stage-track: rgba(31, 27, 22, 0.055);
+        --stage-ink: #1f1b16;
+        --stage-ink-muted: #5e554a;
+        --stage-hairline: rgba(31, 27, 22, 0.1);
+        --stage-hairline-strong: rgba(31, 27, 22, 0.2);
+        --stage-accent: #fb8f68;
+        --stage-accent-ink: #b94e28;
+        --stage-link-underline: rgba(31, 27, 22, 0.22);
+        --stage-panel-shadow: 0 12px 32px rgba(31, 27, 22, 0.1);
+      }
+
+      :root:has(body.ha-dark),
+      body.ha-dark {
+        color-scheme: dark;
+        --stage-bg: #1c1a17;
+        --stage-surface: #2a2621;
+        --stage-track: rgba(243, 238, 230, 0.075);
+        --stage-ink: #f3eee6;
+        --stage-ink-muted: #c8bfb1;
+        --stage-hairline: rgba(243, 238, 230, 0.12);
+        --stage-hairline-strong: rgba(243, 238, 230, 0.24);
+        --stage-accent: #fb8f68;
+        --stage-accent-ink: #fb8f68;
+        --stage-link-underline: rgba(243, 238, 230, 0.26);
+        --stage-panel-shadow: 0 16px 36px rgba(0, 0, 0, 0.38);
+      }
+
+      *,
+      *::before,
+      *::after {
         box-sizing: border-box;
       }
+
       html,
       body {
         margin: 0;
-        min-height: 100vh;
-        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
-          'Hiragino Sans GB', 'Segoe UI', sans-serif;
-        background: #eceae4;
-        color: #1f1d1a;
+        min-height: 100dvh;
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
+          'Segoe UI', sans-serif;
+        background: var(--stage-bg);
+        color: var(--stage-ink);
+        transition:
+          background-color 0.2s ease,
+          color 0.2s ease;
       }
-      html:has(body.ha-dark),
-      body.ha-dark {
-        background: #141413;
-        color: #f2efe9;
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
       }
+
       .preview-shell {
-        max-width: 1180px;
+        max-width: 1220px;
+        min-height: 100dvh;
         margin: 0 auto;
-        padding: 20px;
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
+        padding: 16px 24px 20px;
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        gap: 12px;
       }
-      .dev-bar {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-        padding: 10px 14px;
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.78);
-        border: 1px solid rgba(31, 29, 26, 0.1);
-        font-size: 12px;
-      }
-      body.ha-dark .dev-bar {
-        background: rgba(34, 32, 29, 0.85);
-        border-color: rgba(242, 239, 233, 0.12);
-      }
-      .dev-bar-label {
-        font-weight: 600;
-        opacity: 0.65;
-        margin-right: 4px;
-      }
-      .dev-bar button {
-        border: 1px solid rgba(31, 29, 26, 0.14);
-        background: transparent;
-        color: inherit;
-        border-radius: 7px;
-        padding: 5px 10px;
-        cursor: pointer;
-        font-size: 12px;
-      }
-      body.ha-dark .dev-bar button {
-        border-color: rgba(242, 239, 233, 0.16);
-      }
-      .dev-bar button.active {
-        background: #1f1d1a;
-        color: #fdfbf7;
-        border-color: transparent;
-      }
-      body.ha-dark .dev-bar button.active {
-        background: #f2efe9;
-        color: #1f1d1a;
-      }
-      .dev-log {
-        margin-left: auto;
-        opacity: 0.72;
-        font-family: ui-monospace, Menlo, monospace;
-        font-size: 11.5px;
-      }
-      .dev-credit {
+
+      .demo-header {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 8px 16px;
-        padding: 4px 2px;
+        gap: 10px 16px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--stage-hairline);
+      }
+
+      .demo-brand {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .demo-title {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--stage-ink);
+      }
+
+      .demo-subtitle {
         font-size: 13px;
-        line-height: 1.5;
-        color: #5e554a;
+        color: var(--stage-ink-muted);
       }
-      body.ha-dark .dev-credit {
-        color: #d2c9bb;
+
+      .demo-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
       }
-      .dev-credit a {
-        color: #1f1b16;
+
+      .time-switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border-radius: 999px;
+        background: var(--stage-track);
+        border: 1px solid var(--stage-hairline);
+      }
+
+      .time-switch button {
+        appearance: none;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--stage-ink-muted);
+        border-radius: 999px;
+        padding: 5px 12px;
+        font: inherit;
+        font-size: 13px;
         font-weight: 500;
-        text-decoration: underline;
-        text-underline-offset: 3px;
-        text-decoration-color: rgba(31, 27, 22, 0.35);
+        line-height: 1.3;
+        cursor: pointer;
+        transition:
+          background-color 0.2s ease,
+          color 0.2s ease,
+          border-color 0.2s ease;
       }
-      .dev-credit a:hover,
-      .dev-credit a:focus-visible {
-        color: #c85a32;
-        text-decoration-color: currentColor;
+
+      .time-switch button:hover {
+        color: var(--stage-ink);
       }
-      body.ha-dark .dev-credit a {
-        color: #f3eee6;
-        text-decoration-color: rgba(243, 238, 230, 0.38);
+
+      .time-switch button.active {
+        background: var(--stage-surface);
+        color: var(--stage-ink);
+        border-color: var(--stage-hairline);
       }
-      body.ha-dark .dev-credit a:hover,
-      body.ha-dark .dev-credit a:focus-visible {
-        color: #fb8f68;
+
+      .demo-tools {
+        position: relative;
       }
-      body.clean-shot .dev-bar,
-      body.clean-shot .dev-credit {
+
+      .demo-tools-summary {
+        list-style: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--stage-hairline);
+        background: transparent;
+        color: var(--stage-ink-muted);
+        font-size: 13px;
+        font-weight: 500;
+        line-height: 1.3;
+        cursor: pointer;
+        user-select: none;
+        transition:
+          color 0.2s ease,
+          border-color 0.2s ease,
+          background-color 0.2s ease;
+      }
+
+      .demo-tools-summary::-webkit-details-marker {
         display: none;
       }
+
+      .demo-tools-summary:hover,
+      .demo-tools[open] .demo-tools-summary {
+        color: var(--stage-ink);
+        border-color: var(--stage-hairline-strong);
+        background: var(--stage-surface);
+      }
+
+      .demo-tools-chevron {
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        transition: transform 0.2s ease;
+      }
+
+      .demo-tools[open] .demo-tools-chevron {
+        transform: rotate(180deg);
+      }
+
+      .demo-tools-panel {
+        position: absolute;
+        top: calc(100% + 8px);
+        right: 0;
+        z-index: 30;
+        width: min(272px, calc(100vw - 32px));
+        padding: 12px;
+        border-radius: 14px;
+        background: var(--stage-surface);
+        border: 1px solid var(--stage-hairline);
+        box-shadow: var(--stage-panel-shadow);
+        display: grid;
+        gap: 10px;
+      }
+
+      .demo-tools-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .demo-tools-grid button {
+        appearance: none;
+        border: 1px solid var(--stage-hairline);
+        background: transparent;
+        color: var(--stage-ink);
+        border-radius: 9px;
+        padding: 8px 10px;
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1.3;
+        text-align: center;
+        cursor: pointer;
+        transition:
+          background-color 0.2s ease,
+          border-color 0.2s ease,
+          color 0.2s ease;
+      }
+
+      .demo-tools-grid button:hover {
+        border-color: var(--stage-hairline-strong);
+        background: var(--stage-track);
+      }
+
+      .demo-tools-grid button.active {
+        border-color: var(--stage-accent);
+        color: var(--stage-accent-ink);
+        background: color-mix(in srgb, var(--stage-accent) 12%, transparent);
+      }
+
+      .dev-log {
+        margin: 0;
+        padding-top: 8px;
+        border-top: 1px solid var(--stage-hairline);
+        color: var(--stage-ink-muted);
+        font-size: 12px;
+        line-height: 1.4;
+        word-break: break-word;
+      }
+
+      .demo-stage {
+        min-height: 0;
+        display: flex;
+        align-items: center;
+      }
+
+      #card-mount {
+        width: 100%;
+      }
+
+      body:not(.clean-shot) #card-mount hakoniwa-card {
+        --ha-card-border-width: 1px;
+        --ha-card-border-color: var(--stage-hairline);
+        --ha-card-border-radius: 16px;
+        --ha-card-box-shadow: none;
+      }
+
+      .demo-credit {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 20px;
+        padding-top: 12px;
+        border-top: 1px solid var(--stage-hairline);
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--stage-ink-muted);
+      }
+
+      .demo-credit a {
+        color: var(--stage-ink);
+        font-weight: 500;
+        text-decoration: underline;
+        text-decoration-thickness: 1px;
+        text-underline-offset: 4px;
+        text-decoration-color: var(--stage-link-underline);
+        border-radius: 3px;
+        transition:
+          color 0.2s ease,
+          text-decoration-color 0.2s ease;
+      }
+
+      .demo-credit a:hover,
+      .demo-credit a:focus-visible {
+        color: var(--stage-accent-ink);
+        text-decoration-color: currentColor;
+      }
+
+      .time-switch button:focus-visible,
+      .demo-tools-summary:focus-visible,
+      .demo-tools-grid button:focus-visible,
+      .demo-credit a:focus-visible {
+        outline: 2px solid var(--stage-accent);
+        outline-offset: 2px;
+      }
+
+      body.clean-shot .demo-header,
+      body.clean-shot .demo-credit {
+        display: none;
+      }
+
       body.clean-shot .preview-shell {
+        min-height: 0;
+        display: block;
         padding: 16px;
         max-width: 1240px;
       }
-      @media (max-width: 560px) {
+
+      @media (pointer: coarse) {
+        .time-switch button,
+        .demo-tools-summary,
+        .demo-tools-grid button {
+          min-height: 44px;
+        }
+
+        .demo-credit a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+      }
+
+      @media (max-width: 600px) {
         .preview-shell {
-          padding: 12px;
+          padding: 12px 14px 16px;
+          gap: 8px;
+        }
+
+        .demo-subtitle {
+          display: none;
+        }
+
+        .demo-tools-panel {
+          right: 0;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+        }
+      }
+
+      @media (forced-colors: active) {
+        .time-switch button.active,
+        .demo-tools-grid button.active {
+          outline: 2px solid Highlight;
         }
       }
     </style>
   </head>
   <body>
     <main class="preview-shell">
-      <div class="dev-bar" id="dev-bar">
-        <span class="dev-bar-label">HA 模拟</span>
-        <button data-time="day" class="active">白天</button>
-        <button data-time="golden">黄昏</button>
-        <button data-time="night">夜晚</button>
-        <button data-toggle-door>开关入户门</button>
-        <button data-toggle-markers>触屏标点</button>
-        <button data-open-confirm>插座确认弹窗</button>
-        <button data-simulate-error>配置报错态</button>
-        <span class="dev-log" id="dev-log">就绪</span>
+      <header class="demo-header" id="dev-bar">
+        <div class="demo-brand">
+          <h1 class="demo-title">Hakoniwa</h1>
+          <span class="demo-subtitle">交互式 3D 箱庭</span>
+        </div>
+
+        <div class="demo-controls">
+          <div class="time-switch" role="group" aria-label="光影时段">
+            <button type="button" data-time="day" class="active" aria-pressed="true">白天</button>
+            <button type="button" data-time="golden" aria-pressed="false">黄昏</button>
+            <button type="button" data-time="night" aria-pressed="false">夜晚</button>
+          </div>
+
+          <details class="demo-tools" id="demo-tools">
+            <summary class="demo-tools-summary">
+              <span>模拟调试</span>
+              <svg
+                class="demo-tools-chevron"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2.5 4.5 6 8l3.5-3.5" />
+              </svg>
+            </summary>
+            <div class="demo-tools-panel">
+              <div class="demo-tools-grid">
+                <button type="button" data-toggle-door>开关入户门</button>
+                <button type="button" data-toggle-markers aria-pressed="false">触屏标点</button>
+                <button type="button" data-open-confirm>插座确认弹窗</button>
+                <button type="button" data-simulate-error aria-pressed="false">配置报错态</button>
+              </div>
+              <p class="dev-log" id="dev-log" aria-live="polite">就绪</p>
+            </div>
+          </details>
+        </div>
+      </header>
+
+      <div class="demo-stage">
+        <div id="card-mount"></div>
       </div>
-      <div id="card-mount"></div>
-      <footer class="dev-credit" aria-label="灵感与致谢">
+
+      <footer class="demo-credit" aria-label="灵感与致谢">
         <span>
-          灵感致谢
-          <a href="https://www.pseudoyu.com/house" target="_blank" rel="noopener noreferrer">pseudoyu.com/house ↗</a>
+          灵感源自
+          <a href="https://www.pseudoyu.com/house" target="_blank" rel="noopener noreferrer"
+            >pseudoyu 的小屋<span class="sr-only">（在新标签页打开）</span></a
+          >
           与
-          <a href="https://heyanpo.com" target="_blank" rel="noopener noreferrer">heyanpo ↗</a>
+          <a href="https://heyanpo.com" target="_blank" rel="noopener noreferrer"
+            >heyanpo<span class="sr-only">（在新标签页打开）</span></a
+          >
         </span>
-        <a href="https://github.com/niracler/hakoniwa" target="_blank" rel="noopener noreferrer">github.com/niracler/hakoniwa ↗</a>
+        <a href="https://github.com/niracler/hakoniwa" target="_blank" rel="noopener noreferrer"
+          >GitHub 仓库<span class="sr-only">（在新标签页打开）</span></a
+        >
       </footer>
     </main>
     <script type="module" src="/src/dev/preview.ts"></script>

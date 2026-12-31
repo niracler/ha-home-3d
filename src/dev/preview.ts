@@ -10,23 +10,33 @@ import {
 const mountEl = document.getElementById('card-mount') as HTMLElement;
 const devBar = document.getElementById('dev-bar') as HTMLElement;
 const devLog = document.getElementById('dev-log') as HTMLElement;
+const demoTools = document.getElementById('demo-tools') as HTMLDetailsElement | null;
 
 const params = new URLSearchParams(window.location.search);
 const shotParam = params.get('shot');
 if (params.get('clean') === '1') {
   document.body.classList.add('clean-shot');
 }
-if (shotParam === 'night' || shotParam === 'inspector-light') {
-  document.body.classList.add('ha-dark');
-}
-
-let states: EntityStateMap = createSampleStudioStates(
+const initialPreset: 'day' | 'golden' | 'night' =
   shotParam === 'night' || shotParam === 'inspector-light'
     ? 'night'
     : shotParam === 'golden'
       ? 'golden'
-      : 'day',
-);
+      : 'day';
+if (initialPreset === 'night') {
+  document.body.classList.add('ha-dark');
+}
+
+function syncTimeButtons(preset: 'day' | 'golden' | 'night'): void {
+  for (const tBtn of devBar.querySelectorAll<HTMLButtonElement>('[data-time]')) {
+    const active = tBtn.dataset.time === preset;
+    tBtn.classList.toggle('active', active);
+    tBtn.setAttribute('aria-pressed', String(active));
+  }
+}
+syncTimeButtons(initialPreset);
+
+let states: EntityStateMap = createSampleStudioStates(initialPreset);
 if (shotParam === 'day-door') {
   states = {
     ...states,
@@ -173,6 +183,20 @@ if (shotParam === 'error') {
 
 let errorMode = shotParam === 'error';
 
+if (demoTools) {
+  document.addEventListener('click', (ev) => {
+    if (demoTools.open && !demoTools.contains(ev.target as Node)) {
+      demoTools.open = false;
+    }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && demoTools.open) {
+      demoTools.open = false;
+      demoTools.querySelector('summary')?.focus();
+    }
+  });
+}
+
 devBar.addEventListener('click', (ev) => {
   const btn = (ev.target as HTMLElement).closest('button');
   if (!btn) return;
@@ -190,9 +214,7 @@ devBar.addEventListener('click', (ev) => {
     };
     document.body.classList.toggle('ha-dark', preset === 'night');
     card.hass = createMockHass();
-    for (const tBtn of devBar.querySelectorAll<HTMLButtonElement>('[data-time]')) {
-      tBtn.classList.toggle('active', tBtn.dataset.time === preset);
-    }
+    syncTimeButtons(preset);
   } else if (btn.hasAttribute('data-toggle-door')) {
     const prev = states['binary_sensor.sample_entry_door']!;
     const open = prev.state !== 'on';
@@ -204,11 +226,13 @@ devBar.addEventListener('click', (ev) => {
   } else if (btn.hasAttribute('data-toggle-markers')) {
     card.showMarkers = !card.showMarkers;
     btn.classList.toggle('active', card.showMarkers);
+    btn.setAttribute('aria-pressed', String(card.showMarkers));
   } else if (btn.hasAttribute('data-open-confirm')) {
     card.triggerBindingAction('workstation');
   } else if (btn.hasAttribute('data-simulate-error')) {
     errorMode = !errorMode;
     btn.classList.toggle('active', errorMode);
+    btn.setAttribute('aria-pressed', String(errorMode));
     if (errorMode) {
       card.setConfig({
         type: `custom:${HAKONIWA_CARD_TAG}`,
