@@ -696,11 +696,14 @@ export function formatModelLoadProgress(progress: DioramaLoadProgress | null): F
   if (!progress) {
     return { label: '正在加载箱庭模型…', percent: null };
   }
-  if (progress.phase === 'preparing') {
-    return { label: '正在初始化场景…', percent: null };
-  }
   const loaded = Number.isFinite(progress.loaded) && progress.loaded > 0 ? progress.loaded : 0;
   const total = Number.isFinite(progress.total) && progress.total > 0 ? progress.total : 0;
+  if (progress.phase === 'preparing') {
+    return {
+      label: '正在初始化场景…',
+      percent: progress.lengthComputable && total > 0 ? 100 : null,
+    };
+  }
   if (progress.lengthComputable && total > 0) {
     const percent = Math.max(0, Math.min(100, Math.round((loaded / total) * 100)));
     if (percent >= 100) {
