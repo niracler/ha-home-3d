@@ -77,6 +77,7 @@ export {
 
 export {
   HakoniwaSceneEngine,
+  type DioramaLoadProgress,
   type LoadedDioramaInfo,
   type ProjectedBindingMarker,
   type SceneEngineCallbacks,
@@ -88,12 +89,14 @@ export {
   formatBindingStatus,
   formatConfirmPrompt,
   formatEnvironmentSummary,
+  formatModelLoadProgress,
   formatTelemetryLine,
   groupBindingsByRoom,
   isNightSurface,
   summarizeLiveBindings,
   type EnvironmentSummary,
   type FormattedBindingStatus,
+  type FormattedLoadProgress,
   type IndicatorTone,
   type LiveBindingOverview,
   type RoomBindingGroup,

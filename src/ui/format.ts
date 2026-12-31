@@ -11,8 +11,14 @@ import {
   type TelemetryReading,
 } from '../state/entity-state.ts';
 import { computeSunLighting, parseRoomIlluminance, type SunLightingPlan } from '../scene/lighting.ts';
+import type { DioramaLoadProgress } from '../scene/engine.ts';
 
 export type IndicatorTone = 'active' | 'warm' | 'cool' | 'idle' | 'alert' | 'offline';
+
+export interface FormattedLoadProgress {
+  label: string;
+  percent: number | null;
+}
 
 export interface FormattedBindingStatus {
   label: string;
@@ -684,4 +690,30 @@ export function formatConfirmPrompt(
     description: `将向 Home Assistant 发送 ${action.domain}.${action.service} 指令。`,
     confirmLabel: `确认${verb}`,
   };
+}
+
+export function formatModelLoadProgress(progress: DioramaLoadProgress | null): FormattedLoadProgress {
+  if (!progress) {
+    return { label: '正在加载箱庭模型…', percent: null };
+  }
+  if (progress.phase === 'preparing') {
+    return { label: '正在初始化场景…', percent: null };
+  }
+  const loaded = Number.isFinite(progress.loaded) && progress.loaded > 0 ? progress.loaded : 0;
+  const total = Number.isFinite(progress.total) && progress.total > 0 ? progress.total : 0;
+  if (progress.lengthComputable && total > 0) {
+    const percent = Math.max(0, Math.min(100, Math.round((loaded / total) * 100)));
+    if (percent >= 100) {
+      return { label: '正在初始化场景…', percent: 100 };
+    }
+    return { label: `正在加载箱庭模型 · ${percent}%`, percent };
+  }
+  if (loaded > 0) {
+    const sizeText =
+      loaded < 100 * 1024
+        ? `${Math.max(1, Math.round(loaded / 1024))} KB`
+        : `${(loaded / (1024 * 1024)).toFixed(1)} MB`;
+    return { label: `正在加载箱庭模型 · ${sizeText}`, percent: null };
+  }
+  return { label: '正在加载箱庭模型…', percent: null };
 }
