@@ -365,4 +365,13 @@ test('formatModelLoadProgress formats computable percentages, chunked byte count
     }),
     { label: '正在初始化场景…', percent: null },
   );
+  assert.deepEqual(
+    formatModelLoadProgress({
+      phase: 'preparing',
+      loaded: 1_469_864,
+      total: 1_469_864,
+      lengthComputable: true,
+    }),
+    { label: '正在初始化场景…', percent: 100 },
+  );
 });

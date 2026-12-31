@@ -249,6 +249,26 @@ const DEFAULT_DISTANCE_SCALE = 0.94;
 const DEFAULT_ROOM_POLAR_DEG = 35;
 const DEFAULT_ROOM_DISTANCE_SCALE = 0.84;
 
+async function waitForNextPaint(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const fallbackTimer = setTimeout(finish, 64);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          clearTimeout(fallbackTimer);
+          finish();
+        }, 0);
+      });
+    }
+  });
+}
+
 function isCutawayWallNode(obj: THREE.Object3D): boolean {
   if (obj.userData?.hakoniwa_cutaway === true) return true;
   if (obj.userData?.hakoniwa_cutaway === false) return false;
@@ -1251,12 +1271,21 @@ export class HakoniwaSceneEngine {
       disposeObjectResources(gltf.scene, [], [], this.envRenderTarget.texture);
       throw new Error('Diorama load superseded or engine disposed');
     }
-    onProgress?.({
-      phase: 'preparing',
-      loaded: lastLoaded,
-      total: lastTotal,
-      lengthComputable: lastComputable,
-    });
+    if (onProgress) {
+      onProgress({
+        phase: 'preparing',
+        loaded: lastLoaded,
+        total: lastTotal,
+        lengthComputable: lastComputable,
+      });
+      // Yield one paint frame (capped at 32ms for background tabs) so the host UI
+      // actually renders "正在初始化场景…" before synchronous BVH & shader compilation.
+      await waitForNextPaint();
+      if (this.disposed || token !== this.loadSeq) {
+        disposeObjectResources(gltf.scene, [], [], this.envRenderTarget.texture);
+        throw new Error('Diorama load superseded or engine disposed');
+      }
+    }
 
     this.clearLoadedModel();
     this.dioramaConfig = config;
