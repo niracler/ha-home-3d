@@ -55,9 +55,7 @@ diorama:
 
 ## 灵感与致谢
 
-Hakoniwa 的核心创意直接来自好友 [**pseudoyu**](https://www.pseudoyu.com/) 的交互式 3D 小屋 [**pseudoyu.com/house**](https://www.pseudoyu.com/house) —— 看到他把自己的真实房间搬进个人网站、做成可以旋转漫游与互动的微缩空间，直接启发了本项目：把这一想法做成可复用、可联动真实 Home Assistant 的开源卡片与博客嵌入方案。
-
-同时一并致谢 [**heyanpo（へやんぽ）**](https://heyanpo.com)，其 3D 房间交互设计与温润哑光的界面质感不仅启发了 `pseudoyu.com/house`，也深深影响了 Hakoniwa 的视觉语言。
+Hakoniwa 的核心创意与温润哑光的界面质感直接致谢好友 [**pseudoyu**](https://www.pseudoyu.com/) 的 3D 房间作品 [**heyanpo（へやんぽ）**](https://heyanpo.com) 与 [**pseudoyu.com/house**](https://www.pseudoyu.com/house) —— 看到他把真实居住空间做成可以旋转漫游与互动的微缩世界，直接启发了本项目，去打造一套可复用、可联动真实 Home Assistant 的开源卡片与博客嵌入方案。
 
 ## 核心能力
 

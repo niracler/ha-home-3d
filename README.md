@@ -55,9 +55,7 @@ Requires Node.js 22+ and `pnpm` for local builds. Everything runs client-side in
 
 ## Inspiration & Credits
 
-Hakoniwa was directly inspired by [**pseudoyu**](https://www.pseudoyu.com/)'s interactive 3D apartment page [**pseudoyu.com/house**](https://www.pseudoyu.com/house) — seeing a real living space turned into an explorable miniature right on a personal site sparked the idea to build an open, reusable Home Assistant card and blog embed around the same concept.
-
-Special thanks as well to [**heyanpo (へやんぽ)**](https://heyanpo.com), whose interactive 3D room design and warm matte craft inspired both `pseudoyu.com/house` and Hakoniwa's interface direction.
+Hakoniwa was directly inspired by [**pseudoyu**](https://www.pseudoyu.com/)'s interactive 3D room work — [**heyanpo (へやんぽ)**](https://heyanpo.com) and [**pseudoyu.com/house**](https://www.pseudoyu.com/house). Seeing a real living space turned into a warm, matte, explorable miniature sparked the idea to build an open, reusable Home Assistant card and blog embed around the same concept.
 
 ## Capabilities
 

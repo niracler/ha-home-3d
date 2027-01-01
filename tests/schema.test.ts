@@ -335,7 +335,7 @@ test('parseCardConfig validates built-in journal links, exhibit trigger, and ent
       trigger_exhibit: 'rhodia',
       preface: {
         title: '关于这间箱庭',
-        note: '受 pseudoyu 与 heyanpo 启发搭建。',
+        note: '受 pseudoyu 及其作品 heyanpo 启发搭建。',
         links: [
           { label: 'pseudoyu', url: 'https://www.pseudoyu.com/house' },
           { label: 'heyanpo', url: 'https://heyanpo.com' },

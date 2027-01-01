@@ -70,10 +70,10 @@ const validCardConfig = {
     preface: {
       label: '扉页',
       title: '关于 Hakoniwa',
-      note: '把真实居家空间做成可交互的 3D/2D 微缩箱庭，创意原点致谢 pseudoyu 的小屋与 heyanpo。',
+      note: '把真实居家空间做成可交互的 3D/2D 微缩箱庭，创意原点与界面质感致谢 pseudoyu 及其作品 heyanpo。',
       links: [
-        { label: 'pseudoyu 的小屋', url: 'https://www.pseudoyu.com/house' },
         { label: 'heyanpo', url: 'https://heyanpo.com' },
+        { label: 'pseudoyu 的小屋', url: 'https://www.pseudoyu.com/house' },
         { label: 'GitHub 仓库', url: 'https://github.com/niracler/hakoniwa' },
       ],
     },
