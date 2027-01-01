@@ -923,11 +923,17 @@ export class HakoniwaCardElement extends LitElement {
     }
 
     if (options?.manageFocus) {
-      void this.updateComplete.then(() => {
-        if (!this.isConnected || !this._journalOpen) return;
-        this.renderRoot.querySelector<HTMLElement>('#hakoniwa-journal-sheet')?.focus();
-      });
+      this.focusJournalSheet();
     }
+  }
+
+  private focusJournalSheet(): void {
+    void this.updateComplete.then(() => {
+      if (!this.isConnected || !this._journalOpen) return;
+      this.renderRoot.querySelector<HTMLElement>('#hakoniwa-journal-sheet')?.focus({
+        preventScroll: true,
+      });
+    });
   }
 
   private getJournalPages(journal: JournalConfig): Array<{
@@ -1999,7 +2005,9 @@ export class HakoniwaCardElement extends LitElement {
   private onKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key !== 'Escape') return;
     if (this._journalOpen && this._journalIndexOpen) {
+      ev.preventDefault();
       this._journalIndexOpen = false;
+      this.focusJournalSheet();
       return;
     }
     const outcome = resolveEscapeKeyOutcome({
@@ -2717,6 +2725,7 @@ export class HakoniwaCardElement extends LitElement {
                         @click=${() => {
                           this._journalPage = idx;
                           this._journalIndexOpen = false;
+                          this.focusJournalSheet();
                         }}
                       >
                         <span class="journal-index-dot" aria-hidden="true"></span>
@@ -2780,8 +2789,12 @@ export class HakoniwaCardElement extends LitElement {
                   class="journal-nav-btn"
                   ?disabled=${safeIdx <= 0}
                   @click=${() => {
+                    const nextIdx = Math.max(0, safeIdx - 1);
                     this._journalIndexOpen = false;
-                    this._journalPage = Math.max(0, safeIdx - 1);
+                    this._journalPage = nextIdx;
+                    if (nextIdx === 0) {
+                      this.focusJournalSheet();
+                    }
                   }}
                 >
                   上一页
@@ -2802,8 +2815,12 @@ export class HakoniwaCardElement extends LitElement {
                   class="journal-nav-btn"
                   ?disabled=${safeIdx >= totalPages - 1}
                   @click=${() => {
+                    const nextIdx = Math.min(totalPages - 1, safeIdx + 1);
                     this._journalIndexOpen = false;
-                    this._journalPage = Math.min(totalPages - 1, safeIdx + 1);
+                    this._journalPage = nextIdx;
+                    if (nextIdx === totalPages - 1) {
+                      this.focusJournalSheet();
+                    }
                   }}
                 >
                   下一页
