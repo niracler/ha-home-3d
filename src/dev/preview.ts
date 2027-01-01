@@ -10,23 +10,33 @@ import {
 const mountEl = document.getElementById('card-mount') as HTMLElement;
 const devBar = document.getElementById('dev-bar') as HTMLElement;
 const devLog = document.getElementById('dev-log') as HTMLElement;
+const demoTools = document.getElementById('demo-tools') as HTMLDetailsElement | null;
 
 const params = new URLSearchParams(window.location.search);
 const shotParam = params.get('shot');
 if (params.get('clean') === '1') {
   document.body.classList.add('clean-shot');
 }
-if (shotParam === 'night' || shotParam === 'inspector-light') {
-  document.body.classList.add('ha-dark');
-}
-
-let states: EntityStateMap = createSampleStudioStates(
+const initialPreset: 'day' | 'golden' | 'night' =
   shotParam === 'night' || shotParam === 'inspector-light'
     ? 'night'
     : shotParam === 'golden'
       ? 'golden'
-      : 'day',
-);
+      : 'day';
+if (initialPreset === 'night') {
+  document.body.classList.add('ha-dark');
+}
+
+function syncTimeButtons(preset: 'day' | 'golden' | 'night'): void {
+  for (const tBtn of devBar.querySelectorAll<HTMLButtonElement>('[data-time]')) {
+    const active = tBtn.dataset.time === preset;
+    tBtn.classList.toggle('active', active);
+    tBtn.setAttribute('aria-pressed', String(active));
+  }
+}
+syncTimeButtons(initialPreset);
+
+let states: EntityStateMap = createSampleStudioStates(initialPreset);
 if (shotParam === 'day-door') {
   states = {
     ...states,
@@ -54,6 +64,29 @@ const validCardConfig = {
   height: cardHeight,
   default_mode: shotParam === '2d' ? '2d' : '3d',
   theme_mode: 'auto',
+  journal: {
+    label: '箱庭手账',
+    title: '箱庭手账',
+    preface: {
+      label: '扉页',
+      title: '关于 Hakoniwa',
+      note: '把真实居家空间做成可交互的 3D/2D 微缩箱庭，创意原点与界面质感致谢 pseudoyu 及其作品 heyanpo。',
+      links: [
+        { label: 'heyanpo', url: 'https://heyanpo.com' },
+        { label: 'pseudoyu 的小屋', url: 'https://www.pseudoyu.com/house' },
+        { label: 'GitHub 仓库', url: 'https://github.com/niracler/hakoniwa' },
+      ],
+    },
+    entries: [
+      {
+        date: '示例',
+        title: '试试点击房间里的物件',
+        note: '单击灯具、空调、空净或书桌家具即可直接互动；右上角抽屉可总览全屋设备与收藏。',
+        target: 'sample_sofa',
+        action_label: '去看沙发',
+      },
+    ],
+  },
   diorama: {
     ...SAMPLE_STUDIO_DIORAMA,
     model: demoModelUrl,
@@ -173,6 +206,20 @@ if (shotParam === 'error') {
 
 let errorMode = shotParam === 'error';
 
+if (demoTools) {
+  document.addEventListener('click', (ev) => {
+    if (demoTools.open && !demoTools.contains(ev.target as Node)) {
+      demoTools.open = false;
+    }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && demoTools.open) {
+      demoTools.open = false;
+      demoTools.querySelector('summary')?.focus();
+    }
+  });
+}
+
 devBar.addEventListener('click', (ev) => {
   const btn = (ev.target as HTMLElement).closest('button');
   if (!btn) return;
@@ -190,9 +237,7 @@ devBar.addEventListener('click', (ev) => {
     };
     document.body.classList.toggle('ha-dark', preset === 'night');
     card.hass = createMockHass();
-    for (const tBtn of devBar.querySelectorAll<HTMLButtonElement>('[data-time]')) {
-      tBtn.classList.toggle('active', tBtn.dataset.time === preset);
-    }
+    syncTimeButtons(preset);
   } else if (btn.hasAttribute('data-toggle-door')) {
     const prev = states['binary_sensor.sample_entry_door']!;
     const open = prev.state !== 'on';
@@ -204,11 +249,13 @@ devBar.addEventListener('click', (ev) => {
   } else if (btn.hasAttribute('data-toggle-markers')) {
     card.showMarkers = !card.showMarkers;
     btn.classList.toggle('active', card.showMarkers);
+    btn.setAttribute('aria-pressed', String(card.showMarkers));
   } else if (btn.hasAttribute('data-open-confirm')) {
     card.triggerBindingAction('workstation');
   } else if (btn.hasAttribute('data-simulate-error')) {
     errorMode = !errorMode;
     btn.classList.toggle('active', errorMode);
+    btn.setAttribute('aria-pressed', String(errorMode));
     if (errorMode) {
       card.setConfig({
         type: `custom:${HAKONIWA_CARD_TAG}`,

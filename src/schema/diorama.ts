@@ -309,11 +309,114 @@ export const exhibitConfigSchema = z
     linked_object: z.string().trim().min(1).optional().meta({
       description: 'Optional secondary named 3D node that echoes a linked reaction when this Exhibit is tapped.',
     }),
+    azimuth: z.number().min(-360).max(360).optional().meta({
+      description: 'Optional 3D camera azimuth override in degrees when focusing this Exhibit.',
+    }),
+    polar: z.number().min(8).max(82).optional().meta({
+      description: 'Optional 3D camera polar angle override in degrees (8-82) when focusing this Exhibit.',
+    }),
   })
   .strict()
   .meta({
     title: 'ExhibitConfig',
     description: 'Non-IoT interactive Exhibit anchored to a Model Asset node with micro-animation and personal note.',
+  });
+
+const httpsUrlSchema = z
+  .string()
+  .trim()
+  .refine((value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'https:' && parsed.hostname.length > 0;
+    } catch {
+      return false;
+    }
+  }, 'Expected a valid https:// URL');
+
+export const journalLinkSchema = z
+  .object({
+    label: z.string().trim().min(1).meta({
+      description: 'Visible link text rendered inside a Journal page.',
+    }),
+    url: httpsUrlSchema.meta({
+      description: 'External HTTPS URL opened in a new browser tab.',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'JournalLinkConfig',
+    description: 'External attribution or reference link shown inside a Diorama Journal page.',
+  });
+
+export const journalPrefaceSchema = z
+  .object({
+    label: z.string().trim().min(1).default('扉页').meta({
+      description: 'Short label shown above the Preface title.',
+    }),
+    title: z.string().trim().min(1).meta({
+      description: 'Headline of Page 1 (the fixed Preface / origin note).',
+    }),
+    note: z.string().trim().min(1).meta({
+      description: 'Origin story or attribution note rendered on Page 1.',
+    }),
+    links: z.array(journalLinkSchema).optional().meta({
+      description: 'Optional external attribution or repository links rendered on the Preface.',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'JournalPrefaceConfig',
+    description: 'Fixed Page 1 preface and credits sheet of the Diorama Journal.',
+  });
+
+export const journalEntrySchema = z
+  .object({
+    date: z.string().trim().min(1).meta({
+      description: 'Short date stamp for this Journal page (e.g. "2026.12").',
+    }),
+    title: z.string().trim().min(1).meta({
+      description: 'Title of the new object, milestone, or room note.',
+    }),
+    note: z.string().trim().min(1).meta({
+      description: 'Short handwritten-style note for this Journal page.',
+    }),
+    target: z.string().trim().min(1).optional().meta({
+      description: 'Optional Binding or Exhibit id to focus and trigger directly from this page.',
+    }),
+    action_label: z.string().trim().min(1).optional().meta({
+      description: 'Optional label for the 3D focus button (defaults to "去看看").',
+    }),
+    links: z.array(journalLinkSchema).optional().meta({
+      description: 'Optional external links displayed on this Journal page.',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'JournalEntryConfig',
+    description: 'Dated entry page shown after the Preface in the Diorama Journal.',
+  });
+
+export const journalConfigSchema = z
+  .object({
+    label: z.string().trim().min(1).default('小窝手账').meta({
+      description: 'Subtle corner trigger label inside the card (tucks into View Menu on narrow cards).',
+    }),
+    title: z.string().trim().min(1).default('小窝手账').meta({
+      description: 'Title printed on the Rhodia-style top binding strip.',
+    }),
+    trigger_exhibit: z.string().trim().min(1).optional().meta({
+      description: 'Optional Exhibit id whose 3D tap opens this Journal and plays its embedded animation.',
+    }),
+    preface: journalPrefaceSchema,
+    entries: z.array(journalEntrySchema).default([]).meta({
+      description: 'Dated Journal entries displayed from Page 2 onwards (newest first).',
+    }),
+  })
+  .strict()
+  .meta({
+    title: 'JournalConfig',
+    description: 'Optional Rhodia-style single-page flip Journal embedded natively inside the Hakoniwa Card.',
   });
 
 export const dioramaConfigSchema = z
@@ -420,9 +523,37 @@ export const hakoniwaCardConfigSchema = z
     read_only: z.boolean().default(false).meta({
       description: 'When true, disables HA control mutations and shows personal Exhibit/note cards on tap.',
     }),
+    journal: journalConfigSchema.optional().meta({
+      description: 'Optional built-in single-page flip Journal for room notes and attribution.',
+    }),
     diorama: dioramaConfigSchema,
   })
   .strict()
+  .superRefine((card, ctx) => {
+    if (!card.journal) return;
+    const exhibitIds = new Set(card.diorama.exhibits.map((e) => e.id));
+    const interactiveIds = new Set([
+      ...card.diorama.bindings.map((b) => b.id),
+      ...exhibitIds,
+    ]);
+    if (card.journal.trigger_exhibit && !exhibitIds.has(card.journal.trigger_exhibit)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['journal', 'trigger_exhibit'],
+        message: `Unknown exhibit id "${card.journal.trigger_exhibit}"`,
+      });
+    }
+    for (let i = 0; i < card.journal.entries.length; i++) {
+      const target = card.journal.entries[i]?.target;
+      if (target && !interactiveIds.has(target)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['journal', 'entries', i, 'target'],
+          message: `Unknown target id "${target}"`,
+        });
+      }
+    }
+  })
   .meta({
     title: 'HakoniwaCardConfig',
     description: 'Home Assistant Lovelace configuration for the Hakoniwa Card host.',
@@ -441,6 +572,11 @@ export type DeviceBindingConfig = z.infer<typeof deviceBindingSchema>;
 export type DeviceBindingConfigInput = z.input<typeof deviceBindingSchema>;
 export type ExhibitConfig = z.infer<typeof exhibitConfigSchema>;
 export type ExhibitConfigInput = z.input<typeof exhibitConfigSchema>;
+export type JournalLinkConfig = z.infer<typeof journalLinkSchema>;
+export type JournalPrefaceConfig = z.infer<typeof journalPrefaceSchema>;
+export type JournalEntryConfig = z.infer<typeof journalEntrySchema>;
+export type JournalConfig = z.infer<typeof journalConfigSchema>;
+export type JournalConfigInput = z.input<typeof journalConfigSchema>;
 export type DioramaConfig = z.infer<typeof dioramaConfigSchema>;
 export type DioramaConfigInput = z.input<typeof dioramaConfigSchema>;
 export type HakoniwaCardConfig = z.infer<typeof hakoniwaCardConfigSchema>;

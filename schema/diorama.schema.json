@@ -460,6 +460,18 @@
             "description": "Optional secondary named 3D node that echoes a linked reaction when this Exhibit is tapped.",
             "type": "string",
             "minLength": 1
+          },
+          "azimuth": {
+            "description": "Optional 3D camera azimuth override in degrees when focusing this Exhibit.",
+            "type": "number",
+            "minimum": -360,
+            "maximum": 360
+          },
+          "polar": {
+            "description": "Optional 3D camera polar angle override in degrees (8-82) when focusing this Exhibit.",
+            "type": "number",
+            "minimum": 8,
+            "maximum": 82
           }
         },
         "required": [

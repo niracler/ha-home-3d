@@ -328,6 +328,90 @@ test('parseDioramaConfig validates static media_presets and rejects duplicate pr
   );
 });
 
+test('parseCardConfig validates built-in journal links, exhibit trigger, and entry targets', () => {
+  const parsed = parseCardConfig({
+    type: 'custom:hakoniwa-card',
+    journal: {
+      trigger_exhibit: 'rhodia',
+      preface: {
+        title: '关于这间箱庭',
+        note: '受 pseudoyu 及其作品 heyanpo 启发搭建。',
+        links: [
+          { label: 'pseudoyu', url: 'https://www.pseudoyu.com/house' },
+          { label: 'heyanpo', url: 'https://heyanpo.com' },
+        ],
+      },
+      entries: [
+        {
+          date: '2026.12',
+          title: '添置台灯',
+          note: '桌面换了新台灯。',
+          target: 'desk_lamp',
+        },
+      ],
+    },
+    diorama: {
+      model: '/local/home.glb',
+      bindings: [{ id: 'desk_lamp', object: 'Lamp_Desk', entity: 'light.desk', name: '台灯' }],
+      exhibits: [
+        {
+          id: 'rhodia',
+          object: 'Rhodia_Pad',
+          name: 'Rhodia 便笺本',
+          azimuth: 165,
+          polar: 38,
+        },
+      ],
+    },
+  });
+
+  assert.equal(parsed.journal?.label, '小窝手账');
+  assert.equal(parsed.journal?.preface.label, '扉页');
+  assert.equal(parsed.diorama.exhibits[0]?.azimuth, 165);
+
+  expectZodIssue(
+    () =>
+      parseCardConfig({
+        journal: {
+          trigger_exhibit: 'missing_pad',
+          preface: { title: '扉页', note: '说明' },
+        },
+        diorama: { model: '/local/home.glb' },
+      }),
+    ['journal', 'trigger_exhibit'],
+    /Unknown exhibit id "missing_pad"/,
+  );
+
+  expectZodIssue(
+    () =>
+      parseCardConfig({
+        journal: {
+          preface: {
+            title: '扉页',
+            note: '说明',
+            links: [{ label: 'bad', url: 'javascript:alert(1)' }],
+          },
+        },
+        diorama: { model: '/local/home.glb' },
+      }),
+    ['journal', 'preface', 'links', 0, 'url'],
+    /https:\/\//,
+  );
+
+  expectZodIssue(
+    () =>
+      parseCardConfig({
+        journal: {
+          preface: { title: '扉页', note: '说明' },
+          entries: [{ date: '2026.12', title: '记录', note: '说明', target: 'unknown_obj' }],
+        },
+        diorama: { model: '/local/home.glb' },
+      }),
+    ['journal', 'entries', 0, 'target'],
+    /Unknown target id "unknown_obj"/,
+  );
+});
+
 test('committed JSON Schema files stay in sync with Zod schemas', () => {
   const dioramaFile = readFileSync(resolve('schema/diorama.schema.json'), 'utf8');
   const cardFile = readFileSync(resolve('schema/hakoniwa-card.schema.json'), 'utf8');
