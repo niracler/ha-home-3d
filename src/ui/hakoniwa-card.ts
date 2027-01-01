@@ -922,9 +922,18 @@ export class HakoniwaCardElement extends LitElement {
       this.engine?.triggerInteraction(triggerExhibitId);
     }
 
-    if (options?.manageFocus) {
-      this.focusJournalSheet();
-    }
+    void this.updateComplete.then(() => {
+      if (!this.isConnected || !this._journalOpen) return;
+      const paper = this.renderRoot.querySelector<HTMLElement>('.journal-paper');
+      if (paper) {
+        paper.scrollTop = 0;
+      }
+      if (options?.manageFocus) {
+        this.renderRoot.querySelector<HTMLElement>('#hakoniwa-journal-sheet')?.focus({
+          preventScroll: true,
+        });
+      }
+    });
   }
 
   private focusJournalSheet(): void {
@@ -933,6 +942,23 @@ export class HakoniwaCardElement extends LitElement {
       this.renderRoot.querySelector<HTMLElement>('#hakoniwa-journal-sheet')?.focus({
         preventScroll: true,
       });
+    });
+  }
+
+  private navigateJournalPage(pageIndex: number, focusSheet = false): void {
+    this._journalIndexOpen = false;
+    this._journalPage = pageIndex;
+    void this.updateComplete.then(() => {
+      if (!this.isConnected || !this._journalOpen) return;
+      const paper = this.renderRoot.querySelector<HTMLElement>('.journal-paper');
+      if (paper) {
+        paper.scrollTop = 0;
+      }
+      if (focusSheet) {
+        this.renderRoot.querySelector<HTMLElement>('#hakoniwa-journal-sheet')?.focus({
+          preventScroll: true,
+        });
+      }
     });
   }
 
@@ -2667,10 +2693,10 @@ export class HakoniwaCardElement extends LitElement {
           if (totalPages <= 1 || this._journalIndexOpen) return;
           if (ev.key === 'ArrowLeft' && safeIdx > 0) {
             ev.preventDefault();
-            this._journalPage = safeIdx - 1;
+            this.navigateJournalPage(safeIdx - 1);
           } else if (ev.key === 'ArrowRight' && safeIdx < totalPages - 1) {
             ev.preventDefault();
-            this._journalPage = safeIdx + 1;
+            this.navigateJournalPage(safeIdx + 1);
           }
         }}
       >
@@ -2723,9 +2749,7 @@ export class HakoniwaCardElement extends LitElement {
                         class="journal-index-row"
                         aria-current=${idx === safeIdx ? 'page' : nothing}
                         @click=${() => {
-                          this._journalPage = idx;
-                          this._journalIndexOpen = false;
-                          this.focusJournalSheet();
+                          this.navigateJournalPage(idx, true);
                         }}
                       >
                         <span class="journal-index-dot" aria-hidden="true"></span>
@@ -2790,11 +2814,7 @@ export class HakoniwaCardElement extends LitElement {
                   ?disabled=${safeIdx <= 0}
                   @click=${() => {
                     const nextIdx = Math.max(0, safeIdx - 1);
-                    this._journalIndexOpen = false;
-                    this._journalPage = nextIdx;
-                    if (nextIdx === 0) {
-                      this.focusJournalSheet();
-                    }
+                    this.navigateJournalPage(nextIdx, nextIdx === 0);
                   }}
                 >
                   上一页
@@ -2816,11 +2836,7 @@ export class HakoniwaCardElement extends LitElement {
                   ?disabled=${safeIdx >= totalPages - 1}
                   @click=${() => {
                     const nextIdx = Math.min(totalPages - 1, safeIdx + 1);
-                    this._journalIndexOpen = false;
-                    this._journalPage = nextIdx;
-                    if (nextIdx === totalPages - 1) {
-                      this.focusJournalSheet();
-                    }
+                    this.navigateJournalPage(nextIdx, nextIdx === totalPages - 1);
                   }}
                 >
                   下一页
@@ -3288,6 +3304,8 @@ export class HakoniwaCardElement extends LitElement {
                   part="journal-trigger"
                   aria-controls="hakoniwa-journal-sheet"
                   aria-expanded=${this._journalOpen ? 'true' : 'false'}
+                  aria-hidden=${this._foreground.kind !== 'none' ? 'true' : nothing}
+                  ?inert=${this._foreground.kind !== 'none'}
                   data-quiet=${this._foreground.kind !== 'none' ? 'true' : 'false'}
                   @click=${(ev: MouseEvent) => {
                     if (this._journalOpen) {
