@@ -4,6 +4,8 @@ import {
   parseCardConfig,
   type DeviceBindingConfig,
   type HakoniwaCardConfig,
+  type JournalConfig,
+  type JournalLinkConfig,
   type QuickActionConfig,
 } from '../schema/diorama.ts';
 import {
@@ -179,6 +181,8 @@ export class HakoniwaCardElement extends LitElement {
     _busyEntities: { state: true },
     _gestureHintLearned: { state: true },
     _drawerTab: { state: true },
+    _journalPage: { state: true },
+    _journalIndexOpen: { state: true },
     _stageKbdFocus: { state: true },
   };
 
@@ -202,6 +206,8 @@ export class HakoniwaCardElement extends LitElement {
   declare private _busyEntities: ReadonlySet<string>;
   declare private _gestureHintLearned: boolean;
   declare private _drawerTab: 'devices' | 'exhibits';
+  declare private _journalPage: number;
+  declare private _journalIndexOpen: boolean;
   declare private _stageKbdFocus: boolean;
 
   private get _drawerOpen(): boolean {
@@ -210,6 +216,10 @@ export class HakoniwaCardElement extends LitElement {
 
   private get _viewMenuOpen(): boolean {
     return this._foreground.kind === 'view_menu';
+  }
+
+  private get _journalOpen(): boolean {
+    return this._foreground.kind === 'journal';
   }
 
   private get _inspectedTarget(): InspectedTarget | null {
@@ -306,6 +316,8 @@ export class HakoniwaCardElement extends LitElement {
     this._busyEntities = new Set();
     this._gestureHintLearned = readGestureHintLearned();
     this._drawerTab = 'devices';
+    this._journalPage = 0;
+    this._journalIndexOpen = false;
     this._stageKbdFocus = false;
   }
 
@@ -520,6 +532,7 @@ export class HakoniwaCardElement extends LitElement {
     this.bubblePointerHovered = false;
     this.bubbleFocusWithin = false;
     this.clearBubbleTimer();
+    this._journalIndexOpen = false;
     this._foreground = { kind: 'none' };
     this.engine?.setInspectedTarget(null);
     if (prev.kind === 'inspector') {
@@ -552,6 +565,17 @@ export class HakoniwaCardElement extends LitElement {
       void this.updateComplete.then(() => {
         if (this.isConnected && this._foreground.kind === 'none') {
           this.renderRoot.querySelector<HTMLButtonElement>('.view-menu-trigger')?.focus();
+        }
+      });
+    } else if (prev.kind === 'journal' && options?.restoreFocus) {
+      void this.updateComplete.then(() => {
+        if (this.isConnected && this._foreground.kind === 'none') {
+          const trigger = this.renderRoot.querySelector<HTMLButtonElement>('.journal-trigger');
+          if (trigger && trigger.offsetParent !== null) {
+            trigger.focus();
+          } else {
+            this.renderRoot.querySelector<HTMLButtonElement>('.view-menu-trigger')?.focus();
+          }
         }
       });
     }
@@ -875,6 +899,72 @@ export class HakoniwaCardElement extends LitElement {
     if (!this.engine) return;
     const result = this.engine.triggerInteraction(exhibitId);
     this.handleExhibitSelected(exhibitId, result.bubbleText);
+  }
+
+  /** Opens the built-in Rhodia flip-page Journal (Page 0 = Preface, Page 1..N = newest-first entries). */
+  openJournal(
+    pageIndex = 0,
+    options?: { focusExhibit?: boolean; animate?: boolean; manageFocus?: boolean },
+  ): void {
+    const journal = this._config?.journal;
+    if (!journal) return;
+    const totalPages = 1 + journal.entries.length;
+    const clampedPage = Math.max(0, Math.min(totalPages - 1, Math.trunc(pageIndex)));
+    this.clearBubbleTimer();
+    this.clearHover();
+    this._journalPage = clampedPage;
+    this._journalIndexOpen = false;
+    this._foreground = { kind: 'journal' };
+
+    const triggerExhibitId = journal.trigger_exhibit;
+    if (triggerExhibitId && options?.focusExhibit) {
+      this.focusObject(triggerExhibitId, options.animate !== false);
+      this.engine?.triggerInteraction(triggerExhibitId);
+    }
+
+    if (options?.manageFocus) {
+      void this.updateComplete.then(() => {
+        if (!this.isConnected || !this._journalOpen) return;
+        this.renderRoot.querySelector<HTMLElement>('#hakoniwa-journal-sheet')?.focus();
+      });
+    }
+  }
+
+  private getJournalPages(journal: JournalConfig): Array<{
+    badge: string;
+    title: string;
+    note: string;
+    target?: string;
+    actionLabel?: string;
+    links?: readonly JournalLinkConfig[];
+  }> {
+    return [
+      {
+        badge: journal.preface.label,
+        title: journal.preface.title,
+        note: journal.preface.note,
+        links: journal.preface.links,
+      },
+      ...journal.entries.map((entry) => ({
+        badge: entry.date,
+        title: entry.title,
+        note: entry.note,
+        target: entry.target,
+        actionLabel: entry.action_label,
+        links: entry.links,
+      })),
+    ];
+  }
+
+  private visitJournalTarget(targetId: string): void {
+    this.dismissForeground({ restoreFocus: false });
+    this.focusObject(targetId, true);
+    const isExhibit = Boolean(this._config?.diorama.exhibits.some((e) => e.id === targetId));
+    if (isExhibit) {
+      this.triggerExhibit(targetId);
+    } else {
+      this.engine?.setHoveredTarget(targetId);
+    }
   }
 
   private rebuildWatchedEntities(config: HakoniwaCardConfig): void {
@@ -1256,7 +1346,11 @@ export class HakoniwaCardElement extends LitElement {
   }
 
   private flyToTarget(targetId: string): void {
-    if (this._foreground.kind === 'drawer' || this._foreground.kind === 'view_menu') {
+    if (
+      this._foreground.kind === 'drawer' ||
+      this._foreground.kind === 'view_menu' ||
+      this._foreground.kind === 'journal'
+    ) {
       this.dismissForeground({ restoreFocus: false });
     }
     this.focusObject(targetId, true);
@@ -1293,6 +1387,10 @@ export class HakoniwaCardElement extends LitElement {
   private handleExhibitSelected(exhibitId: string, bubbleText: string | null): void {
     const exhibit = this._config?.diorama.exhibits.find((e) => e.id === exhibitId);
     if (!exhibit) return;
+    if (this._config?.journal?.trigger_exhibit === exhibitId) {
+      this.openJournal(0, { focusExhibit: false, manageFocus: false });
+      return;
+    }
     // Single tap never pops up a bottom card: play the 3D micro-animation and show an anchored
     // 3D bubble (quote line if present; otherwise title + note, or exhibit name with focus action).
     if (bubbleText) {
@@ -1900,6 +1998,10 @@ export class HakoniwaCardElement extends LitElement {
 
   private onKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key !== 'Escape') return;
+    if (this._journalOpen && this._journalIndexOpen) {
+      this._journalIndexOpen = false;
+      return;
+    }
     const outcome = resolveEscapeKeyOutcome({
       hasConfirmDialog: Boolean(this._pendingConfirm),
       foreground: this._foreground,
@@ -2534,6 +2636,185 @@ export class HakoniwaCardElement extends LitElement {
     `;
   }
 
+  private renderJournalSheet(config: HakoniwaCardConfig) {
+    const journal = config.journal;
+    if (!journal) return nothing;
+    const pages = this.getJournalPages(journal);
+    const totalPages = pages.length;
+    const safeIdx = Math.max(0, Math.min(totalPages - 1, this._journalPage));
+    const page = pages[safeIdx]!;
+    const triggerExhibitId = journal.trigger_exhibit;
+
+    return html`
+      <aside
+        id="hakoniwa-journal-sheet"
+        class="journal-sheet"
+        part="journal"
+        role="region"
+        aria-labelledby="hakoniwa-journal-title"
+        data-open=${this._journalOpen ? 'true' : 'false'}
+        ?inert=${!this._journalOpen}
+        tabindex="-1"
+        @keydown=${(ev: KeyboardEvent) => {
+          if (totalPages <= 1 || this._journalIndexOpen) return;
+          if (ev.key === 'ArrowLeft' && safeIdx > 0) {
+            ev.preventDefault();
+            this._journalPage = safeIdx - 1;
+          } else if (ev.key === 'ArrowRight' && safeIdx < totalPages - 1) {
+            ev.preventDefault();
+            this._journalPage = safeIdx + 1;
+          }
+        }}
+      >
+        <div class="journal-binding">
+          <span class="journal-staples" aria-hidden="true">
+            <span class="journal-staple"></span>
+            <span class="journal-staple"></span>
+          </span>
+          <div class="journal-binding-row">
+            <h3 id="hakoniwa-journal-title" class="journal-pad-title">${journal.title}</h3>
+            <div class="journal-binding-actions">
+              ${triggerExhibitId
+                ? html`
+                    <button
+                      type="button"
+                      class="journal-icon-btn"
+                      aria-label="拉近查看便笺本"
+                      title="拉近查看便笺本"
+                      @click=${() => {
+                        this.focusObject(triggerExhibitId, true);
+                        this.engine?.triggerInteraction(triggerExhibitId);
+                      }}
+                    >
+                      ${renderFocusZoomGlyph()}
+                    </button>
+                  `
+                : nothing}
+              <button
+                type="button"
+                class="journal-icon-btn"
+                aria-label="关闭手账"
+                @click=${() => this.dismissForeground({ restoreFocus: true })}
+              >
+                ${renderControlIcon('mdi:close', '×')}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="journal-perforation" aria-hidden="true"></div>
+
+        <div class="journal-paper">
+          ${this._journalIndexOpen && totalPages > 1
+            ? html`
+                <div class="journal-index" role="list" aria-label="手账目录">
+                  ${pages.map(
+                    (item, idx) => html`
+                      <button
+                        type="button"
+                        class="journal-index-row"
+                        aria-current=${idx === safeIdx ? 'page' : nothing}
+                        @click=${() => {
+                          this._journalPage = idx;
+                          this._journalIndexOpen = false;
+                        }}
+                      >
+                        <span class="journal-index-dot" aria-hidden="true"></span>
+                        <span class="journal-index-badge">${item.badge}</span>
+                        <span class="journal-index-title">${item.title}</span>
+                      </button>
+                    `,
+                  )}
+                </div>
+              `
+            : html`
+                <article class="journal-page">
+                  <div class="journal-page-stamp">
+                    <span class="journal-stamp-dot" aria-hidden="true"></span>
+                    <span>${page.badge}</span>
+                  </div>
+                  <h4 class="journal-page-title">${page.title}</h4>
+                  <p class="journal-page-note">${page.note}</p>
+
+                  ${page.target
+                    ? html`
+                        <div class="journal-page-actions">
+                          <button
+                            type="button"
+                            class="journal-jump-btn"
+                            @click=${() => this.visitJournalTarget(page.target!)}
+                          >
+                            ${renderFocusZoomGlyph()}
+                            <span>${page.actionLabel ?? '去看看'}</span>
+                          </button>
+                        </div>
+                      `
+                    : nothing}
+
+                  ${page.links && page.links.length > 0
+                    ? html`
+                        <div class="journal-page-links">
+                          ${page.links.map(
+                            (link) => html`
+                              <a
+                                href=${link.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="journal-link"
+                                >${link.label}<span class="sr-only">（在新标签页打开）</span></a
+                              >
+                            `,
+                          )}
+                        </div>
+                      `
+                    : nothing}
+                </article>
+              `}
+        </div>
+
+        ${totalPages > 1
+          ? html`
+              <footer class="journal-footer">
+                <button
+                  type="button"
+                  class="journal-nav-btn"
+                  ?disabled=${safeIdx <= 0}
+                  @click=${() => {
+                    this._journalIndexOpen = false;
+                    this._journalPage = Math.max(0, safeIdx - 1);
+                  }}
+                >
+                  上一页
+                </button>
+                <button
+                  type="button"
+                  class="journal-counter-btn"
+                  aria-expanded=${this._journalIndexOpen ? 'true' : 'false'}
+                  aria-label=${this._journalIndexOpen ? '返回当前页' : '展开手账目录'}
+                  @click=${() => {
+                    this._journalIndexOpen = !this._journalIndexOpen;
+                  }}
+                >
+                  ${this._journalIndexOpen ? '返回正文' : `${safeIdx + 1} / ${totalPages}`}
+                </button>
+                <button
+                  type="button"
+                  class="journal-nav-btn"
+                  ?disabled=${safeIdx >= totalPages - 1}
+                  @click=${() => {
+                    this._journalIndexOpen = false;
+                    this._journalPage = Math.min(totalPages - 1, safeIdx + 1);
+                  }}
+                >
+                  下一页
+                </button>
+              </footer>
+            `
+          : nothing}
+      </aside>
+    `;
+  }
+
   private renderConfirmDialog() {
     const prompt = this._pendingConfirm
       ? formatConfirmPrompt(this._pendingConfirm.binding.name, this._pendingConfirm.action)
@@ -2901,6 +3182,23 @@ export class HakoniwaCardElement extends LitElement {
                       <span>复位</span>
                     </button>
                   </div>
+                  ${config.journal
+                    ? html`
+                        <button
+                          type="button"
+                          class="view-menu-journal-btn"
+                          @click=${(ev: MouseEvent) => {
+                            this.openJournal(0, {
+                              focusExhibit: true,
+                              manageFocus: ev.detail === 0,
+                            });
+                          }}
+                        >
+                          <span class="journal-trigger-dot" aria-hidden="true"></span>
+                          <span>${config.journal.label}</span>
+                        </button>
+                      `
+                    : nothing}
                   <div class="view-menu-legend">
                     ${formatGestureHintText({
                       isTouch: this.isTouchInput(),
@@ -2965,7 +3263,33 @@ export class HakoniwaCardElement extends LitElement {
             ${this._assertiveAnnouncement}
           </div>
 
-          ${this._drawerOpen || this._viewMenuOpen
+          ${config.journal
+            ? html`
+                <button
+                  type="button"
+                  class="journal-trigger"
+                  part="journal-trigger"
+                  aria-controls="hakoniwa-journal-sheet"
+                  aria-expanded=${this._journalOpen ? 'true' : 'false'}
+                  data-quiet=${this._foreground.kind !== 'none' ? 'true' : 'false'}
+                  @click=${(ev: MouseEvent) => {
+                    if (this._journalOpen) {
+                      this.dismissForeground({ restoreFocus: ev.detail === 0 });
+                    } else {
+                      this.openJournal(0, {
+                        focusExhibit: true,
+                        manageFocus: ev.detail === 0,
+                      });
+                    }
+                  }}
+                >
+                  <span class="journal-trigger-dot" aria-hidden="true"></span>
+                  <span>${config.journal.label}</span>
+                </button>
+              `
+            : nothing}
+
+          ${this._drawerOpen || this._viewMenuOpen || this._journalOpen
             ? html`
                 <div
                   class="drawer-backdrop"
@@ -2983,6 +3307,7 @@ export class HakoniwaCardElement extends LitElement {
               `
             : nothing}
           ${this.renderStatusDrawer(config, states, envSummary)}
+          ${this.renderJournalSheet(config)}
           ${this.renderConfirmDialog()}
 
           ${this._loading && !this.loadedModelUrl

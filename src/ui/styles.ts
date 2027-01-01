@@ -2695,11 +2695,506 @@ export const hakoniwaCardStyles = css`
       }
     }
 
+    /* Built-in Rhodia-style Single-Page Journal */
+    .journal-trigger {
+      position: absolute;
+      left: 28px;
+      bottom: 26px;
+      z-index: 4;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-block-size: max(36px, var(--_target-size));
+      padding: 0 10px 0 8px;
+      border: 0;
+      border-radius: var(--_r-in);
+      background: transparent;
+      color: var(--_ink-muted);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.3;
+      cursor: pointer;
+      transition:
+        color 0.16s ease,
+        background-color 0.16s ease,
+        opacity 0.18s ease;
+    }
+
+    .journal-trigger:hover,
+    .journal-trigger:focus-visible {
+      color: var(--_ink);
+      background: color-mix(in srgb, var(--_surface) 82%, transparent);
+    }
+
+    .journal-trigger[data-quiet='true'] {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .journal-trigger-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--_brand);
+      flex: none;
+    }
+
+    .view-menu-journal-btn {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      width: 100%;
+      min-block-size: max(38px, var(--_target-size));
+      margin-top: 8px;
+      padding: 0 12px;
+      border: 1px solid var(--_line);
+      border-radius: var(--_r-in);
+      background: transparent;
+      color: var(--_ink);
+      font: inherit;
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .view-menu-journal-btn:hover,
+    .view-menu-journal-btn:focus-visible {
+      background: var(--_raised);
+      border-color: var(--_line2);
+    }
+
+    @container (max-width: 860px) {
+      .journal-trigger {
+        display: none;
+      }
+
+      .view-menu-journal-btn {
+        display: inline-flex;
+      }
+    }
+
+    .journal-sheet {
+      position: absolute;
+      top: 24px;
+      right: 28px;
+      width: min(352px, calc(100% - 56px));
+      max-height: calc(100% - 48px);
+      display: flex;
+      flex-direction: column;
+      border-radius: var(--_r-out);
+      border: 1px solid var(--_line2);
+      background: #fcf9f2;
+      color: var(--_ink);
+      overflow: hidden;
+      z-index: 12;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-6px);
+      transition:
+        opacity 0.18s ease,
+        transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      outline: none;
+    }
+
+    .shell[data-surface='night'] .journal-sheet {
+      background: #2b2622;
+    }
+
+    .journal-sheet[data-open='true'] {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+
+    .journal-binding {
+      position: relative;
+      flex: none;
+      background: #fb8f68;
+      color: #1f1b16;
+      padding: 12px 14px 10px 18px;
+    }
+
+    .shell[data-surface='night'] .journal-binding {
+      background: #923d1e;
+      color: #fbf6ee;
+    }
+
+    .journal-staples {
+      position: absolute;
+      top: 5px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: inline-flex;
+      gap: 44px;
+      pointer-events: none;
+    }
+
+    .journal-staple {
+      width: 22px;
+      height: 2.5px;
+      border-radius: 2px;
+      background: rgba(31, 27, 22, 0.36);
+    }
+
+    .shell[data-surface='night'] .journal-staple {
+      background: rgba(251, 246, 238, 0.38);
+    }
+
+    .journal-binding-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .journal-pad-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      line-height: 1.3;
+      color: inherit;
+    }
+
+    .journal-binding-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .journal-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: max(32px, var(--_target-size));
+      min-block-size: max(32px, var(--_target-size));
+      border: 0;
+      border-radius: var(--_r-in);
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      transition: background-color 0.14s ease;
+    }
+
+    .journal-icon-btn:hover,
+    .journal-icon-btn:focus-visible {
+      background: rgba(31, 27, 22, 0.12);
+    }
+
+    .shell[data-surface='night'] .journal-icon-btn:hover,
+    .shell[data-surface='night'] .journal-icon-btn:focus-visible {
+      background: rgba(251, 246, 238, 0.14);
+    }
+
+    .journal-icon-btn .power-icon {
+      width: 15px;
+      height: 15px;
+    }
+
+    .journal-perforation {
+      flex: none;
+      height: 0;
+      border-top: 1px dashed rgba(31, 27, 22, 0.22);
+    }
+
+    .shell[data-surface='night'] .journal-perforation {
+      border-top-color: rgba(243, 238, 230, 0.18);
+    }
+
+    .journal-paper {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 20px 20px 18px;
+      background-image: radial-gradient(circle, rgba(96, 86, 114, 0.16) 0.9px, transparent 1px);
+      background-size: 18px 18px;
+      background-position: 8px 8px;
+    }
+
+    .shell[data-surface='night'] .journal-paper {
+      background-image: radial-gradient(circle, rgba(243, 238, 230, 0.11) 0.9px, transparent 1px);
+    }
+
+    .journal-page {
+      display: grid;
+      gap: 12px;
+      font-family: var(
+        --hakoniwa-journal-font,
+        'LXGW WenKai',
+        'Hannotate SC',
+        'Kaiti SC',
+        'STKaiti',
+        'KaiTi',
+        cursive,
+        serif
+      );
+    }
+
+    .journal-page-stamp {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      line-height: 1.3;
+      color: var(--_ink-subtle);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .journal-stamp-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--_brand);
+      flex: none;
+    }
+
+    .journal-page-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 600;
+      line-height: 1.38;
+      color: var(--_ink);
+      text-wrap: balance;
+    }
+
+    .journal-page-note {
+      margin: 0;
+      font-size: 15.5px;
+      line-height: 1.85;
+      color: var(--_ink-muted);
+      white-space: pre-line;
+      text-wrap: pretty;
+    }
+
+    .journal-page-actions {
+      padding-top: 4px;
+    }
+
+    .journal-jump-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-block-size: max(36px, var(--_target-size));
+      padding: 0 12px;
+      border: 1px solid var(--_line2);
+      border-radius: var(--_r-in);
+      background: var(--_surface);
+      color: var(--_ink);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition:
+        border-color 0.14s ease,
+        color 0.14s ease,
+        background-color 0.14s ease;
+    }
+
+    .journal-jump-btn .power-icon {
+      width: 14px;
+      height: 14px;
+      color: var(--_brand);
+    }
+
+    .journal-jump-btn:hover,
+    .journal-jump-btn:focus-visible {
+      border-color: var(--_brand);
+      background: var(--_raised);
+    }
+
+    .journal-page-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 16px;
+      padding-top: 10px;
+      border-top: 1px solid var(--_line);
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
+      font-size: 13px;
+    }
+
+    .journal-link {
+      color: #b44b24;
+      font-weight: 500;
+      text-decoration: underline;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 4px;
+      text-decoration-color: rgba(180, 75, 36, 0.34);
+      border-radius: 3px;
+      transition:
+        color 0.15s ease,
+        text-decoration-color 0.15s ease;
+    }
+
+    .journal-link:hover,
+    .journal-link:focus-visible {
+      color: #8f3717;
+      text-decoration-color: currentColor;
+    }
+
+    .shell[data-surface='night'] .journal-link {
+      color: #fb8f68;
+      text-decoration-color: rgba(251, 143, 104, 0.38);
+    }
+
+    .shell[data-surface='night'] .journal-link:hover,
+    .shell[data-surface='night'] .journal-link:focus-visible {
+      color: #ffb899;
+      text-decoration-color: currentColor;
+    }
+
+    .journal-index {
+      display: grid;
+      gap: 2px;
+    }
+
+    .journal-index-row {
+      display: grid;
+      grid-template-columns: auto auto minmax(0, 1fr);
+      align-items: baseline;
+      gap: 8px;
+      width: 100%;
+      min-block-size: max(40px, var(--_target-size));
+      padding: 8px 10px;
+      border: 0;
+      border-radius: var(--_r-in);
+      background: transparent;
+      color: var(--_ink);
+      text-align: left;
+      font: inherit;
+      cursor: pointer;
+      transition: background-color 0.14s ease;
+    }
+
+    .journal-index-row:hover,
+    .journal-index-row:focus-visible {
+      background: var(--_raised);
+    }
+
+    .journal-index-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: transparent;
+      align-self: center;
+    }
+
+    .journal-index-row[aria-current='page'] .journal-index-dot {
+      background: var(--_brand);
+    }
+
+    .journal-index-badge {
+      font-size: 12.5px;
+      color: var(--_ink-subtle);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .journal-index-title {
+      font-family: var(
+        --hakoniwa-journal-font,
+        'LXGW WenKai',
+        'Hannotate SC',
+        'Kaiti SC',
+        'STKaiti',
+        'KaiTi',
+        cursive,
+        serif
+      );
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--_ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .journal-footer {
+      flex: none;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 10px;
+      border-top: 1px solid var(--_line);
+      background: color-mix(in srgb, var(--_surface) 92%, transparent);
+    }
+
+    .journal-nav-btn,
+    .journal-counter-btn {
+      min-block-size: max(36px, var(--_target-size));
+      padding: 0 10px;
+      border: 0;
+      border-radius: var(--_r-in);
+      background: transparent;
+      color: var(--_ink);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+
+    .journal-nav-btn:first-child {
+      justify-self: start;
+    }
+
+    .journal-nav-btn:last-child {
+      justify-self: end;
+    }
+
+    .journal-counter-btn {
+      color: var(--_ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .journal-nav-btn:hover:not(:disabled),
+    .journal-nav-btn:focus-visible:not(:disabled),
+    .journal-counter-btn:hover,
+    .journal-counter-btn:focus-visible {
+      background: var(--_raised);
+      color: var(--_ink);
+    }
+
+    .journal-nav-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    @media (pointer: coarse) {
+      .journal-link {
+        display: inline-flex;
+        align-items: center;
+        min-block-size: 44px;
+      }
+    }
+
+    @container (max-width: 560px) {
+      .journal-sheet {
+        top: auto;
+        left: 12px;
+        right: 12px;
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        width: auto;
+        max-height: min(440px, 56%);
+        transform: translateY(12px);
+      }
+
+      .journal-sheet[data-open='true'] {
+        transform: translateY(0);
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       .shell,
       .hover-tag,
       .speech-bubble,
       .inspector-sheet,
+      .journal-sheet,
+      .journal-trigger,
       .view-menu,
       .control-dock,
       .drawer,
@@ -2719,6 +3214,7 @@ export const hakoniwaCardStyles = css`
       .view-menu,
       .control-dock,
       .inspector-sheet,
+      .journal-sheet,
       .speech-bubble-card,
       .drawer,
       .hover-tag-card,

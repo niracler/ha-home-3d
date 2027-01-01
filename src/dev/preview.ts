@@ -64,6 +64,29 @@ const validCardConfig = {
   height: cardHeight,
   default_mode: shotParam === '2d' ? '2d' : '3d',
   theme_mode: 'auto',
+  journal: {
+    label: '箱庭手账',
+    title: '箱庭手账',
+    preface: {
+      label: '扉页',
+      title: '关于 Hakoniwa',
+      note: '把真实居家空间做成可交互的 3D/2D 微缩箱庭，创意原点致谢 pseudoyu 的小屋与 heyanpo。',
+      links: [
+        { label: 'pseudoyu 的小屋', url: 'https://www.pseudoyu.com/house' },
+        { label: 'heyanpo', url: 'https://heyanpo.com' },
+        { label: 'GitHub 仓库', url: 'https://github.com/niracler/hakoniwa' },
+      ],
+    },
+    entries: [
+      {
+        date: '示例',
+        title: '试试点击房间里的物件',
+        note: '单击灯具、空调、空净或书桌家具即可直接互动；右上角抽屉可总览全屋设备与收藏。',
+        target: 'sample_sofa',
+        action_label: '去看沙发',
+      },
+    ],
+  },
   diorama: {
     ...SAMPLE_STUDIO_DIORAMA,
     model: demoModelUrl,

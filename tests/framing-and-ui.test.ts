@@ -150,16 +150,17 @@ test('computeCameraTargetBoundary encloses diorama footprint and y=0 for bounded
   assert.equal(resolveFocusAzimuthRad(Number.NaN, 30), THREE.MathUtils.degToRad(30));
 });
 
-test('view_menu foreground state blocks hover, swallows outside taps without toggling hardware, and unwinds on Esc', () => {
-  const fg = { kind: 'view_menu' as const };
-  assert.equal(canShowHoverTag(fg), false);
-  assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'binding', id: 'lamp' }), { type: 'dismiss' });
-  assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'exhibit', id: 'shark' }), { type: 'dismiss' });
-  assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'empty' }), { type: 'dismiss' });
-  assert.equal(
-    resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: fg, hasHover: false }),
-    'dismiss_foreground',
-  );
+test('view_menu and journal foreground states block hover, swallow outside taps, and unwind on Esc', () => {
+  for (const fg of [{ kind: 'view_menu' as const }, { kind: 'journal' as const }]) {
+    assert.equal(canShowHoverTag(fg), false);
+    assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'binding', id: 'lamp' }), { type: 'dismiss' });
+    assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'exhibit', id: 'shark' }), { type: 'dismiss' });
+    assert.deepEqual(resolveCanvasTapOutcome(fg, { kind: 'empty' }), { type: 'dismiss' });
+    assert.equal(
+      resolveEscapeKeyOutcome({ hasConfirmDialog: false, foreground: fg, hasHover: false }),
+      'dismiss_foreground',
+    );
+  }
 });
 
 test('inspector controls feature-detect native HA custom elements and fall back cleanly in standalone mode', () => {

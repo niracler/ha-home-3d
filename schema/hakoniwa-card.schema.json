@@ -46,6 +46,155 @@
       "description": "When true, disables HA control mutations and shows personal Exhibit/note cards on tap.",
       "type": "boolean"
     },
+    "journal": {
+      "description": "Optional built-in single-page flip Journal for room notes and attribution.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "default": "小窝手账",
+          "description": "Subtle corner trigger label inside the card (tucks into View Menu on narrow cards).",
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "default": "小窝手账",
+          "description": "Title printed on the Rhodia-style top binding strip.",
+          "type": "string",
+          "minLength": 1
+        },
+        "trigger_exhibit": {
+          "description": "Optional Exhibit id whose 3D tap opens this Journal and plays its embedded animation.",
+          "type": "string",
+          "minLength": 1
+        },
+        "preface": {
+          "type": "object",
+          "properties": {
+            "label": {
+              "default": "扉页",
+              "description": "Short label shown above the Preface title.",
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Headline of Page 1 (the fixed Preface / origin note)."
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Origin story or attribution note rendered on Page 1."
+            },
+            "links": {
+              "description": "Optional external attribution or repository links rendered on the Preface.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Visible link text rendered inside a Journal page."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "External HTTPS URL opened in a new browser tab."
+                  }
+                },
+                "required": [
+                  "label",
+                  "url"
+                ],
+                "additionalProperties": false,
+                "title": "JournalLinkConfig",
+                "description": "External attribution or reference link shown inside a Diorama Journal page."
+              }
+            }
+          },
+          "required": [
+            "title",
+            "note"
+          ],
+          "additionalProperties": false,
+          "title": "JournalPrefaceConfig",
+          "description": "Fixed Page 1 preface and credits sheet of the Diorama Journal."
+        },
+        "entries": {
+          "default": [],
+          "description": "Dated Journal entries displayed from Page 2 onwards (newest first).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Short date stamp for this Journal page (e.g. \"2026.12\")."
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Title of the new object, milestone, or room note."
+              },
+              "note": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Short handwritten-style note for this Journal page."
+              },
+              "target": {
+                "description": "Optional Binding or Exhibit id to focus and trigger directly from this page.",
+                "type": "string",
+                "minLength": 1
+              },
+              "action_label": {
+                "description": "Optional label for the 3D focus button (defaults to \"去看看\").",
+                "type": "string",
+                "minLength": 1
+              },
+              "links": {
+                "description": "Optional external links displayed on this Journal page.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Visible link text rendered inside a Journal page."
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "External HTTPS URL opened in a new browser tab."
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "url"
+                  ],
+                  "additionalProperties": false,
+                  "title": "JournalLinkConfig",
+                  "description": "External attribution or reference link shown inside a Diorama Journal page."
+                }
+              }
+            },
+            "required": [
+              "date",
+              "title",
+              "note"
+            ],
+            "additionalProperties": false,
+            "title": "JournalEntryConfig",
+            "description": "Dated entry page shown after the Preface in the Diorama Journal."
+          }
+        }
+      },
+      "required": [
+        "preface"
+      ],
+      "additionalProperties": false,
+      "title": "JournalConfig"
+    },
     "diorama": {
       "type": "object",
       "properties": {
@@ -507,6 +656,18 @@
                 "description": "Optional secondary named 3D node that echoes a linked reaction when this Exhibit is tapped.",
                 "type": "string",
                 "minLength": 1
+              },
+              "azimuth": {
+                "description": "Optional 3D camera azimuth override in degrees when focusing this Exhibit.",
+                "type": "number",
+                "minimum": -360,
+                "maximum": 360
+              },
+              "polar": {
+                "description": "Optional 3D camera polar angle override in degrees (8-82) when focusing this Exhibit.",
+                "type": "number",
+                "minimum": 8,
+                "maximum": 82
               }
             },
             "required": [

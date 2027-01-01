@@ -2615,12 +2615,21 @@ export class HakoniwaSceneEngine {
       void this.orthoControls.setFocalOffset(offset.x, offset.y, 0, shouldAnimate);
     } else {
       this.hasCustom3DCamera = true;
-      const az = resolveFocusAzimuthRad(
-        this.perspControls.azimuthAngle,
-        this.lastOrbitPreset.azimuthDeg,
-      );
+      const az =
+        exhibitRig?.exhibit.azimuth !== undefined
+          ? THREE.MathUtils.degToRad(exhibitRig.exhibit.azimuth)
+          : resolveFocusAzimuthRad(
+              this.perspControls.azimuthAngle,
+              this.lastOrbitPreset.azimuthDeg,
+            );
       const isElevatedSmallTarget = center.y >= 1.1 && Math.max(size.x, size.z) < 0.8;
-      const pol = THREE.MathUtils.degToRad(isElevatedSmallTarget ? 50 : 42);
+      const pol = THREE.MathUtils.degToRad(
+        exhibitRig?.exhibit.polar !== undefined
+          ? exhibitRig.exhibit.polar
+          : isElevatedSmallTarget
+            ? 50
+            : 42,
+      );
       const lookY = Math.max(0.15, center.y);
 
       const basis = computeOrbitCameraBasis(az, pol);
